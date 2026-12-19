@@ -3,10 +3,13 @@
 
 #![forbid(unsafe_code)]
 
+pub mod detect;
 pub mod enrich;
 pub mod executor;
+pub mod hash;
 pub mod jobs;
 pub mod locations;
+pub mod marks;
 pub mod plans;
 pub mod platform_facts;
 pub mod rename;

@@ -380,7 +380,7 @@ impl<'a> Enricher<'a> {
 
 /// Opens a file to read. On Windows the open asks for the data to stay in the cloud
 /// (`FILE_FLAG_OPEN_NO_RECALL`), should the file have become a placeholder since it was checked.
-fn open(path: &Path) -> io::Result<File> {
+pub(crate) fn open(path: &Path) -> io::Result<File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]

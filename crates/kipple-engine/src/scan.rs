@@ -398,7 +398,7 @@ impl Walk<'_> {
 
 /// Files the OS keeps for itself: AppleDouble companions (`._*`, created by macOS on FAT and
 /// exFAT, spike S1), Finder and Explorer folder settings and thumbnail caches.
-fn is_os_metadata(name: &str) -> bool {
+pub(crate) fn is_os_metadata(name: &str) -> bool {
     name.starts_with("._")
         || [".DS_Store", "Thumbs.db", "desktop.ini"]
             .iter()
