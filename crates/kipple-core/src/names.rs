@@ -218,10 +218,11 @@ pub fn windows_canonical_name(name: &str) -> &str {
 /// folder under another spelling, which a lexical check can't tell from the long name.
 pub fn looks_like_short_name(name: &str) -> bool {
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
-    let digits_at = stem.rfind('~').map(|i| &stem[i + 1..]);
+    // A short name keeps at least one character of the long name before `~N`.
+    let tail = stem.rfind('~').filter(|&i| i > 0).map(|i| &stem[i + 1..]);
     stem.len() <= 8
         && ext.len() <= 3
-        && digits_at.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        && tail.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// What two names must have in common to be one entry on a volume: case is ignored on a

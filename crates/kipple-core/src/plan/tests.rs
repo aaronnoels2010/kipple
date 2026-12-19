@@ -148,6 +148,28 @@ fn operations_say_what_they_take_and_what_they_put() {
     assert_eq!(rootless.destination(), None);
 }
 
+/// `Path::join` lets a name with a root or a drive replace the folder (`a:b` is drive `a:` on
+/// Windows): the destination must stay in the source's folder, so the name rules see it.
+#[test]
+fn a_rename_lands_in_its_own_folder_whatever_the_name() {
+    let folder = Path::new("/a/sub");
+    for name in [
+        "c:d",
+        "/etc/passwd",
+        "\\\\server\\share",
+        "C:\\x",
+        "plain.txt",
+    ] {
+        let op = Operation::Rename {
+            from: source("/a/sub/old.txt"),
+            new_name: name.into(),
+        };
+        let to = op.destination().unwrap();
+        assert!(to.starts_with(folder), "{name:?} -> {to:?}");
+        assert!(to.as_os_str().len() > folder.as_os_str().len(), "{name:?}");
+    }
+}
+
 #[test]
 fn every_issue_kind_has_a_unique_code_a_severity_and_parameters() {
     let issues: Vec<_> = every_issue()
