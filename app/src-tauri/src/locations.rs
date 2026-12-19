@@ -153,15 +153,7 @@ impl LocationsState {
         .flatten()
         .chain([data_dir.clone()])
         .collect();
-        // `C:` plus a backslash: the drive's root (Path::join("\\") would replace, not append).
-        let system_drive = match std::env::var_os("SystemDrive") {
-            Some(mut drive) => {
-                drive.push("\\");
-                PathBuf::from(drive)
-            }
-            None if cfg!(windows) => PathBuf::from("C:\\"),
-            None => PathBuf::from("/"),
-        };
+        let system_drive = kipple_platform::system_drive();
         Ok(Self::new(Setup {
             protected: ProtectedPaths::for_os(Os::current(), &home, &system_drive, &own),
             volumes: Box::new(NativeVolumes::new(home.clone())),

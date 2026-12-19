@@ -67,6 +67,20 @@ pub fn never_download_placeholders() -> crate::PortResult<()> {
 
 use crate::SyncProvider;
 
+/// The root of the drive the OS is on, for [`crate::ProtectedPaths::for_os`]: `%SystemDrive%`
+/// on Windows (`C:\` when unset), `/` elsewhere.
+pub fn system_drive() -> std::path::PathBuf {
+    match std::env::var_os("SystemDrive") {
+        // `C:` plus a backslash: the drive's root (`Path::join("\\")` would replace, not append).
+        Some(mut drive) if cfg!(windows) => {
+            drive.push("\\");
+            drive.into()
+        }
+        _ if cfg!(windows) => "C:\\".into(),
+        _ => "/".into(),
+    }
+}
+
 /// `path` with symlinks (and junctions) resolved, in the form the rest of Kipple compares: on
 /// Windows without the `\\?\` prefix `canonicalize` adds.
 pub fn canonical(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
@@ -187,6 +201,17 @@ pub(crate) fn is_network_fs(fs_type: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_drive_is_a_root() {
+        let drive = system_drive();
+        assert!(drive.parent().is_none(), "{drive:?}");
+        if cfg!(windows) {
+            assert!(drive.to_str().unwrap().ends_with(":\\"), "{drive:?}");
+        } else {
+            assert_eq!(drive, std::path::Path::new("/"));
+        }
+    }
 
     #[test]
     fn providers_by_cloud_storage_folder() {

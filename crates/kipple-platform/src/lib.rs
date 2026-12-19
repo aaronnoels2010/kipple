@@ -19,6 +19,7 @@ use kipple_core::time::Timestamp;
 pub use os::{
     NativeDirectories, NativeDownloadOrigins, NativePlaceholders, NativeScreenshots,
     NativeSyncRoots, NativeVolumes, canonical, never_download_placeholders, peak_memory,
+    system_drive,
 };
 pub use protected::ProtectedPaths;
 
