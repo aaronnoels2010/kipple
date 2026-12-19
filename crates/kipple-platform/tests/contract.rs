@@ -668,7 +668,12 @@ fn windows_reads_the_target_of_a_recent_shortcut() {
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath = '{}'; $s.Save()",
         // Single-quoted in PowerShell: an apostrophe in the path is doubled.
         lnk.display().to_string().replace('\'', "''"),
-        file.display().to_string().replace('\'', "''")
+        // The plain `C:\…` form, as Explorer writes it: canonicalize gives `\\?\C:\…`, for which
+        // the Shell may save no LinkInfo block (the part the reader takes the path from).
+        file.display()
+            .to_string()
+            .trim_start_matches(r"\\?\")
+            .replace('\'', "''")
     );
     let status = std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
