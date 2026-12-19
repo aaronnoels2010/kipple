@@ -18,6 +18,12 @@ use crate::conn::sibling;
 use crate::path_bytes;
 use crate::schema::{DDL, SCHEMA_VERSION};
 
+mod detect;
+pub use detect::{
+    CandidateCursor, CandidatePage, DetectorSummary, DuplicateGroup, DuplicateGroupWrite,
+    HashUpdate, RowScan, StoredCandidate,
+};
+
 /// Where the next page starts: after this (name, id) in name order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cursor {

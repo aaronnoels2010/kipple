@@ -6,6 +6,7 @@
 mod conn;
 mod index;
 mod journal;
+mod marks;
 mod path_bytes;
 mod plans;
 mod query;
@@ -13,7 +14,10 @@ mod schema;
 mod state;
 mod state_schema;
 
-pub use index::{Cursor, IndexDb, Page};
+pub use index::{
+    CandidateCursor, CandidatePage, Cursor, DetectorSummary, DuplicateGroup, DuplicateGroupWrite,
+    HashUpdate, IndexDb, Page, RowScan, StoredCandidate,
+};
 pub use journal::{
     BatchEnd, BatchId, BatchRow, EntryId, EntryRow, EntryUpdate, NewBatch, NewEntry,
 };
