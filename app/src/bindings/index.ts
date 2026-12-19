@@ -50,6 +50,11 @@ export const commands = {
 	itemsSearch: (text: string, filter: ItemsFilter, sort: SortSpec, page: PageRequest) => typedError<ItemsPage, Coded>(__TAURI_INVOKE("items_search", { text, filter, sort, page })),
 	/**  One Item with everything known about it. */
 	itemsGet: (id: number) => typedError<ItemDetailView, Coded>(__TAURI_INVOKE("items_get", { id })),
+	/**
+	 *  `preview.open`: checks the Item and returns a token URL for it, or why it can't be
+	 *  previewed (a code the UI turns into text: `preview_placeholder`, `preview_offline`…).
+	 */
+	previewOpen: (itemId: number) => typedError<PreviewOpened, Coded>(__TAURI_INVOKE("preview_open", { itemId })),
 };
 
 /** Events */
@@ -191,6 +196,16 @@ export type PageRequest = {
  *  TypeScript type includes `null`. Only pass finite numbers.
  */
 export type Param = string | number | null | boolean;
+
+/**  What the UI gets from `preview_open`: enough to pick a renderer and fetch the content. */
+export type PreviewOpened = {
+	url: string,
+	/**  `image`, `pdf`, `video`, `audio`, `text`, `markdown` or `csv`. */
+	kind: string,
+	mime: string,
+	/**  In bytes (`f64`: specta has no 64-bit integers). */
+	size: number | null,
+};
 
 export type ScanPhase = "queued" | "running" | "paused" | "done" | "cancelled" | "failed";
 

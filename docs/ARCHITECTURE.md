@@ -407,7 +407,7 @@ v1 adds `similar_image`, `version_cluster`, `broken_link`, `dev_junk` and `os_ju
 
 ### 7.6 Preview
 
-- **Preview transport:** a custom URI scheme, `kipple-preview://<preview_token>`, instead of a broad asset-protocol scope ([ADR-0007](adr/0007-backend-trust-boundary.md)).
+- **Preview transport:** a custom URI scheme, `kipple-preview://localhost/<preview_token>` (`http://kipple-preview.localhost/<token>` on Windows), instead of a broad asset-protocol scope ([ADR-0007](adr/0007-backend-trust-boundary.md)).
   - The token is issued per item, by ID, by `preview.open(item_id)`, and is short-lived.
   - The handler refuses placeholders, protected and excluded paths, and offline locations.
   - It sends an explicit `Content-Type` and `X-Content-Type-Options: nosniff`, and supports **HTTP Range requests** (needed for video seeking).

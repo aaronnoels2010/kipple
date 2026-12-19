@@ -11,6 +11,7 @@ mod logging;
 mod navigation;
 mod own_files;
 mod portable;
+mod preview;
 mod redact;
 mod scans;
 mod settings;
@@ -47,6 +48,10 @@ pub fn run() {
         // Rust opens the native folder dialog itself (ADR-0007); the webview gets no dialog
         // permission, so it can't open one, let alone pass a path.
         .plugin(tauri_plugin_dialog::init())
+        // The only custom scheme: per-item tokens, never paths (ADR-0007).
+        .register_asynchronous_uri_scheme_protocol(preview::SCHEME, |ctx, request, responder| {
+            preview::handle_scheme(ctx.app_handle(), request, responder);
+        })
         .setup(move |app| {
             // First, so everything after it is logged. Without these folders, run unlogged.
             let paths = app.path();
@@ -82,6 +87,7 @@ pub fn run() {
             app.manage(scans::Scans::from_app(app.handle(), &locations)?);
             app.manage(items::Browse::new(locations.index_path()));
             app.manage(locations);
+            app.manage(preview::PreviewState::from_app(app.handle())?);
             let state = app.state::<AppearanceState>();
 
             let window = create_main_window(app.handle(), state.preference())?;

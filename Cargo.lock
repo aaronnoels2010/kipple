@@ -2280,6 +2280,7 @@ dependencies = [
  "kipple-engine",
  "kipple-index",
  "kipple-platform",
+ "kipple-preview",
  "log",
  "serde",
  "serde_json",
@@ -2374,6 +2375,12 @@ dependencies = [
 [[package]]
 name = "kipple-preview"
 version = "0.0.1-2"
+dependencies = [
+ "getrandom 0.4.3",
+ "kipple-core",
+ "kipple-platform",
+ "tempfile",
+]
 
 [[package]]
 name = "lazy_static"

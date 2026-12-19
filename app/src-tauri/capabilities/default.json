@@ -23,6 +23,7 @@
     "allow-items-query",
     "allow-items-search",
     "allow-items-get",
+    "allow-preview-open",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

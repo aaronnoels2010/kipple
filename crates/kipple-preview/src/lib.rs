@@ -1,4 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Thumbnails, metadata extraction and text/archive readers for previews.
+//! Previews: the tokens and responder behind `kipple-preview://`, the preview kinds and
+//! thumbnails (ARCHITECTURE §7.6, ADR-0007).
 
 #![forbid(unsafe_code)]
+
+pub mod kind;
+pub mod serve;
+pub mod token;
+
+pub use kind::PreviewKind;
+pub use serve::{Catalog, Opened, Previewer, Refusal, Response, Target};

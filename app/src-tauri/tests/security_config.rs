@@ -26,9 +26,11 @@ fn csp_map(csp: &str) -> BTreeMap<String, Vec<String>> {
 
 fn expected_csp(extra: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
     let mut m = csp_map(
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; \
-         connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; \
-         form-action 'none'; frame-ancestors 'none'",
+        "default-src 'self'; script-src 'self'; style-src 'self'; \
+         img-src 'self' kipple-preview: http://kipple-preview.localhost; \
+         media-src 'self' kipple-preview: http://kipple-preview.localhost; font-src 'self'; \
+         connect-src 'self' ipc: http://ipc.localhost kipple-preview: http://kipple-preview.localhost; \
+         object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     );
     for (directive, sources) in extra {
         m.insert(
@@ -80,6 +82,8 @@ fn dev_csp_only_adds_what_vite_hot_reload_needs() {
                 "'self'",
                 "ipc:",
                 "http://ipc.localhost",
+                "kipple-preview:",
+                "http://kipple-preview.localhost",
                 "ws://localhost:1420",
             ],
         ),
@@ -132,4 +136,22 @@ fn no_file_system_shell_or_http_plugin() {
             "{plugin} must not be a dependency"
         );
     }
+}
+
+#[test]
+fn the_only_custom_scheme_is_the_per_item_preview_scheme() {
+    // ADR-0007: no second scheme (and no asset protocol) that could serve other files.
+    let lib = include_str!("../src/lib.rs");
+    let registrations: Vec<&str> = lib
+        .lines()
+        .filter(|l| l.contains("uri_scheme_protocol("))
+        .collect();
+    assert_eq!(registrations.len(), 1, "{registrations:?}");
+    assert!(lib.contains("preview::SCHEME"));
+    assert_eq!(
+        include_str!("../src/preview.rs")
+            .matches("pub const SCHEME: &str = \"kipple-preview\";")
+            .count(),
+        1
+    );
 }
