@@ -22,12 +22,14 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use kipple_core::detect::{
-    Candidate, Confidence, DetectorId, DupCopy, InstalledApp, KeepRule, Reason, ReasonCode, Row,
-    TargetOs, Thresholds, Verdict, archive_extracted, archive_stem, download_incomplete, empty_dir,
-    empty_file, installer_old, large_old, screenshot_old, suggest_keep,
+    Candidate, Confidence, DetectorId, DupCopy, GroupId, InstalledApp, KeepRule, Reason,
+    ReasonCode, Row, TargetOs, Thresholds, Verdict, archive_extracted, archive_stem,
+    download_incomplete, empty_dir, empty_file, installer_old, large_old, screenshot_old,
+    suggest_keep,
 };
 use kipple_core::identity::VolumeId;
-use kipple_core::location::{Location, LocationId};
+use kipple_core::item::ItemId;
+use kipple_core::location::{Location, LocationId, LocationKind, UserFolder};
 use kipple_core::marks::MarkSet;
 use kipple_core::time::Timestamp;
 use kipple_index::{DuplicateGroupWrite, IndexDb, RowScan, StateDb, StateError};
@@ -166,6 +168,8 @@ pub fn detect(
             now,
             installed: OnceCell::new(),
         };
+        // Whatever an earlier run that never finished left behind.
+        index.discard_staged_candidates(detector)?;
         let found = match run.detector(detector) {
             Ok(found) => found,
             Err(e) => {
@@ -177,6 +181,35 @@ pub fn detect(
         summary.candidates.push((detector, found));
     }
     Ok(summary)
+}
+
+/// The copy of a stored group of duplicates that `rule` would keep: what the duplicate resolver
+/// shows when the user switches the keep rule (K-5.8). Only the group's own members count (the
+/// kept copy and its candidates).
+pub fn keep_for_group(
+    index: &IndexDb,
+    group: GroupId,
+    rule: KeepRule,
+) -> Result<Option<ItemId>, DetectError> {
+    let documents: HashSet<LocationId> = index
+        .locations()?
+        .iter()
+        .filter(|l| l.kind == LocationKind::UserFolder(UserFolder::Documents))
+        .map(|l| l.id)
+        .collect();
+    let copies: Vec<DupCopy> = index
+        .group_members(group)?
+        .into_iter()
+        .filter_map(|item| {
+            Some(DupCopy {
+                item: item.id?,
+                born: item.created.unwrap_or(item.content.modified),
+                in_documents: documents.contains(&item.location),
+                path: item.identity.path,
+            })
+        })
+        .collect();
+    Ok(suggest_keep(&copies, rule))
 }
 
 /// The marks, with each folder mark's folder found where it is now (a folder moved since it was

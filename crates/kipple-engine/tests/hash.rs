@@ -12,7 +12,7 @@ use common::*;
 use kipple_core::detect::{DetectorId, KeepRule};
 use kipple_core::location::LocationId;
 use kipple_core::marks::MarkKind;
-use kipple_engine::detect::{DetectConfig, DetectPorts, detect};
+use kipple_engine::detect::{DetectConfig, DetectPorts, detect, keep_for_group};
 use kipple_engine::hash::{
     HashPorts, HashSummary, QUICK_BLOCK, confirm_full_hash, hash_slice, readable_scope,
 };
@@ -191,6 +191,34 @@ fn the_keep_rule_decides_which_copy_survives() {
         w.found(None),
         ["Downloads/deep/er/copy.txt"],
         "the shallower copy is kept"
+    );
+}
+
+#[test]
+fn the_resolver_can_ask_which_copy_each_rule_would_keep() {
+    let mut w = world();
+    let d = w.downloads();
+    let docs = w.documents();
+    file(&d.join("deep/er/old.txt"), block(1, 2000));
+    file(&d.join("new.txt"), block(1, 2000));
+    file(&docs.join("a/b/in docs.txt"), block(1, 2000));
+    age(&d.join("deep/er/old.txt"), 400);
+    w.scan();
+    hash_all(&mut w);
+    find_duplicates(&mut w, KeepRule::Oldest);
+    let group = w.index.duplicate_groups(None, 10).unwrap()[0].id;
+    let id = |rel: &str| w.item(&w.base.join(rel)).id;
+    assert_eq!(
+        keep_for_group(&w.index, group, KeepRule::InDocuments).unwrap(),
+        id("Documents/a/b/in docs.txt")
+    );
+    assert_eq!(
+        keep_for_group(&w.index, group, KeepRule::Oldest).unwrap(),
+        id("Downloads/deep/er/old.txt")
+    );
+    assert_eq!(
+        keep_for_group(&w.index, group, KeepRule::ShortestPath).unwrap(),
+        id("Downloads/new.txt")
     );
 }
 

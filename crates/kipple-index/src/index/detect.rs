@@ -277,7 +277,8 @@ impl IndexDb {
 
     // ---- candidates ----
 
-    /// Adds candidates to the staging table. Nothing is visible until [`IndexDb::replace_candidates`].
+    /// Adds candidates to the staging table (a plain table, not a temp one: the connection keeps
+    /// temp tables in memory, and a run can stage a million candidates). Nothing is visible until [`IndexDb::replace_candidates`].
     pub fn stage_candidates(&self, candidates: &[Candidate], at: Timestamp) -> Result<()> {
         self.ensure_candidate_stage()?;
         let tx = self.conn.unchecked_transaction()?;
@@ -292,7 +293,7 @@ impl IndexDb {
 
     fn ensure_candidate_stage(&self) -> Result<()> {
         self.conn.execute_batch(
-            "CREATE TEMP TABLE IF NOT EXISTS candidate_stage (
+            "CREATE TABLE IF NOT EXISTS candidate_stage (
                item_id INTEGER NOT NULL, detector TEXT NOT NULL, confidence TEXT NOT NULL,
                reason_code TEXT NOT NULL, reason_params_json TEXT, reclaim_bytes INTEGER NOT NULL,
                group_id INTEGER, computed_at INTEGER NOT NULL, PRIMARY KEY (item_id, detector))",
