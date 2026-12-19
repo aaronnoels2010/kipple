@@ -14,7 +14,7 @@ use std::time::Duration;
 use kipple_cli::bench::{Report, bench};
 
 fn run(files: u64) -> Report {
-    let report = bench(files, None).unwrap();
+    let report = bench(files, None, None).unwrap();
     eprintln!("{report:#?}");
     report
 }

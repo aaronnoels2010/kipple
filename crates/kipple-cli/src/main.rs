@@ -43,8 +43,12 @@ fn run(command: Command) -> Result<Vec<(&'static str, u64)>, CliError> {
             vec![("files", tree.files), ("folders", tree.folders)]
         }
         Command::Scan { dir, index } => summary(&scan_dir(&dir, index.as_deref())?),
-        Command::Bench { files, keep } => {
-            let r = bench(files, keep.as_deref())?;
+        Command::Bench {
+            files,
+            keep,
+            last_used_in,
+        } => {
+            let r = bench(files, keep.as_deref(), last_used_in.as_deref())?;
             let mut lines = vec![
                 ("files", r.files),
                 ("items", r.first_scan.summary.items),
@@ -55,7 +59,17 @@ fn run(command: Command) -> Result<Vec<(&'static str, u64)>, CliError> {
                 ("changed_rescan_ms", ms(r.changed_rescan.took)),
                 ("changed_rescan_written", written(&r.changed_rescan)),
                 ("search_ms", ms(r.search)),
+                ("enriched", r.enrich.summary.items),
+                ("enrich_ms", ms(r.enrich.took)),
+                ("last_used_ms", ms(r.last_used.took)),
+                ("last_used_calls", r.last_used.calls),
+                ("last_used_signals", r.last_used.signals),
+                ("last_used_items", r.last_used.items),
             ];
+            if let Some((took, signals)) = r.last_used.folder {
+                lines.push(("last_used_dir_ms", ms(took)));
+                lines.push(("last_used_dir_signals", signals));
+            }
             if let Some(bytes) = r.peak_memory {
                 lines.push(("peak_memory_mb", bytes / 1_048_576));
             }

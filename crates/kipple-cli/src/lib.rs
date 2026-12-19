@@ -10,6 +10,7 @@ pub mod bench;
 pub mod scan;
 pub mod tree;
 
+use kipple_engine::enrich::EnrichError;
 use kipple_engine::locations::AddError;
 use kipple_engine::scan::ScanError;
 
@@ -30,6 +31,8 @@ pub enum CliError {
     Location(#[from] AddError),
     #[error(transparent)]
     Scan(#[from] ScanError),
+    #[error(transparent)]
+    Enrich(#[from] EnrichError),
 }
 
 impl CliError {
@@ -42,6 +45,7 @@ impl CliError {
             Self::Port(_) => "cli_port_failed",
             Self::Location(e) => e.code(),
             Self::Scan(e) => e.code(),
+            Self::Enrich(e) => e.code(),
         }
     }
 }

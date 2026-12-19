@@ -6,7 +6,7 @@ use std::path::PathBuf;
 pub const USAGE: &str = "\
 usage: kipple-cli gen-tree <dir> [--files N]
        kipple-cli scan <dir> [--index PATH]
-       kipple-cli bench [--files N] [--keep DIR]";
+       kipple-cli bench [--files N] [--keep DIR] [--last-used-in DIR]";
 
 /// Files `gen-tree` and `bench` make when `--files` isn't given: the S4 benchmark size.
 pub const DEFAULT_FILES: u64 = 100_000;
@@ -24,6 +24,9 @@ pub enum Command {
     Bench {
         files: u64,
         keep: Option<PathBuf>,
+        /// A folder to ask the OS for last-used signals as well (spike S3): the generated
+        /// tree was never opened by anyone, so it has none.
+        last_used_in: Option<PathBuf>,
     },
 }
 
@@ -46,7 +49,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, UsageEr
     let allowed: &[&str] = match command.as_str() {
         "gen-tree" => &["--files"],
         "scan" => &["--index"],
-        "bench" => &["--files", "--keep"],
+        "bench" => &["--files", "--keep", "--last-used-in"],
         _ => return Err(usage("unknown command")),
     };
     if flags.iter().any(|(flag, _)| !allowed.contains(flag)) {
@@ -69,6 +72,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, UsageEr
         ("bench", []) => Ok(Command::Bench {
             files,
             keep: flag("--keep").map(PathBuf::from),
+            last_used_in: flag("--last-used-in").map(PathBuf::from),
         }),
         (_, []) => Err(usage(format!("{command} needs a folder"))),
         _ => Err(usage(format!("{command}: too many arguments"))),
@@ -140,10 +144,27 @@ mod tests {
             })
         );
         assert_eq!(
-            p(&["bench", "--keep", "k", "--files", "5"]),
+            p(&[
+                "bench",
+                "--keep",
+                "k",
+                "--files",
+                "5",
+                "--last-used-in",
+                "h"
+            ]),
             Ok(Command::Bench {
                 files: 5,
-                keep: Some("k".into())
+                keep: Some("k".into()),
+                last_used_in: Some("h".into())
+            })
+        );
+        assert_eq!(
+            p(&["bench"]),
+            Ok(Command::Bench {
+                files: DEFAULT_FILES,
+                keep: None,
+                last_used_in: None
             })
         );
     }

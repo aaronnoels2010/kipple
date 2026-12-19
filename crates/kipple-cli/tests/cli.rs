@@ -174,10 +174,29 @@ fn bench_reports_every_phase() {
         "rescan_ms",
         "changed_rescan_ms",
         "search_ms",
+        "enrich_ms",
+        "enriched",
+        "last_used_ms",
+        "last_used_calls",
+        "last_used_signals",
+        "last_used_items",
         "peak_memory_mb",
     ] {
         assert!(report.contains_key(key), "{key} missing: {report:?}");
     }
     assert_eq!(report["files"], 300);
+    assert!(report["enriched"] > 300, "{report:?}");
+    assert!(report["last_used_calls"] >= 1, "{report:?}");
+    // A folder nobody opened files from: asking the OS about it is timed too.
+    let dir = temp();
+    let asked = fields(&cli(&[
+        "bench",
+        "--files",
+        "50",
+        "--last-used-in",
+        dir.path().to_str().unwrap(),
+    ]));
+    assert!(asked.contains_key("last_used_dir_ms"), "{asked:?}");
+    assert!(asked.contains_key("last_used_dir_signals"), "{asked:?}");
     assert!(report["changed"] > 0, "{report:?}");
 }

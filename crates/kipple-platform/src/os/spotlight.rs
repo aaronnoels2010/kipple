@@ -67,6 +67,8 @@ unsafe extern "C" {
         name: CFStringRef,
         index: CFIndex,
     ) -> CFTypeRef;
+    fn MDQueryGetResultAtIndex(query: MDQueryRef, index: CFIndex) -> CFTypeRef;
+    fn MDItemCopyAttribute(item: CFTypeRef, name: CFStringRef) -> CFTypeRef;
 }
 
 /// An owned CoreFoundation object, released on drop.
@@ -147,8 +149,7 @@ pub(crate) fn last_used_under(root: &Path) -> Vec<(PathBuf, LastUsedSignal)> {
     ) else {
         return Vec::new();
     };
-    let (Some(attributes), Some(scope)) = (cf_array(&[&path_name, &date_name]), cf_array(&[&root]))
-    else {
+    let (Some(attributes), Some(scope)) = (cf_array(&[&date_name]), cf_array(&[&root])) else {
         return Vec::new();
     };
     // SAFETY: all arguments are live objects owned above; the query is released at the end, after
@@ -170,10 +171,17 @@ pub(crate) fn last_used_under(root: &Path) -> Vec<(PathBuf, LastUsedSignal)> {
         let count = MDQueryGetResultCount(query_ref);
         let mut found = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
         for index in 0..count {
-            // Borrowed from the query: not released here.
-            let path = MDQueryGetAttributeValueOfResultAtIndex(query_ref, path_name.0, index);
+            // The date is borrowed from the query. The path isn't one of its value attributes: the
+            // result item gives it, as a copy this loop owns.
             let date = MDQueryGetAttributeValueOfResultAtIndex(query_ref, date_name.0, index);
-            let Some(path) = string_of(path) else {
+            let item = MDQueryGetResultAtIndex(query_ref, index);
+            if item.is_null() {
+                continue;
+            }
+            let Some(path) = Owned::new(MDItemCopyAttribute(item, path_name.0)) else {
+                continue;
+            };
+            let Some(path) = string_of(path.0) else {
                 continue;
             };
             if date.is_null() || CFGetTypeID(date) != CFDateGetTypeID() {

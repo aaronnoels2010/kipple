@@ -500,6 +500,16 @@ impl IndexDb {
         Ok(applied)
     }
 
+    /// How many Items of `location` have a last-used time: for benchmarks and diagnostics.
+    pub fn count_last_used(&self, location: LocationId) -> Result<u64> {
+        let count: i64 = self.conn.query_row(
+            "SELECT count(*) FROM item WHERE location_id = ?1 AND last_used_at IS NOT NULL",
+            [location.0],
+            |r| r.get(0),
+        )?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
     /// Items whose name contains `query` (case- and accent-insensitive), sorted by name.
     pub fn search(&self, query: &str, after: Option<&Cursor>, limit: usize) -> Result<Page> {
         if query.is_empty() {
@@ -1407,6 +1417,23 @@ mod tests {
         );
         enrich(&mut db, signal(200, LastUsedSource::Kipple), 5);
         assert_eq!(last_used(&db, id), (Some(200), Some("kipple".into())));
+    }
+
+    #[test]
+    fn items_with_a_last_used_time_are_counted_per_location() {
+        use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
+        let mut db = db_with(&[item("a.pdf", 1), item("b.pdf", 2)]);
+        assert_eq!(db.count_last_used(LocationId(1)).unwrap(), 0);
+        let used = Enrichment {
+            last_used: Some(LastUsedSignal {
+                at: Timestamp::from_secs(5),
+                source: LastUsedSource::Spotlight,
+            }),
+            ..enrichment(&stored(&db, "a.pdf"))
+        };
+        db.apply_enrichment(&[used], Timestamp(9)).unwrap();
+        assert_eq!(db.count_last_used(LocationId(1)).unwrap(), 1);
+        assert_eq!(db.count_last_used(LocationId(2)).unwrap(), 0);
     }
 
     #[test]
