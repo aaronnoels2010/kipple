@@ -9,6 +9,9 @@ const ERRORS: Record<string, string> = {
   item_offline: "open.error.itemOffline",
   item_outside_location: "open.error.itemOutsideLocation",
   item_missing: "open.error.itemMissing",
+  item_protected: "open.error.itemProtected",
+  item_link: "open.error.itemLink",
+  item_excluded: "open.error.itemExcluded",
   open_failed: "open.error.openFailed",
 };
 export const errorKey = (code: string) => ERRORS[code] ?? "open.error.unknown";

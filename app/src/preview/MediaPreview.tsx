@@ -2,11 +2,11 @@
 // Video and audio through the webview's own players. Which codecs play depends on the webview
 // and the OS (WebKitGTK needs GStreamer plugins, spike S5): when playback fails, the way out is
 // "open in default app". The duration is reported so it can be cached in meta_json (K-3.4).
-import { useEffect, useState } from "react";
 import { useIntl } from "react-intl";
 
 import { Notice } from "./Notice";
 import type { PreviewMeta } from "./PreviewPane";
+import { useFailed } from "./useFailed";
 
 export function MediaPreview({
   url,
@@ -20,8 +20,7 @@ export function MediaPreview({
   onOpenDefault?: () => void;
 }) {
   const intl = useIntl();
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [url]);
+  const [failed, fail] = useFailed(url);
   if (failed)
     return (
       <Notice onOpenDefault={onOpenDefault}>
@@ -32,7 +31,7 @@ export function MediaPreview({
     src: url,
     controls: true,
     preload: "metadata" as const,
-    onError: () => setFailed(true),
+    onError: fail,
     onLoadedMetadata: (e: { currentTarget: HTMLMediaElement }) => {
       const seconds = e.currentTarget.duration;
       if (Number.isFinite(seconds)) onMeta?.({ durationSeconds: Math.round(seconds) });

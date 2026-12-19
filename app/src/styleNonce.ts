@@ -6,7 +6,12 @@
 // get-nonce, where react-style-singleton reads it. The CSP itself stays strict.
 import { setNonce } from "get-nonce";
 
+/** The nonce Tauri put on the page's <style>, if there is one (the release build). */
+export function pageStyleNonce(doc: Document = document): string | undefined {
+  return doc.querySelector<HTMLStyleElement>("style[nonce]")?.nonce || undefined;
+}
+
 export function adoptStyleNonce(doc: Document) {
-  const nonce = doc.querySelector<HTMLStyleElement>("style[nonce]")?.nonce;
+  const nonce = pageStyleNonce(doc);
   if (nonce) setNonce(nonce);
 }

@@ -29,12 +29,29 @@ const ERRORS: Record<string, string> = {
   preview_offline: "preview.error.offline",
   preview_unsupported: "preview.error.unsupported",
   preview_unreadable: "preview.error.unreadable",
+  preview_link: "preview.error.link",
+  preview_outside_location: "preview.error.outside",
+  preview_busy: "preview.error.busy",
 };
 
 /** For these there is nothing to open: the file is gone or its drive is away. */
 const NO_OPEN = new Set(["preview_not_found", "preview_offline"]);
 
-export function PreviewPane({
+export function PreviewPane(props: {
+  itemId: number;
+  onMeta?: (meta: PreviewMeta) => void;
+  /** `items.open` for this Item; offered whenever a preview can't be shown. */
+  onOpenDefault?: () => void;
+}) {
+  const intl = useIntl();
+  return (
+    <section aria-label={intl.formatMessage({ id: "preview.label" })} className="h-full min-h-0">
+      <PreviewBody {...props} />
+    </section>
+  );
+}
+
+function PreviewBody({
   itemId,
   onMeta,
   onOpenDefault,

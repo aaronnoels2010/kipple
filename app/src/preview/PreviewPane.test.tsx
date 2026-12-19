@@ -147,6 +147,22 @@ describe("PreviewPane", () => {
     expect(screen.getByText("link")).toBeInTheDocument();
   });
 
+  it("is a labelled region, and says when text, Markdown or a table is cut short", async () => {
+    backend(opened("markdown"));
+    fetchReturning("# Title", 900_000);
+    renderPane();
+    expect(screen.getByRole("region", { name: "Preview" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Markdown preview" })).toBeInTheDocument();
+    expect(screen.getByText("Showing the first 256 KB of this file.")).toBeInTheDocument();
+  });
+
+  it("says an empty file is empty, not unreadable (the backend answers 200 with nothing)", async () => {
+    backend(opened("text", { size: 0 }));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(), { status: 200 })));
+    renderPane();
+    expect(await screen.findByText("This file is empty.")).toBeInTheDocument();
+  });
+
   it("shows the first rows of a CSV as a table", async () => {
     backend(opened("csv"));
     fetchReturning('name,city\n"Smith, J",Ghent\nLee,Oslo\n');

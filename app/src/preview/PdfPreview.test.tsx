@@ -32,8 +32,9 @@ describe("PdfPreview", () => {
     expect(major > 4 || (major === 4 && (minor > 2 || (minor === 2 && patch >= 67)))).toBe(true);
   });
 
-  it("opens documents with eval and WebAssembly off, from bytes it fetched itself", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([37, 80, 68, 70]))));
+  it("opens documents with eval and WebAssembly off, reading ranges by URL instead of loading them whole", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
     const destroy = vi.fn();
     getDocument.mockReturnValue({
       promise: Promise.resolve({ numPages: 3, getPage: () => new Promise(() => {}) }),
@@ -44,13 +45,14 @@ describe("PdfPreview", () => {
     await waitFor(() => expect(onMeta).toHaveBeenCalledWith({ pages: 3 }));
     const options = getDocument.mock.calls[0]![0];
     expect(options).toMatchObject({ isEvalSupported: false, enableXfa: false, useWasm: false });
-    expect(options.data).toBeInstanceOf(Uint8Array);
-    expect(options.url).toBeUndefined();
+    expect(options).toMatchObject({ url: "kipple-preview://localhost/abc", disableAutoFetch: true, disableStream: true });
+    expect(options.data).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled(); // the page never holds the whole file
+    expect(screen.getByRole("region", { name: "PDF pages" })).toBeInTheDocument();
     expect(PDF_OPTIONS.isEvalSupported).toBe(false);
   });
 
   it("falls back when the PDF can't be opened", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array([1]))));
     getDocument.mockReturnValue({ promise: Promise.reject(new Error("bad pdf")), destroy: vi.fn() });
     const onOpenDefault = vi.fn();
     renderPdf({ onOpenDefault });

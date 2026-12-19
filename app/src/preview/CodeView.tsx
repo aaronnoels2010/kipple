@@ -5,6 +5,8 @@ import { EditorState } from "@codemirror/state";
 import { EditorView, lineNumbers } from "@codemirror/view";
 import { useEffect, useRef } from "react";
 
+import { pageStyleNonce } from "../styleNonce";
+
 /** Colours come from the design tokens (CSS variables), so both themes just work. */
 const theme = EditorView.theme({
   "&": { color: "var(--text)", backgroundColor: "var(--surface)", height: "100%", fontSize: "0.8125rem" },
@@ -13,18 +15,13 @@ const theme = EditorView.theme({
   "&.cm-focused": { outline: "2px solid var(--focus)", outlineOffset: "-2px" },
 });
 
-/** CodeMirror adds a <style> element; the release CSP only allows one with Tauri's nonce
- * (see styleNonce.ts). */
-function pageNonce(): string | undefined {
-  return document.querySelector<HTMLStyleElement>("style[nonce]")?.nonce || undefined;
-}
-
 export function CodeView({ text, label }: { text: string; label: string }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const parent = host.current;
     if (!parent) return;
-    const nonce = pageNonce();
+    // CodeMirror adds a <style> element; the release CSP only allows one with Tauri's nonce.
+    const nonce = pageStyleNonce();
     const view = new EditorView({
       parent,
       state: EditorState.create({

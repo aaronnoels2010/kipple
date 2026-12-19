@@ -14,8 +14,9 @@ import type { PreviewMeta } from "./PreviewPane";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
 
-/** PDFs larger than this are not loaded into memory for a preview. */
-export const MAX_PDF_BYTES = 64 * 1024 * 1024;
+/** PDFs larger than this are not previewed. pdf.js reads the file in ranges, so this is a
+ * limit on work, not on memory. */
+export const MAX_PDF_BYTES = 512 * 1024 * 1024;
 
 /** The options every document is opened with. */
 export const PDF_OPTIONS = {
@@ -24,6 +25,11 @@ export const PDF_OPTIONS = {
   useWasm: false,
   // Fonts the PDF doesn't embed come from the OS; nothing is fetched from anywhere else.
   useSystemFonts: true,
+  // Read the file in ranges through the preview URL, as pdf.js needs it, instead of loading it
+  // whole: no streaming (the scheme answers ranges), no background fetch of pages not shown.
+  disableStream: true,
+  disableAutoFetch: true,
+  rangeChunkSize: 1024 * 1024,
 } as const;
 
 function Page({ doc, number, total }: { doc: pdfjs.PDFDocumentProxy; number: number; total: number }) {
@@ -87,21 +93,18 @@ export function PdfPreview({
   const tooLarge = size > MAX_PDF_BYTES;
   useEffect(() => {
     if (tooLarge) return;
-    const controller = new AbortController();
+    let cancelled = false;
     let task: pdfjs.PDFDocumentLoadingTask | undefined;
     setDoc(undefined);
     (async () => {
-      const response = await fetch(url, { signal: controller.signal });
-      if (!response.ok) throw new Error(`preview request failed: ${response.status}`);
-      const data = new Uint8Array(await response.arrayBuffer());
-      task = pdfjs.getDocument({ ...PDF_OPTIONS, data });
+      task = pdfjs.getDocument({ ...PDF_OPTIONS, url });
       const opened = await task.promise;
-      if (controller.signal.aborted) return;
+      if (cancelled) return;
       setDoc(opened);
       onMeta?.({ pages: opened.numPages });
-    })().catch(() => !controller.signal.aborted && setDoc(null));
+    })().catch(() => !cancelled && setDoc(null));
     return () => {
-      controller.abort();
+      cancelled = true;
       void task?.destroy();
     };
     // `onMeta` is a callback the caller may recreate: it must not reload the document.
@@ -113,7 +116,12 @@ export function PdfPreview({
   if (doc === null)
     return <Notice onOpenDefault={onOpenDefault}>{intl.formatMessage({ id: "preview.pdf.failed" })}</Notice>;
   return (
-    <div tabIndex={0} className="h-full overflow-auto rounded-md bg-surface-2 p-3 focus-visible:outline-2 focus-visible:outline-focus">
+    <div
+      tabIndex={0}
+      role="region"
+      aria-label={intl.formatMessage({ id: "preview.pdf.label" })}
+      className="h-full overflow-auto rounded-md bg-surface-2 p-3 focus-visible:outline-2 focus-visible:outline-focus"
+    >
       {Array.from({ length: doc.numPages }, (_, i) => (
         <Page key={i} doc={doc} number={i + 1} total={doc.numPages} />
       ))}
