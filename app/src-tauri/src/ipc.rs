@@ -89,6 +89,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::open::items_open,
             crate::open::items_reveal,
             crate::rename::rename_preview,
+            crate::rename::plans_rename,
             crate::plans::plans_trash,
             crate::plans::plans_get,
             crate::plans::plans_discard,

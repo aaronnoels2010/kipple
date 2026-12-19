@@ -88,6 +88,11 @@ export const commands = {
 	 *  each. `utc_offset_minutes` is the UI's local time zone (minutes east of UTC), for date steps.
 	 */
 	renamePreview: (itemIds: number[], steps: StepView[], utcOffsetMinutes: number) => typedError<RenamePreview, Coded>(__TAURI_INVOKE("rename_preview", { itemIds, steps, utcOffsetMinutes })),
+	/**
+	 *  Makes a rename plan from the same steps the preview showed. The plan is stored in Rust; the UI
+	 *  gets its summary and token (`plans_apply` runs it).
+	 */
+	plansRename: (itemIds: number[], steps: StepView[], utcOffsetMinutes: number) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_rename", { itemIds, steps, utcOffsetMinutes })),
 	/**  Makes a cleanup plan that moves the Items to the Trash. */
 	plansTrash: (itemIds: number[]) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_trash", { itemIds })),
 	plansGet: (planId: string) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_get", { planId })),

@@ -8,10 +8,13 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use kipple_core::item::ItemId;
+use kipple_core::location::Location;
 use kipple_core::names::NameProblem;
+use kipple_core::plan::{PlanKind, Source};
 use kipple_core::rename::{
     CaseStyle, DateSource, NormaliseMode, Position, RenameIssue, RenameRow, Scope, Step,
 };
+use kipple_core::rename::{RenameOutcome, operations};
 use kipple_engine::rename::{Error, Ports, PreviewItem, preview};
 use kipple_platform::{NativeDirectories, NativeVolumes, Os};
 use serde::{Deserialize, Serialize};
@@ -19,7 +22,10 @@ use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use crate::ipc::{Coded, Param};
+use crate::item_access::checked_item;
 use crate::items::{Browse, parse_meta, taken_at};
+use crate::locations::LocationsState;
+use crate::plans::{PlanView, PlansState, SkippedItem};
 
 /// The most Items one preview takes: more is a mistake of the caller, not a folder.
 const MAX_ITEMS: usize = 100_000;
@@ -315,23 +321,24 @@ fn failed(error: &Error) -> Coded {
     }
 }
 
-fn run(
-    browse: &Browse,
-    item_ids: &[u32],
+/// The engine's preview over the real volumes and folders.
+fn native_preview(
+    items: &[PreviewItem],
     steps: &[Step],
     utc_offset_minutes: i32,
-) -> Result<RenamePreview, Coded> {
-    if item_ids.len() > MAX_ITEMS {
-        return Err(Coded::new("rename_too_many_items"));
-    }
-    // The same Item twice would collide with itself.
-    let mut seen = HashSet::new();
-    let ids: Vec<u32> = item_ids
-        .iter()
-        .copied()
-        .filter(|id| seen.insert(*id))
-        .collect();
-    let wants_exif = steps.iter().any(|s| {
+) -> Result<RenameOutcome, Coded> {
+    let volumes = NativeVolumes::new(PathBuf::new());
+    let directories = NativeDirectories;
+    let ports = Ports {
+        volumes: &volumes,
+        directories: &directories,
+        os: Os::current(),
+    };
+    preview(items, steps, ports, utc_offset_minutes.saturating_mul(60)).map_err(|e| failed(&e))
+}
+
+fn wants_exif(steps: &[Step]) -> bool {
+    steps.iter().any(|s| {
         matches!(
             s,
             Step::Date {
@@ -339,7 +346,30 @@ fn run(
                 ..
             }
         )
-    });
+    })
+}
+
+/// The Item IDs without repeats, in order: the same Item twice would collide with itself.
+fn unique(item_ids: &[u32]) -> Result<Vec<u32>, Coded> {
+    if item_ids.len() > MAX_ITEMS {
+        return Err(Coded::new("rename_too_many_items"));
+    }
+    let mut seen = HashSet::new();
+    Ok(item_ids
+        .iter()
+        .copied()
+        .filter(|id| seen.insert(*id))
+        .collect())
+}
+
+fn run(
+    browse: &Browse,
+    item_ids: &[u32],
+    steps: &[Step],
+    utc_offset_minutes: i32,
+) -> Result<RenamePreview, Coded> {
+    let ids = unique(item_ids)?;
+    let wants_exif = wants_exif(steps);
     let items = browse.with(|db| {
         ids.iter()
             .map(|&id| db.item_detail(ItemId(i64::from(id))))
@@ -358,20 +388,7 @@ fn run(
                 .flatten(),
         });
     }
-    let volumes = NativeVolumes::new(PathBuf::new());
-    let directories = NativeDirectories;
-    let ports = Ports {
-        volumes: &volumes,
-        directories: &directories,
-        os: Os::current(),
-    };
-    let outcome = preview(
-        &previews,
-        steps,
-        ports,
-        utc_offset_minutes.saturating_mul(60),
-    )
-    .map_err(|e| failed(&e))?;
+    let outcome = native_preview(&previews, steps, utc_offset_minutes)?;
     let mut apply_count = 0u32;
     let mut skip_count = 0u32;
     let rows = ids
@@ -401,6 +418,63 @@ fn run(
     })
 }
 
+/// The plan of a batch rename (K-6.2): the same preview, then the rows that apply as Rename
+/// operations in run order. An Item that can't be acted on (offline, gone) is left out and
+/// reported in `skipped`; the Validator and Executor re-check everything at apply time.
+fn plan(
+    browse: &Browse,
+    plans: &PlansState,
+    locations: &[Location],
+    item_ids: &[u32],
+    steps: &[Step],
+    utc_offset_minutes: i32,
+) -> Result<PlanView, Coded> {
+    let ids = unique(item_ids)?;
+    let wants_exif = wants_exif(steps);
+    let mut skipped = Vec::new();
+    let mut previews = Vec::new();
+    let mut sources = Vec::new();
+    for id in ids {
+        let item = match checked_item(browse, locations, id) {
+            Ok(item) => item,
+            Err(e) => {
+                skipped.push(SkippedItem {
+                    item_id: id,
+                    code: e.code,
+                });
+                continue;
+            }
+        };
+        let taken = if wants_exif {
+            let detail = browse.with(|db| db.item_detail(ItemId(i64::from(id))))?;
+            detail.and_then(|d| taken_at(&parse_meta(d.meta_json.as_deref())))
+        } else {
+            None
+        };
+        previews.push(PreviewItem {
+            path: item.identity.path.clone(),
+            kind: item.kind,
+            created: item.created,
+            modified: Some(item.content.modified),
+            taken,
+        });
+        sources.push(Source {
+            identity: item.identity,
+            kind: item.kind,
+            content: item.content,
+        });
+    }
+    let outcome = native_preview(&previews, steps, utc_offset_minutes)?;
+    if !outcome.step_errors.is_empty() {
+        return Err(Coded::new("rename_steps_invalid"));
+    }
+    let operations = operations(&sources, &outcome.rows);
+    if operations.is_empty() {
+        return Err(Coded::new("plan_empty"));
+    }
+    plans.build(PlanKind::Rename, operations, locations, skipped)
+}
+
 /// The before → after names `steps` give the Items `item_ids`, with the codes of what stops
 /// each. `utc_offset_minutes` is the UI's local time zone (minutes east of UTC), for date steps.
 #[tauri::command]
@@ -423,6 +497,35 @@ pub async fn rename_preview(
     .await
     .map_err(|e| {
         tracing::error!(error = %e, "rename preview task failed");
+        Coded::new("rename_failed")
+    })?
+}
+
+/// Makes a rename plan from the same steps the preview showed. The plan is stored in Rust; the UI
+/// gets its summary and token (`plans_apply` runs it).
+#[tauri::command]
+#[specta::specta]
+pub async fn plans_rename(
+    app: AppHandle,
+    item_ids: Vec<u32>,
+    steps: Vec<StepView>,
+    utc_offset_minutes: i32,
+) -> Result<PlanView, Coded> {
+    let steps: Vec<Step> = steps.into_iter().map(Step::from).collect();
+    tauri::async_runtime::spawn_blocking(move || {
+        let locations = app.state::<LocationsState>().locations();
+        plan(
+            &app.state::<Browse>(),
+            &app.state::<PlansState>(),
+            &locations,
+            &item_ids,
+            &steps,
+            utc_offset_minutes,
+        )
+    })
+    .await
+    .map_err(|e| {
+        tracing::error!(error = %e, "rename plan task failed");
         Coded::new("rename_failed")
     })?
 }
@@ -472,27 +575,33 @@ mod tests {
         .unwrap();
         let items: Vec<_> = names
             .iter()
-            .map(|name| Item {
-                id: None,
-                location: LocationId(1),
-                kind: ItemKind::File,
-                category: TypeCategory::of(ItemKind::File, name, false),
-                identity: Identity {
-                    volume: VolumeId("v".into()),
-                    file: None,
-                    path: folder.join(name),
-                },
-                content: ContentStamp {
-                    size: 1,
-                    modified: Timestamp(1_700_000_000_000_000_000),
-                    changed: None,
-                    hash: None,
-                },
-                created: None,
-                is_hidden: false,
-                is_placeholder: false,
-                is_screenshot: false,
-                is_os_metadata: false,
+            .map(|name| {
+                use kipple_platform::FileOps;
+                let stat = kipple_platform::NativeFileOps
+                    .stat(&folder.join(name))
+                    .unwrap();
+                Item {
+                    id: None,
+                    location: LocationId(1),
+                    kind: ItemKind::File,
+                    category: TypeCategory::of(ItemKind::File, name, false),
+                    identity: Identity {
+                        volume: VolumeId("v".into()),
+                        file: stat.file_id,
+                        path: folder.join(name),
+                    },
+                    content: ContentStamp {
+                        size: stat.size,
+                        modified: stat.modified,
+                        changed: stat.changed,
+                        hash: None,
+                    },
+                    created: None,
+                    is_hidden: false,
+                    is_placeholder: false,
+                    is_screenshot: false,
+                    is_os_metadata: false,
+                }
             })
             .collect();
         let ids = db.upsert_items(&items, Timestamp(1)).unwrap();
@@ -572,15 +681,19 @@ mod tests {
         let (_dir, browse, ids) = setup(&["a.txt"], &[]);
         let date = Step::Date {
             source: DateSource::Modified,
-            format: "%H".into(),
+            format: "%H:%M".into(),
             position: Position::Start,
             separator: "-".into(),
         };
-        // 2023-11-14 22:13:20 UTC.
-        let utc = run(&browse, &ids, std::slice::from_ref(&date), 0).unwrap();
-        assert_eq!(utc.rows[0].new_name, "22-a.txt");
-        let ist = run(&browse, &ids, &[date], 330).unwrap();
-        assert_eq!(ist.rows[0].new_name, "03-a.txt");
+        // The clock time of the file's mtime, as `HH:MM-a.txt`, in minutes since midnight.
+        let minutes = |offset: i32| {
+            let preview = run(&browse, &ids, std::slice::from_ref(&date), offset).unwrap();
+            let name = &preview.rows[0].new_name;
+            let (h, m) = name[..5].split_once(':').unwrap();
+            h.parse::<i32>().unwrap() * 60 + m.parse::<i32>().unwrap()
+        };
+        assert_eq!((minutes(0) + 330).rem_euclid(1440), minutes(330));
+        assert_eq!((minutes(0) - 90).rem_euclid(1440), minutes(-90));
     }
 
     /// Every shape core accepts must reach the engine: step JSON written for core parses as a
@@ -639,5 +752,97 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn plans_for(dir: &tempfile::TempDir) -> (PlansState, Vec<Location>) {
+        use kipple_platform::fake::{FakePlaceholders, FakeSyncRoots, FakeVolumes};
+        use kipple_platform::{FakeTrash, NativeFileOps, ProtectedPaths};
+        use std::sync::Arc;
+        let base = kipple_platform::canonical(dir.path()).unwrap();
+        let root = base.join("files");
+        let caps = VolumeCaps {
+            trash: TrashSupport::Yes,
+            case_sensitive: true,
+            stable_file_ids: true,
+            storage: StorageKind::Ssd,
+        };
+        let location = Location {
+            id: LocationId(1),
+            path: root.clone(),
+            kind: LocationKind::UserFolder(UserFolder::Downloads),
+            enabled: true,
+            volume: VolumeId("v".into()),
+            online: true,
+            last_seen_online: None,
+            caps,
+            in_sync_root: false,
+        };
+        let volumes = Arc::new(FakeVolumes::single("v", root, caps));
+        let machine = crate::plans::Machine {
+            os: Os::current(),
+            protected: ProtectedPaths::for_os(Os::Linux, &base, std::path::Path::new("/"), &[]),
+            volumes: Box::new((*volumes).clone()),
+            files: Box::new(NativeFileOps),
+            placeholders: Box::new(FakePlaceholders::default()),
+            sync_roots: Box::new(FakeSyncRoots::default()),
+            trash: Box::new(FakeTrash::in_dir(
+                base.join("trash"),
+                volumes,
+                Os::current(),
+            )),
+        };
+        (
+            PlansState::new(base.join("state.db"), machine),
+            vec![location],
+        )
+    }
+
+    #[test]
+    fn a_rename_plan_has_the_rows_that_apply_in_run_order_and_applying_it_renames() {
+        let (dir, browse, ids) = setup(&["a.txt", "b.txt", "c.txt"], &["x_c.txt"]);
+        let (plans, locations) = plans_for(&dir);
+        // `x_c.txt` is in the folder already: `c.txt` is skipped, the others go.
+        let view = plan(&browse, &plans, &locations, &ids, &[prefix("x_")], 0).unwrap();
+        assert_eq!(view.kind, "rename");
+        let names: Vec<_> = view
+            .operations
+            .iter()
+            .map(|o| (o.name.as_str(), o.new_name.as_deref().unwrap()))
+            .collect();
+        assert_eq!(names, [("a.txt", "x_a.txt"), ("b.txt", "x_b.txt")]);
+        let (report, _) = plans
+            .apply(
+                &view.id,
+                &[],
+                &crate::plans::ConsentChoice::default(),
+                &locations,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(report.done, 2.0);
+        let folder = dir.path().join("files");
+        let folder = kipple_platform::canonical(&folder).unwrap();
+        assert!(folder.join("x_a.txt").exists() && folder.join("x_b.txt").exists());
+        assert!(folder.join("c.txt").exists());
+    }
+
+    #[test]
+    fn a_rename_plan_is_refused_for_a_bad_step_or_when_nothing_would_change() {
+        let (dir, browse, ids) = setup(&["a.txt"], &[]);
+        let (plans, locations) = plans_for(&dir);
+        let bad = Step::Replace {
+            find: "(".into(),
+            with: String::new(),
+            regex: true,
+            match_case: false,
+            scope: Scope::Stem,
+        };
+        let error = |steps: &[Step]| {
+            plan(&browse, &plans, &locations, &ids, steps, 0)
+                .unwrap_err()
+                .code
+        };
+        assert_eq!(error(&[prefix("x"), bad]), "rename_steps_invalid");
+        assert_eq!(error(&[Step::Trim]), "plan_empty");
     }
 }
