@@ -3,14 +3,16 @@
 // OS (a default user folder or the native dialog, opened by Rust): this screen sends IDs and
 // folder kinds, never paths (ADR-0007).
 import { CloudUpload, FolderPlus, X } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
-import { type Coded, commands, type DefaultFolder, type LocationView } from "../bindings";
+import { type Coded, commands, type DefaultFolder } from "../bindings";
 import { Card } from "../components/Card";
 import { IconButton } from "../components/IconButton";
 import { Switch } from "../components/Switch";
 import { locationName } from "../features/browse/format";
+import { LOCATIONS_KEY, useLocations } from "../features/browse/useLocations";
 
 const DEFAULT_FOLDERS = [
   { folder: "desktop", label: "locations.folder.desktop" },
@@ -39,31 +41,30 @@ const ERRORS: Record<string, string> = {
 type Result = { status: "ok" } | { status: "error"; error: Coded };
 const UNKNOWN: Coded = { code: "unknown", params: {} };
 
-function useLocations() {
-  const [locations, setLocations] = useState<LocationView[]>();
-  const [error, setError] = useState<Coded>();
+function useLocationsEditor() {
+  const client = useQueryClient();
+  const { data: locations, error: loadError, refetch } = useLocations();
+  const [changeError, setChangeError] = useState<Coded>();
   const [busy, setBusy] = useState(false);
-  const reload = useCallback(async () => {
-    const result = await commands.locationsList().catch(() => ({ status: "error" as const, error: UNKNOWN }));
-    if (result.status === "ok") setLocations(result.data);
-    else setError(result.error);
-  }, []);
-  useEffect(() => {
-    void reload();
-  }, [reload]);
+  // A list that couldn't be loaded is an error of its own: the backend's code is the message.
+  const error = changeError ?? (loadError ? { code: loadError.message, params: {} } : undefined);
   /** Runs one change (one at a time), shows its error if any, and reloads the list. */
   const run = useCallback(
     async (change: () => Promise<Result>) => {
       setBusy(true);
-      setError(undefined);
+      setChangeError(undefined);
       const result = await change().catch((): Result => ({ status: "error", error: UNKNOWN }));
-      if (result.status === "error") setError(result.error);
-      await reload();
+      if (result.status === "error") setChangeError(result.error);
+      await client.invalidateQueries({ queryKey: LOCATIONS_KEY });
       setBusy(false);
     },
-    [reload],
+    [client],
   );
-  return { locations, error, busy, run, retry: () => run(async () => ({ status: "ok" })) };
+  const retry = () => {
+    setChangeError(undefined);
+    return refetch();
+  };
+  return { locations, error, busy, run, retry };
 }
 
 function ErrorMessage({ error }: { error: Coded }) {
@@ -79,7 +80,7 @@ const BUTTON =
 
 export function LocationsCard() {
   const intl = useIntl();
-  const { locations, error, busy, run, retry } = useLocations();
+  const { locations, error, busy, run, retry } = useLocationsEditor();
   if (!locations) {
     // The list couldn't be loaded: say so and offer a retry, instead of an empty card.
     return error ? (

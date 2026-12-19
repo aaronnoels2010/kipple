@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
 import { commands, events, type LocationView } from "../../bindings";
+import { unlistenLater } from "../../events";
 
 export const LOCATIONS_KEY = ["locations"] as const;
 
@@ -16,7 +17,7 @@ export function useLocations() {
     const stop = events.locationOnlineChanged.listen(refresh);
     return () => {
       window.removeEventListener("focus", refresh);
-      void stop.then((unlisten) => unlisten()).catch(() => {});
+      unlistenLater(stop);
     };
   }, [client]);
   return useQuery({

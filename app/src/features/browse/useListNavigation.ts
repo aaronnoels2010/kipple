@@ -41,7 +41,7 @@ export function useListNavigation({
   selected,
   count,
   columns,
-  pageRows,
+  getPageRows,
   select,
   onOpen,
   onReveal,
@@ -49,7 +49,8 @@ export function useListNavigation({
   selected: number;
   count: number;
   columns: number;
-  pageRows: number;
+  /** Read when a key is pressed, so rendering never has to measure the list. */
+  getPageRows: () => number;
   select: (index: number) => void;
   onOpen: (index: number) => void;
   onReveal: (index: number) => void;
@@ -67,11 +68,11 @@ export function useListNavigation({
         (e.key === "Enter" ? onOpen : onReveal)(selected);
         return;
       }
-      const next = moveSelection(e.key, selected, count, columns, pageRows);
+      const next = moveSelection(e.key, selected, count, columns, getPageRows());
       if (next === undefined) return;
       e.preventDefault();
       select(next);
     },
-    [selected, count, columns, pageRows, select, onOpen, onReveal],
+    [selected, count, columns, getPageRows, select, onOpen, onReveal],
   );
 }

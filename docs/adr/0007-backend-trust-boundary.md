@@ -18,4 +18,5 @@ Kipple previews untrusted files (random downloads: SVG, PDF, Markdown, media) in
 ## Consequences
 - A compromised webview can at most ask for plans over items the user already manages, and applying them still requires the normal confirmation flows.
 - A little more backend code (plan store, tokens, scheme handler) in exchange for one clear security model.
+- Item and Location paths sent to the webview (browse rows, the Locations list) are display-only: no command accepts a path back, only IDs.
 - Easier to reason about in reviews: "any path the backend acts on came from the index or a native dialog".

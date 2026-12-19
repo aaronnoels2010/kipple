@@ -21,6 +21,8 @@ const NOW: i64 = 1_760_000_000_000_000_000;
 const DAY: i64 = 86_400_000_000_000;
 /// A page of the list: scrolling must feel instant.
 const BUDGET: Duration = Duration::from_millis(100);
+/// A page in the middle of a walk through a long list.
+const WALK_BUDGET: Duration = Duration::from_millis(400);
 /// A name search sorted by name with a very common word has to sort every match.
 const SEARCH_BUDGET: Duration = Duration::from_millis(400);
 
@@ -125,6 +127,14 @@ fn browse_pages_stay_fast_at_1m_items() {
     let mut db = IndexDb::open(&path).unwrap();
     if !reuse {
         fill(&mut db, &path);
+    }
+    if std::env::var_os("KIPPLE_BENCH_ANALYZE").is_some() {
+        let start = Instant::now();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("ANALYZE").unwrap();
+        println!("ANALYZE took {:.1?}", start.elapsed());
+        drop(db);
+        db = IndexDb::open(&path).unwrap();
     }
     queries(&db);
 }
@@ -300,7 +310,49 @@ fn queries(db: &IndexDb) {
             slowest_search = slowest_search.max(took);
         }
     }
-    println!("slowest page: {slowest:.2?}, slowest search: {slowest_search:.2?}");
+    let mut slowest_walk = Duration::ZERO;
+    // Walks a whole rare list page by page: the slowest page of the walk.
+    for (fname, filter) in [
+        ("hidden (1%)", &hidden),
+        ("hidden or cloud", &either),
+        ("location 2 (2%)", &loc2),
+        ("images (~10%)", &images),
+    ] {
+        for (sname, key) in [("name", SortKey::Name), ("size", SortKey::Size)] {
+            let sort = Sort {
+                key,
+                descending: false,
+            };
+            let (mut cursor, mut pages, mut worst, mut all) =
+                (None, 0, Duration::ZERO, Duration::ZERO);
+            // At most 120 pages: enough to cross the rare list from end to end.
+            while pages < 120 {
+                let start = Instant::now();
+                let page = db.query_items(filter, sort, cursor.as_ref(), PAGE).unwrap();
+                let took = start.elapsed();
+                worst = worst.max(took);
+                all += took;
+                pages += 1;
+                match page.next {
+                    Some(next) => cursor = Some(next),
+                    None => break,
+                }
+            }
+            println!(
+                "walk {fname:<18} by {sname:<9} {pages:>3} pages, slowest {worst:>9.2?}, mean {:.2?}",
+                all / pages
+            );
+            slowest_walk = slowest_walk.max(worst);
+        }
+    }
+    println!(
+        "slowest page: {slowest:.2?}, slowest page of a walk: {slowest_walk:.2?}, slowest search: {slowest_search:.2?}"
+    );
+    // Each page of a walk reads rows nobody has read yet, so it runs on a cold cache.
+    assert!(
+        slowest_walk < WALK_BUDGET,
+        "slowest walked page took {slowest_walk:?}, budget {WALK_BUDGET:?}"
+    );
     assert!(
         slowest < BUDGET,
         "slowest page took {slowest:?}, budget {BUDGET:?}"

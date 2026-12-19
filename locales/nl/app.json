@@ -116,8 +116,6 @@
   "browse.sort.size": "Grootte",
   "browse.sort.modified": "Gewijzigd",
   "browse.sort.lastUsed": "Laatst gebruikt",
-  "browse.sort.ascending": "Oplopend. Wissel naar aflopend",
-  "browse.sort.descending": "Aflopend. Wissel naar oplopend",
   "browse.empty.title": "Nog niets in de index",
   "browse.empty.body": "Kipple bekijkt je mappen nog. Bestanden verschijnen hier zodra ze gevonden zijn.",
   "browse.noMatches.title": "Geen passende bestanden",
@@ -175,5 +173,9 @@
   "open.error.itemOutsideLocation": "Dit bestand staat niet meer in een van je locaties.",
   "open.error.itemMissing": "Dit bestand is weg. Het is verplaatst of verwijderd.",
   "open.error.openFailed": "Je systeem kon dit bestand niet openen.",
-  "open.error.unknown": "Er ging iets mis bij het openen van het bestand."
+  "open.error.unknown": "Er ging iets mis bij het openen van het bestand.",
+  "browse.sort.direction": "Aflopende volgorde",
+  "browse.sort.ascendingText": "oplopend",
+  "browse.sort.descendingText": "aflopend",
+  "browse.loading": "Bestanden laden…"
 }

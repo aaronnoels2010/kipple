@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 
 import { commands, events, type ScanView } from "../../bindings";
+import { unlistenLater } from "../../events";
 
 /** Every Location's current or last scan, kept up to date from the scan events. */
 export function useScans(): ScanView[] {
@@ -20,7 +21,7 @@ export function useScans(): ScanView[] {
       .catch(() => {});
     return () => {
       live = false;
-      void stop.then((unlisten) => unlisten()).catch(() => {});
+      unlistenLater(stop);
     };
   }, []);
   return scans;

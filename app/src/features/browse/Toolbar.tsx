@@ -97,7 +97,7 @@ export function Toolbar() {
           ))}
         </Select>
         <IconButton
-          label={t(descending ? "browse.sort.descending" : "browse.sort.ascending")}
+          label={t("browse.sort.direction")}
           icon={descending ? ArrowUpAZ : ArrowDownAZ}
           aria-pressed={descending}
           onClick={() => update({ sort: { ...state.sort, descending: !descending } })}

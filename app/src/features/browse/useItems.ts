@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { type InfiniteData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 
 import { commands, events, type ItemsPage } from "../../bindings";
+import { unlistenLater } from "../../events";
 import { type BrowseState, buildFilter, listKey } from "./model";
 
 /** Rows per request: a screen holds ~30, so a page is several screens of scrolling. */
@@ -16,16 +17,33 @@ export class BackendError extends Error {
   }
 }
 
+/** Typing waits this long before it searches: each search sorts every match. */
+const SEARCH_DELAY_MS = 200;
+
+function useDebounced(value: string): string {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setSettled(value), SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [value]);
+  return settled;
+}
+
 /** The Items matching the choices, a page at a time (keyset cursors from the backend). */
 export function useItems(state: BrowseState) {
   const client = useQueryClient();
-  const search = state.search.trim();
+  const search = useDebounced(state.search.trim());
 
   // What a scan writes shows up while it runs, but not on every progress report.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refetch = () => {
       timer = undefined;
+      // Only the first page again: refetching every page the user scrolled through would be
+      // hundreds of calls during a scan. The rest load again as they scroll.
+      client.setQueriesData<InfiniteData<ItemsPage, string | null>>({ queryKey: ["items"] }, (data) =>
+        data && { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) },
+      );
       void client.invalidateQueries({ queryKey: ["items"] });
     };
     const stop = events.indexChanged.listen(() => {
@@ -33,7 +51,7 @@ export function useItems(state: BrowseState) {
     });
     return () => {
       clearTimeout(timer);
-      void stop.then((unlisten) => unlisten()).catch(() => {});
+      unlistenLater(stop);
     };
   }, [client]);
 

@@ -56,7 +56,11 @@ export function BrowseScreen() {
       </p>
     );
   } else if (query.isPending) {
-    body = <p className="text-muted">…</p>;
+    body = (
+      <p role="status" className="text-muted">
+        <FormattedMessage id="browse.loading" />
+      </p>
+    );
   } else if (items.length === 0) {
     const empty = noLocations
       ? { title: "empty.browse.title", body: "empty.browse.body" }

@@ -15,7 +15,7 @@ use kipple_core::time::Timestamp;
 use rusqlite::types::Value;
 use rusqlite::{Result, Row, params_from_iter};
 
-use crate::index::{IndexDb, code};
+use crate::index::{IndexDb, code, name_contains};
 use crate::path_bytes;
 
 /// What the list is sorted by.
@@ -273,22 +273,11 @@ fn filter_terms(filter: &ItemFilter, indexed: bool, terms: &mut Terms) {
     }
 }
 
-/// Names that contain `text`: trigrams for three characters or more, else a `LIKE` scan.
+/// Names that contain `text`.
 fn text_term(text: &str, terms: &mut Terms) {
-    if text.chars().count() >= 3 {
-        let phrase = terms.bind(format!("\"{}\"", text.replace('"', "\"\"")));
-        terms.add(format!(
-            "id IN (SELECT rowid FROM item_name_fts WHERE item_name_fts MATCH {phrase})"
-        ));
-    } else {
-        let pattern = terms.bind(format!(
-            "%{}%",
-            text.replace('\\', "\\\\")
-                .replace('%', "\\%")
-                .replace('_', "\\_")
-        ));
-        terms.add(format!("name LIKE {pattern} ESCAPE '\\'"));
-    }
+    let (term, value) = name_contains(text, &format!("?{}", terms.values.len() + 1));
+    terms.bind(value);
+    terms.add(term);
 }
 
 fn key_value(key: &QueryKey) -> Value {
@@ -399,14 +388,13 @@ impl IndexDb {
             if sort.descending { "DESC" } else { "ASC" },
         );
         let seek_kind = seek.map(|(_, kind)| kind);
+        // The seek as SQL, over `column`: the sort expression, or a form no index holds.
         let seek = seek.map(|(cursor, kind)| {
             let value = terms.bind(key_value(&cursor.key));
-            match kind {
-                Seek::Same => {
-                    let id = terms.bind(cursor.id.0);
-                    format!("{expr} = {value} AND id {op} {id}")
-                }
-                Seek::Beyond => format!("{expr} {op} {value}"),
+            let id = matches!(kind, Seek::Same).then(|| terms.bind(cursor.id.0));
+            move |column: &str| match &id {
+                Some(id) => format!("{column} = {value} AND id {op} {id}"),
+                None => format!("{column} {op} {value}"),
             }
         });
         // All of one value's Items are in ID order already; saying so keeps SQLite from sorting
@@ -420,7 +408,10 @@ impl IndexDb {
         let conditions = terms.sql.join(" AND ");
         // A name search is left to the planner: the matches cluster in name order, so a window
         // of it often holds none, and the failed window only adds to the time.
-        if filtered && !(text.is_some() && sort.key == SortKey::Name) {
+        // Items sharing a sort value (the same name, size or date) are few: the sort index
+        // alone finds the rest of them. Only never-used Items share one value in bulk.
+        let few_ties = same && sort.key != SortKey::LastUsed;
+        if filtered && !few_ties && !(text.is_some() && sort.key == SortKey::Name) {
             // Most filters match plenty of Items, so the first page lies close to the start of
             // the sort order: look through a window of it. The planner would rather start from
             // the filter's index and sort everything that matches (100+ ms at 1M Items).
@@ -434,7 +425,7 @@ impl IndexDb {
                 ),
                 SortKey::Name | SortKey::LastUsed => (None, None),
             };
-            let mut inner = vec![seek.clone().unwrap_or_else(|| "1".into())];
+            let mut inner = vec![seek.as_ref().map_or_else(|| "1".into(), |seek| seek(expr))];
             for (bound, op) in [(low, ">="), (high, "<=")] {
                 if let Some(bound) = bound {
                     // An integer written into the SQL: no parameter to keep in step.
@@ -454,13 +445,17 @@ impl IndexDb {
                 return Ok(found);
             }
         }
-        let seek = seek.map_or_else(String::new, |seek| format!(" AND {seek}"));
         // Few Items match (or the list is nearly done): the filter's own index finds them and
         // a sort orders them. The planner would otherwise walk the whole sort index looking
-        // for the few, so the sort is written in a form no index holds.
+        // for the few, so the sort and the seek are written in a form no index holds.
+        let sorter = if filtered && !few_ties {
+            sort.key.sorter()
+        } else {
+            expr
+        };
+        let seek = seek.map_or_else(String::new, |seek| format!(" AND {}", seek(sorter)));
         let order = if filtered && !same {
-            let expr = sort.key.sorter();
-            format!("ORDER BY {expr} {dir}, id {dir}")
+            format!("ORDER BY {sorter} {dir}, id {dir}")
         } else {
             order
         };

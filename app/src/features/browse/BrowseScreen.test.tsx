@@ -145,6 +145,13 @@ describe("Browse", () => {
     expect(rows().length).toBeLessThan(60);
   });
 
+  it("announces loading", async () => {
+    backend({ pages: [{ items: [item(1, "a.pdf")], next: null }] });
+    renderBrowse();
+    expect(screen.getByText("Loading files…")).toHaveAttribute("role", "status");
+    await list();
+  });
+
   it("sorts and filters through the backend, sending IDs and codes, never paths", async () => {
     const calls = backend({ pages: [{ items: [item(1, "a.pdf")], next: null }] });
     renderBrowse();
@@ -153,7 +160,7 @@ describe("Browse", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Size" }), { target: { value: "large" } });
     fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "placeholder" } });
     fireEvent.change(screen.getByRole("combobox", { name: "Sort by" }), { target: { value: "size" } });
-    fireEvent.click(screen.getByRole("button", { name: /Ascending/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Descending order" }));
     await waitFor(() => {
       const last = called(calls, "items_query").at(-1);
       expect(last.sort).toEqual({ field: "size", descending: true });
@@ -173,7 +180,8 @@ describe("Browse", () => {
     await list();
     fireEvent.click(screen.getByRole("button", { name: /Modified/ }));
     await waitFor(() => expect(called(calls, "items_query").at(-1).sort).toEqual({ field: "modified", descending: true }));
-    expect(screen.getByRole("button", { name: /Modified/ })).toHaveAttribute("aria-sort", "descending");
+    expect(screen.getByRole("button", { name: /Modified/ })).toHaveTextContent("descending");
+    expect(screen.getByRole("button", { name: "Descending order" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(screen.getByRole("button", { name: /Modified/ }));
     await waitFor(() => expect(called(calls, "items_query").at(-1).sort.descending).toBe(false));
   });
@@ -400,16 +408,27 @@ describe("Browse", () => {
       expect(await screen.findByText("Downloads isn't connected, so it wasn't scanned.")).toBeInTheDocument();
     });
 
-    it("refetches the list when the index changed, not on every report", async () => {
-      const calls = backend({ pages: [{ items: [item(1, "a.txt")], next: null }] });
+    it("refetches only the first page when the index changed, not every page and not on every report", async () => {
+      const first = Array.from({ length: 30 }, (_, i) => item(i + 1, `file ${i}.txt`));
+      const calls = backend({
+        pages: [
+          { items: first, next: "1" },
+          { items: [item(99, "last.txt")], next: null },
+        ],
+      });
       renderBrowse();
       await list();
+      await waitFor(() => expect(called(calls, "items_query")).toHaveLength(2));
       const before = called(calls, "items_query").length;
       await act(async () => {
         await emit("index-changed", { location_ids: [1] });
         await emit("index-changed", { location_ids: [1] });
       });
-      await waitFor(() => expect(called(calls, "items_query").length).toBe(before + 1), { timeout: 4000 });
+      await waitFor(() => expect(called(calls, "items_query").length).toBeGreaterThan(before), { timeout: 4000 });
+      const again = called(calls, "items_query").slice(before);
+      expect(again[0].page.cursor).toBeNull();
+      // The second page is only fetched again when the user scrolls to it, not by the refetch.
+      expect(again.filter((c) => c.page.cursor === null)).toHaveLength(1);
     });
   });
 

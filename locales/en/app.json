@@ -116,8 +116,6 @@
   "browse.sort.size": "Size",
   "browse.sort.modified": "Modified",
   "browse.sort.lastUsed": "Last used",
-  "browse.sort.ascending": "Ascending. Switch to descending",
-  "browse.sort.descending": "Descending. Switch to ascending",
   "browse.empty.title": "Nothing in the index yet",
   "browse.empty.body": "Kipple is still looking through your folders. Files show up here as it finds them.",
   "browse.noMatches.title": "No matching files",
@@ -175,5 +173,9 @@
   "open.error.itemOutsideLocation": "This file is no longer inside one of your locations.",
   "open.error.itemMissing": "This file is gone. It moved or was deleted.",
   "open.error.openFailed": "Your system couldn't open this file.",
-  "open.error.unknown": "Something went wrong while opening the file."
+  "open.error.unknown": "Something went wrong while opening the file.",
+  "browse.sort.direction": "Descending order",
+  "browse.sort.ascendingText": "ascending",
+  "browse.sort.descendingText": "descending",
+  "browse.loading": "Loading files…"
 }

@@ -62,6 +62,27 @@ fn page_sql(filter: &str, n: usize, keyset: bool) -> String {
     )
 }
 
+/// A `WHERE` term for "the name contains `text`" (case- and accent-insensitive) using the
+/// parameter `marker`, and the value to bind to it. Trigrams need 3 characters; shorter text
+/// scans the names with `LIKE`.
+pub(crate) fn name_contains(text: &str, marker: &str) -> (String, String) {
+    if text.chars().count() >= 3 {
+        (
+            format!("id IN (SELECT rowid FROM item_name_fts WHERE item_name_fts MATCH {marker})"),
+            format!("\"{}\"", text.replace('"', "\"\"")),
+        )
+    } else {
+        let escaped = text
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        (
+            format!("name LIKE {marker} ESCAPE '\\'"),
+            format!("%{escaped}%"),
+        )
+    }
+}
+
 fn children_sql(keyset: bool) -> String {
     page_sql("location_id = ?1 AND parent_path = ?2", 2, keyset)
 }
@@ -125,6 +146,15 @@ impl IndexDb {
             // An in-memory database with the schema can't fail short of running out of memory.
             Err(e) => panic!("can't even create an in-memory index: {e}"),
         }
+    }
+
+    /// Lets SQLite refresh its statistics where they are missing or have drifted (for every
+    /// table, not only those this connection has queried; a bounded sample per index). With
+    /// them the planner knows how common a filter is, which it can't guess; at 1M Items it
+    /// turned a 90 ms page of a 10% filter into 2 ms. Run it after a scan.
+    pub fn optimize(&self) -> Result<()> {
+        self.conn.pragma_update(None, "analysis_limit", 1000)?;
+        self.conn.execute_batch("PRAGMA optimize(0x10002)")
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -533,26 +563,13 @@ impl IndexDb {
                 next: None,
             });
         }
-        // Trigrams need 3 characters; shorter queries scan the names instead.
-        if query.chars().count() >= 3 {
-            let phrase = format!("\"{}\"", query.replace('"', "\"\""));
-            let sql = page_sql(
-                "id IN (SELECT rowid FROM item_name_fts WHERE item_name_fts MATCH ?1)",
-                1,
-                after.is_some(),
-            );
-            self.page(&sql, &[&phrase], after, limit)
-        } else {
-            let pattern = format!(
-                "%{}%",
-                query
-                    .replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
-            );
-            let sql = page_sql("name LIKE ?1 ESCAPE '\\'", 1, after.is_some());
-            self.page(&sql, &[&pattern], after, limit)
-        }
+        let (filter, value) = name_contains(query, "?1");
+        self.page(
+            &page_sql(&filter, 1, after.is_some()),
+            &[&value],
+            after,
+            limit,
+        )
     }
 
     /// Runs a [`page_sql`] query: one row more than asked tells whether there's a next page.
@@ -1099,6 +1116,31 @@ mod tests {
         let (db, reason) = IndexDb::open_or_recreate(&path);
         assert!(reason.is_none());
         assert_eq!(db.locations().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn optimize_records_statistics_and_leaves_the_data_alone() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        db.put_location(&location()).unwrap();
+        db.upsert_items(&[item("a.txt", 1), item("b.txt", 2)], Timestamp(1))
+            .unwrap();
+        db.optimize().unwrap();
+        let stats: i64 = db
+            .conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_stat1 WHERE tbl = 'item'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(stats > 0);
+        assert_eq!(
+            db.children(LocationId(1), Path::new(ROOT), None, 10)
+                .unwrap()
+                .items
+                .len(),
+            2
+        );
     }
 
     #[test]

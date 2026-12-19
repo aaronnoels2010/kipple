@@ -269,6 +269,9 @@ impl Shared {
         match scan(location, &mut index, &ports, &options, ctx, now()) {
             Ok(summary) => {
                 tracing::info!(location = location.id.0, ?summary, "scan done");
+                if let Err(e) = index.optimize() {
+                    tracing::warn!(error = %e, "couldn't refresh the index statistics");
+                }
                 if let Some(view) = self.book().scans.get_mut(&location.id) {
                     view.record(&summary);
                 }

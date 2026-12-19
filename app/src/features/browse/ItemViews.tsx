@@ -5,10 +5,11 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CloudOff, HardDriveDownload } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef } from "react";
-import { FormattedMessage, useIntl } from "react-intl";
+import { FormattedMessage, type IntlShape, useIntl } from "react-intl";
 
 import type { ItemView, SortField, SortSpec } from "../../bindings";
-import { formatDate, formatSize } from "./format";
+import { formatBytes } from "../../i18n/format";
+import { formatDate } from "./format";
 import { iconFor, SORT_FIELDS } from "./model";
 import { useElementWidth } from "./useElementWidth";
 import { useListNavigation } from "./useListNavigation";
@@ -33,6 +34,11 @@ interface ViewProps {
 }
 
 const rowId = (id: number) => `item-${id}`;
+
+/** Cloud-only and offline Items can't be opened, so they look different (DESIGN.md §8). */
+const isDimmed = (item: ItemView) => item.offline || item.is_placeholder;
+/** A folder has no size of its own to show. */
+const sizeText = (intl: IntlShape, item: ItemView) => (item.kind === "dir" ? "" : formatBytes(intl, item.size ?? 0));
 
 function Icon({ item, size }: { item: ItemView; size: number }) {
   const { icon: Glyph, color } = iconFor(item);
@@ -80,7 +86,7 @@ function useBrowseView({ items, selectedId, onSelect, onOpen, onReveal, hasMore,
     selected,
     count: items.length,
     columns,
-    pageRows: Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? rowHeight * 10) / rowHeight) - 1),
+    getPageRows: () => Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 0) / rowHeight) - 1),
     select: (index) => {
       const item = items[index];
       if (item) onSelect(item.id);
@@ -139,11 +145,17 @@ function SortHeader({ field, label, sort, onSort, className = "" }: { field: Sor
     <button
       type="button"
       onClick={() => onSort(field)}
-      aria-sort={active ? (sort.descending ? "descending" : "ascending") : undefined}
       className={`flex h-8 items-center gap-1 rounded-sm px-1 text-xs font-semibold text-muted hover:text-text ${active ? "text-text" : ""} ${className}`}
     >
       <FormattedMessage id={label} />
-      {active && <span aria-hidden="true">{sort.descending ? "↓" : "↑"}</span>}
+      {active && (
+        <>
+          <span aria-hidden="true">{sort.descending ? "↓" : "↑"}</span>
+          <span className="sr-only">
+            <FormattedMessage id={sort.descending ? "browse.sort.descendingText" : "browse.sort.ascendingText"} />
+          </span>
+        </>
+      )}
     </button>
   );
 }
@@ -152,11 +164,10 @@ export function ItemList(props: ViewProps & { sort: SortSpec; onSort: (field: So
   const intl = useIntl();
   const { scrollRef, virtualizer, visible, onKeyDown, selected } = useBrowseView({ ...props, columns: 1, rowHeight: ROW_HEIGHT });
   const { items, selectedId, onSelect, onOpen, sort, onSort, label } = props;
-  const headers = SORT_FIELDS;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1.5">
       <div className={`grid ${COLUMNS} items-center gap-3 px-3`} role="presentation">
-        {headers.map(({ field, label: text }) => (
+        {SORT_FIELDS.map(({ field, label: text }) => (
           <SortHeader key={field} field={field} label={text} sort={sort} onSort={onSort} className={field === "name" ? "justify-self-start" : "justify-self-end"} />
         ))}
       </div>
@@ -182,7 +193,7 @@ export function ItemList(props: ViewProps & { sort: SortSpec; onSort: (field: So
               title={item.path}
               className={`absolute inset-x-0 grid ${COLUMNS} items-center gap-3 border-b border-border px-3 ${
                 active ? "bg-yolk-soft" : "hover:bg-surface-2"
-              } ${item.offline || item.is_placeholder ? "text-muted" : ""}`}
+              } ${isDimmed(item) ? "text-muted" : ""}`}
               style={{ height: ROW_HEIGHT, transform: `translateY(${row.start}px)` }}
             >
               <span className="flex min-w-0 items-center gap-2.5">
@@ -190,7 +201,7 @@ export function ItemList(props: ViewProps & { sort: SortSpec; onSort: (field: So
                 <span className="truncate">{item.name}</span>
                 <StatusMark item={item} />
               </span>
-              <span className="justify-self-end text-muted tabular-nums">{item.kind === "dir" ? "" : formatSize(intl, item.size ?? 0)}</span>
+              <span className="justify-self-end text-muted tabular-nums">{sizeText(intl, item)}</span>
               <span className="justify-self-end text-muted tabular-nums">{formatDate(intl, item.modified)}</span>
               <span className="justify-self-end text-muted tabular-nums">{formatDate(intl, item.last_used)}</span>
             </div>
@@ -237,12 +248,12 @@ export function ItemGrid(props: ViewProps) {
                   title={item.path}
                   className={`m-1 flex w-[140px] flex-col items-center justify-center gap-1.5 rounded-md border px-2 py-2 text-center ${
                     active ? "border-yolk bg-yolk-soft" : "border-transparent hover:bg-surface-2"
-                  } ${item.offline || item.is_placeholder ? "text-muted" : ""}`}
+                  } ${isDimmed(item) ? "text-muted" : ""}`}
                 >
                   <Icon item={item} size={36} />
                   <span className="line-clamp-2 w-full break-words">{item.name}</span>
                   <span className="flex items-center gap-1 text-xs text-muted">
-                    {item.kind === "dir" ? "" : formatSize(intl, item.size ?? 0)}
+                    {sizeText(intl, item)}
                     <StatusMark item={item} />
                   </span>
                 </div>

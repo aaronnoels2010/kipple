@@ -187,7 +187,10 @@ impl From<ItemDetail> for ItemDetailView {
             ext: d.ext,
             mime: d.mime,
             last_used_source: d.last_used_source,
-            origin_url: d.origin_url,
+            // A link the UI may show: the file's origin is whatever the website said.
+            origin_url: d
+                .origin_url
+                .filter(|url| url.starts_with("http://") || url.starts_with("https://")),
             item: d.item.into(),
         }
     }
@@ -214,7 +217,47 @@ fn decode_cursor(text: &str) -> Option<QueryCursor> {
     })
 }
 
+impl From<StatusFilter> for ItemStatus {
+    fn from(status: StatusFilter) -> Self {
+        match status {
+            StatusFilter::Hidden => Self::Hidden,
+            StatusFilter::Placeholder => Self::Placeholder,
+            StatusFilter::Offline => Self::Offline,
+        }
+    }
+}
+
+impl From<SortSpec> for Sort {
+    fn from(sort: SortSpec) -> Self {
+        Self {
+            key: match sort.field {
+                SortField::Name => SortKey::Name,
+                SortField::Size => SortKey::Size,
+                SortField::Modified => SortKey::Modified,
+                SortField::LastUsed => SortKey::LastUsed,
+            },
+            descending: sort.descending,
+        }
+    }
+}
+
+/// The most entries a filter list may have (there are 14 categories and a few Locations).
+const MAX_FILTER_ENTRIES: usize = 64;
+/// The longest search text or cursor the backend reads.
+const MAX_TEXT_CHARS: usize = 256;
+
+fn too_long(text: &str) -> bool {
+    text.chars().count() > MAX_TEXT_CHARS
+}
+
 fn filter_from(filter: &ItemsFilter) -> Result<ItemFilter, Coded> {
+    let bad_filter = || Coded::new("items_bad_filter");
+    if filter.locations.len() > MAX_FILTER_ENTRIES
+        || filter.categories.len() > MAX_FILTER_ENTRIES
+        || filter.statuses.len() > MAX_FILTER_ENTRIES
+    {
+        return Err(bad_filter());
+    }
     let size = |n: Option<f64>| {
         n.map(|n| {
             if n.is_finite() && n > 0.0 {
@@ -233,7 +276,7 @@ fn filter_from(filter: &ItemsFilter) -> Result<ItemFilter, Coded> {
         categories: filter
             .categories
             .iter()
-            .map(|code| TypeCategory::from_code(code).ok_or_else(|| Coded::new("items_bad_filter")))
+            .map(|code| TypeCategory::from_code(code).ok_or_else(bad_filter))
             .collect::<Result<_, _>>()?,
         min_size: size(filter.min_size),
         max_size: size(filter.max_size),
@@ -242,25 +285,10 @@ fn filter_from(filter: &ItemsFilter) -> Result<ItemFilter, Coded> {
         statuses: filter
             .statuses
             .iter()
-            .map(|s| match s {
-                StatusFilter::Hidden => ItemStatus::Hidden,
-                StatusFilter::Placeholder => ItemStatus::Placeholder,
-                StatusFilter::Offline => ItemStatus::Offline,
-            })
+            .copied()
+            .map(ItemStatus::from)
             .collect(),
     })
-}
-
-fn sort_from(sort: SortSpec) -> Sort {
-    Sort {
-        key: match sort.field {
-            SortField::Name => SortKey::Name,
-            SortField::Size => SortKey::Size,
-            SortField::Modified => SortKey::Modified,
-            SortField::LastUsed => SortKey::LastUsed,
-        },
-        descending: sort.descending,
-    }
 }
 
 /// Read-only connections to index.db for browsing, kept for the next query.
@@ -305,14 +333,21 @@ impl Browse {
         sort: SortSpec,
         page: &PageRequest,
     ) -> Result<ItemsPage, Coded> {
+        if text.is_some_and(too_long) {
+            return Err(Coded::new("items_bad_filter"));
+        }
         let filter = filter_from(filter)?;
         let after = page
             .cursor
             .as_deref()
-            .map(|c| decode_cursor(c).ok_or_else(|| Coded::new("items_bad_cursor")))
+            .map(|c| {
+                decode_cursor(c)
+                    .filter(|_| !too_long(c))
+                    .ok_or_else(|| Coded::new("items_bad_cursor"))
+            })
             .transpose()?;
         let limit = page.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT) as usize;
-        let sort = sort_from(sort);
+        let sort = Sort::from(sort);
         let found = self.with(|db| match text {
             Some(text) => db.search_items(text, &filter, sort, after.as_ref(), limit),
             None => db.query_items(&filter, sort, after.as_ref(), limit),
@@ -575,6 +610,79 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "items_bad_cursor");
         assert_eq!(browse.get(4242).unwrap_err().code, "item_not_found");
+    }
+
+    #[test]
+    fn oversized_filters_and_text_are_refused() {
+        let (_dir, browse) = browse_with(&["a.txt"]);
+        let many = ItemsFilter {
+            locations: vec![1; 65],
+            ..Default::default()
+        };
+        let page = PageRequest::default();
+        assert_eq!(
+            browse.query(&many, by_name(), &page).unwrap_err().code,
+            "items_bad_filter"
+        );
+        let long = "x".repeat(257);
+        assert_eq!(
+            browse
+                .search(&long, &ItemsFilter::default(), by_name(), &page)
+                .unwrap_err()
+                .code,
+            "items_bad_filter"
+        );
+        let cursor = PageRequest {
+            cursor: Some(format!("t:1:{long}")),
+            limit: None,
+        };
+        assert_eq!(
+            browse
+                .query(&ItemsFilter::default(), by_name(), &cursor)
+                .unwrap_err()
+                .code,
+            "items_bad_cursor"
+        );
+    }
+
+    #[test]
+    fn only_web_links_survive_as_the_origin() {
+        let view = |url: &str| {
+            ItemDetailView::from(ItemDetail {
+                item: BrowseItem {
+                    id: ItemId(1),
+                    location: LocationId(1),
+                    path: PathBuf::from("/r/a"),
+                    name: "a".into(),
+                    kind: ItemKind::File,
+                    size: 0,
+                    created: None,
+                    modified: Timestamp(0),
+                    last_used: None,
+                    category: TypeCategory::Other,
+                    is_hidden: false,
+                    is_placeholder: false,
+                    is_screenshot: false,
+                    online: true,
+                },
+                ext: None,
+                mime: None,
+                last_used_source: None,
+                origin_url: Some(url.into()),
+                meta_json: None,
+            })
+            .origin_url
+        };
+        assert_eq!(
+            view("https://example.com/a").as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(
+            view("http://example.com/a").as_deref(),
+            Some("http://example.com/a")
+        );
+        assert_eq!(view("javascript:alert(1)"), None);
+        assert_eq!(view("file:///etc/passwd"), None);
     }
 
     #[test]

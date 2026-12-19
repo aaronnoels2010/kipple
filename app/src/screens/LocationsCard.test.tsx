@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -42,10 +43,13 @@ function backend(locations: LocationView[], overrides: Record<string, (args: any
 }
 
 function renderCard() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
-    <I18nProvider>
-      <LocationsCard />
-    </I18nProvider>,
+    <QueryClientProvider client={client}>
+      <I18nProvider>
+        <LocationsCard />
+      </I18nProvider>
+    </QueryClientProvider>,
   );
 }
 
