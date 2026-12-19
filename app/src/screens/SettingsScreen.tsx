@@ -7,7 +7,9 @@ import { FormattedMessage } from "react-intl";
 import { commands, type ThemePreference } from "../bindings";
 import { Card } from "../components/Card";
 import { useAppearance } from "../theme/useAppearance";
+import { DataCard } from "./DataCard";
 import { LocationsCard } from "./LocationsCard";
+import { PreferencesCard } from "./PreferencesCard";
 
 const THEMES = [
   { value: "light", icon: Sun, label: "settings.theme.light" },
@@ -70,6 +72,8 @@ export function SettingsScreen() {
       <Card title={<FormattedMessage id="settings.appearance" />}>
         <ThemeSwitch />
       </Card>
+      <PreferencesCard />
+      <DataCard />
       <Card title={<FormattedMessage id="settings.about" />}>
         {version && (
           <p className="font-mono text-xs text-muted">

@@ -39,6 +39,17 @@ pub fn write_atomic(path: &Path, bytes: &[u8], access: Access) -> io::Result<()>
     std::fs::rename(&tmp, path)
 }
 
+/// Deletes a folder of Kipple's own data and everything in it (Settings → Remove all Kipple
+/// data). Callers check that it is one of Kipple's folders first ([`crate::own_data`]). A folder
+/// that is already gone is fine.
+#[allow(clippy::disallowed_methods)]
+pub fn remove_own_dir(path: &Path) -> io::Result<()> {
+    match std::fs::remove_dir_all(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
+}
+
 /// Renames a file Kipple can't read to `<name>.bad`, so the next save can't destroy what the
 /// user (or a newer Kipple) wrote. Best effort: if even that fails, the file stays where it is.
 #[allow(clippy::disallowed_methods)]

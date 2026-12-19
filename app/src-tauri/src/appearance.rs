@@ -115,11 +115,9 @@ impl AppearanceState {
     /// Saves first; memory only changes if the file was written.
     fn persist(&self, preference: ThemePreference) -> Result<(), Coded> {
         let mut inner = self.lock();
-        let mut next = inner.settings.clone();
-        next.theme = preference;
-        settings::save(&self.settings_path, &next)
+        // Read-modify-write: other settings may have changed since this was loaded.
+        inner.settings = settings::update(&self.settings_path, |s| s.theme = preference)
             .map_err(|_| Coded::new("settings_save_failed"))?;
-        inner.settings = next;
         Ok(())
     }
 }

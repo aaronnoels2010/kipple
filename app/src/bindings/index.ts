@@ -9,11 +9,21 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	appInfo: () => __TAURI_INVOKE<AppInfo>("app_info"),
-	/**
-	 *  The OS language (e.g. `nl-BE`), read natively: the webview's `navigator.language` doesn't
-	 *  always follow the OS (notably WKWebView without matching bundle localizations).
-	 */
+	/**  The language to show: the user's choice, or the OS's. */
 	getLocale: () => __TAURI_INVOKE<string | null>("get_locale"),
+	settingsGet: () => typedError<SettingsView, Coded>(__TAURI_INVOKE("settings_get")),
+	settingsSet: (patch: SettingsPatch) => typedError<SettingsView, Coded>(__TAURI_INVOKE("settings_set", { patch })),
+	/**  Saves the config to a file the user picks. `false` if they cancelled. */
+	configExport: () => typedError<boolean, Coded>(__TAURI_INVOKE("config_export")),
+	/**  Reads a config from a file the user picks. `None` if they cancelled. */
+	configImport: () => typedError<{
+	/**  Rules that came with the file; all are stored disabled. */
+	rules: number,
+} | null, Coded>(__TAURI_INVOKE("config_import")),
+	/**  Removes everything Kipple stores, then restarts it: with no files, it starts like new. */
+	dataRemoveAll: (confirmation: string) => typedError<null, Coded>(__TAURI_INVOKE("data_remove_all", { confirmation })),
+	/**  Writes the diagnostics zip to a place the user picks. `false` if they cancelled. */
+	diagnosticsExport: (includePaths: boolean) => typedError<boolean, Coded>(__TAURI_INVOKE("diagnostics_export", { includePaths })),
 	getAppearance: () => __TAURI_INVOKE<Appearance>("get_appearance"),
 	setThemePreference: (preference: ThemePreference) => typedError<Appearance, Coded>(__TAURI_INVOKE("set_theme_preference", { preference })),
 	/**  Every Location, with its online state checked now. */
@@ -177,6 +187,12 @@ export type ErrorCount = {
 	count: number | null,
 };
 
+/**  What an import did. */
+export type ImportReport = {
+	/**  Rules that came with the file; all are stored disabled. */
+	rules: number,
+};
+
 /**
  *  Sent when scans changed what the index holds: browse lists refetch (throttled, since a
  *  scan reports ten times a second).
@@ -259,6 +275,9 @@ export type ItemsPage = {
 	/**  Pass it back for the next page; `None` on the last. */
 	next: string | null,
 };
+
+/**  The UI language: follow the OS, or a language Kipple ships. */
+export type LanguagePreference = "system" | "en" | "nl";
 
 /**
  *  Sent when a Location's volume was connected or disconnected (found by an online check):
@@ -407,6 +426,24 @@ export type ScanView = {
 
 export type ScopeView = "stem" | "extension" | "name";
 
+/**  What to change; missing fields stay as they are. */
+export type SettingsPatch = {
+	language: LanguagePreference | null,
+	launch_at_login: boolean | null,
+	update_check: boolean | null,
+	thresholds: Thresholds | null,
+};
+
+/**  What the Settings screen shows. */
+export type SettingsView = {
+	language: LanguagePreference,
+	launch_at_login: boolean,
+	update_check: boolean,
+	thresholds: Thresholds,
+	/**  Portable mode: no login entry and no update check (the app has no fixed place). */
+	portable: boolean,
+};
+
 /**  An Item left out of a plan, and why (`item_offline`, `item_missing`…). */
 export type SkippedItem = {
 	item_id: number,
@@ -440,6 +477,23 @@ export type StepView = { type: "replace"; find: string; with: string; regex?: bo
 export type Theme = "light" | "dark";
 
 export type ThemePreference = "light" | "dark" | "system";
+
+/**
+ *  What counts as stale, old or large for the cleanup detectors (FUNCTIONAL_PLAN §2, §3). The
+ *  detectors read these; each value is kept within [`Thresholds::LIMITS`].
+ */
+export type Thresholds = {
+	/**  Not used for this many months: stale. */
+	stale_months?: number,
+	/**  An installer this many days old can go. */
+	installer_age_days?: number,
+	/**  A screenshot this many days old can go. */
+	screenshot_age_days?: number,
+	/**  "Large" starts at this many megabytes (decimal). */
+	large_file_mb?: number,
+	/**  A large file not used for this many months is suggested. */
+	large_old_months?: number,
+};
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

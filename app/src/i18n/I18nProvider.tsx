@@ -15,18 +15,25 @@ function pseudoMessages(): Record<string, string> {
   return Object.fromEntries(Object.entries(catalogs[SOURCE_LOCALE]).map(([key, m]) => [key, pseudoLocalize(m)]));
 }
 
+/** Sent when the user picks another language in Settings: the provider asks Rust again. */
+export const LANGUAGE_CHANGED = "kipple:language-changed";
+
 /** Provides translations in the OS language (from Rust), falling back to English. */
 export function I18nProvider({ children }: { children: ReactNode }) {
   const [osLocale, setOsLocale] = useState<CatalogLocale>(() => pickLocale(navigator.language));
 
   useEffect(() => {
     let mounted = true;
-    commands
-      .getLocale()
-      .then((os) => mounted && setOsLocale(pickLocale(os)))
-      .catch(() => {}); // outside Tauri: keep the navigator.language guess
+    const load = () =>
+      commands
+        .getLocale()
+        .then((os) => mounted && setOsLocale(pickLocale(os)))
+        .catch(() => {}); // outside Tauri: keep the navigator.language guess
+    void load();
+    window.addEventListener(LANGUAGE_CHANGED, load);
     return () => {
       mounted = false;
+      window.removeEventListener(LANGUAGE_CHANGED, load);
     };
   }, []);
 

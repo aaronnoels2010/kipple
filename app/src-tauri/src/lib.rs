@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod appearance;
+mod diagnostics;
 mod ipc;
 mod item_access;
 mod items;
@@ -11,9 +12,11 @@ mod locations_store;
 mod logging;
 mod navigation;
 mod open;
+mod own_data;
 mod own_files;
 mod plans;
 mod portable;
+mod prefs;
 mod preview;
 mod redact;
 mod rename;
@@ -52,6 +55,11 @@ pub fn run() {
         // Rust opens the native folder dialog itself (ADR-0007); the webview gets no dialog
         // permission, so it can't open one, let alone pass a path.
         .plugin(tauri_plugin_dialog::init())
+        // The login entry is set from Rust (prefs.rs); the webview gets no autostart permission.
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
         // The only custom scheme: per-item tokens, never paths (ADR-0007).
         .register_asynchronous_uri_scheme_protocol(preview::SCHEME, |ctx, request, responder| {
             preview::handle_scheme(ctx.app_handle(), request, responder);

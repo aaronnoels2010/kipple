@@ -24,6 +24,73 @@ pub enum ThemePreference {
     System,
 }
 
+/// The UI language: follow the OS, or a language Kipple ships.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum LanguagePreference {
+    #[default]
+    System,
+    En,
+    Nl,
+}
+
+impl LanguagePreference {
+    /// The locale this forces, if any.
+    pub fn locale(self) -> Option<&'static str> {
+        match self {
+            Self::System => None,
+            Self::En => Some("en"),
+            Self::Nl => Some("nl"),
+        }
+    }
+}
+
+/// What counts as stale, old or large for the cleanup detectors (FUNCTIONAL_PLAN §2, §3). The
+/// detectors read these; each value is kept within [`Thresholds::LIMITS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default)]
+pub struct Thresholds {
+    /// Not used for this many months: stale.
+    pub stale_months: u32,
+    /// An installer this many days old can go.
+    pub installer_age_days: u32,
+    /// A screenshot this many days old can go.
+    pub screenshot_age_days: u32,
+    /// "Large" starts at this many megabytes (decimal).
+    pub large_file_mb: u32,
+    /// A large file not used for this many months is suggested.
+    pub large_old_months: u32,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Self {
+            stale_months: 12,
+            installer_age_days: 30,
+            screenshot_age_days: 30,
+            large_file_mb: 500,
+            large_old_months: 24,
+        }
+    }
+}
+
+impl Thresholds {
+    /// The smallest and largest value any threshold may have.
+    pub const LIMITS: (u32, u32) = (1, 100_000);
+
+    /// Every value kept within [`Thresholds::LIMITS`].
+    pub fn clamped(self) -> Self {
+        let c = |n: u32| n.clamp(Self::LIMITS.0, Self::LIMITS.1);
+        Self {
+            stale_months: c(self.stale_months),
+            installer_age_days: c(self.installer_age_days),
+            screenshot_age_days: c(self.screenshot_age_days),
+            large_file_mb: c(self.large_file_mb),
+            large_old_months: c(self.large_old_months),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     /// Highest schema version that wrote this file; never lowered (a newer Kipple may rely on it).
@@ -31,6 +98,17 @@ pub struct Settings {
     version: u32,
     #[serde(default, deserialize_with = "lenient")]
     pub theme: ThemePreference,
+    #[serde(default, deserialize_with = "lenient")]
+    pub language: LanguagePreference,
+    /// Start Kipple when the user logs in (the OS entry is set to match).
+    #[serde(default, deserialize_with = "lenient")]
+    pub launch_at_login: bool,
+    /// Check for a new version (v1 wires the updater; until then this is only stored). Off by
+    /// default, and never on in portable mode.
+    #[serde(default, deserialize_with = "lenient")]
+    pub update_check: bool,
+    #[serde(default, deserialize_with = "lenient_thresholds")]
+    pub thresholds: Thresholds,
     /// Keys this version doesn't know (e.g. written by a newer Kipple); preserved on save.
     #[serde(flatten)]
     other: Map<String, Value>,
@@ -39,6 +117,23 @@ pub struct Settings {
 /// An invalid value becomes the default instead of failing the whole file.
 fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
     Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
+}
+
+/// Thresholds with a bad value keep the others; out-of-range ones are clamped.
+fn lenient_thresholds<'de, D: Deserializer<'de>>(d: D) -> Result<Thresholds, D::Error> {
+    let value = Value::deserialize(d)?;
+    let defaults = serde_json::to_value(Thresholds::default()).unwrap_or_default();
+    let (Some(given), Value::Object(mut merged)) = (value.as_object(), defaults) else {
+        return Ok(Thresholds::default());
+    };
+    for (key, value) in given {
+        if value.is_u64() && merged.contains_key(key) {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(serde_json::from_value::<Thresholds>(Value::Object(merged))
+        .unwrap_or_default()
+        .clamped())
 }
 
 /// Missing or unreadable files give the defaults. A file that isn't a JSON object is renamed to
@@ -62,6 +157,31 @@ pub fn save(path: &Path, settings: &Settings) -> std::io::Result<()> {
     settings.version = settings.version.max(VERSION);
     let text = serde_json::to_string_pretty(&settings)? + "\n";
     write_atomic(path, text.as_bytes(), Access::Normal)
+}
+
+/// One settings change at a time, from any part of the app: each reads the file, changes its
+/// own keys and saves, so none overwrites another's with a stale copy.
+static UPDATING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Applies `change` to the saved settings and saves them; returns what was saved.
+pub fn update(path: &Path, change: impl FnOnce(&mut Settings)) -> std::io::Result<Settings> {
+    let _guard = UPDATING.lock().unwrap_or_else(|e| e.into_inner());
+    let mut settings = load(path);
+    change(&mut settings);
+    settings.thresholds = settings.thresholds.clamped();
+    save(path, &settings)?;
+    Ok(settings)
+}
+
+impl Settings {
+    /// The keys and values Kipple doesn't know (from a newer version, or rules).
+    pub fn other(&self) -> &Map<String, Value> {
+        &self.other
+    }
+
+    pub fn other_mut(&mut self) -> &mut Map<String, Value> {
+        &mut self.other
+    }
 }
 
 #[cfg(test)]
@@ -168,5 +288,53 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["settings.json"]);
+    }
+
+    #[test]
+    fn the_new_preferences_have_safe_defaults_and_round_trip() {
+        let d = dir();
+        let path = d.path().join("settings.json");
+        let s = load(&path);
+        assert_eq!(s.language, LanguagePreference::System);
+        assert!(!s.launch_at_login);
+        assert!(!s.update_check);
+        assert_eq!(s.thresholds, Thresholds::default());
+        update(&path, |s| {
+            s.language = LanguagePreference::Nl;
+            s.launch_at_login = true;
+            s.thresholds.screenshot_age_days = 7;
+        })
+        .unwrap();
+        let again = load(&path);
+        assert_eq!(again.language, LanguagePreference::Nl);
+        assert!(again.launch_at_login);
+        assert_eq!(again.thresholds.screenshot_age_days, 7);
+        assert_eq!(again.thresholds.stale_months, 12);
+    }
+
+    #[test]
+    fn a_bad_threshold_keeps_the_others_and_ranges_are_enforced() {
+        let d = dir();
+        let path = d.path().join("settings.json");
+        write(
+            &path,
+            r#"{ "thresholds": { "stale_months": "many", "installer_age_days": 90, "large_file_mb": 0 }, "language": "klingon" }"#,
+        );
+        let s = load(&path);
+        assert_eq!(s.thresholds.stale_months, 12);
+        assert_eq!(s.thresholds.installer_age_days, 90);
+        assert_eq!(s.thresholds.large_file_mb, 1, "clamped up from 0");
+        assert_eq!(s.language, LanguagePreference::System);
+    }
+
+    #[test]
+    fn updates_from_two_places_do_not_undo_each_other() {
+        let d = dir();
+        let path = d.path().join("settings.json");
+        update(&path, |s| s.theme = ThemePreference::Dark).unwrap();
+        update(&path, |s| s.update_check = true).unwrap();
+        let s = load(&path);
+        assert_eq!(s.theme, ThemePreference::Dark);
+        assert!(s.update_check);
     }
 }

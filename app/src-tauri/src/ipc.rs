@@ -55,21 +55,19 @@ pub fn app_info(app: tauri::AppHandle) -> AppInfo {
     app_info_for(&app.package_info().version.to_string())
 }
 
-/// The OS language (e.g. `nl-BE`), read natively: the webview's `navigator.language` doesn't
-/// always follow the OS (notably WKWebView without matching bundle localizations).
-#[tauri::command]
-#[specta::specta]
-pub fn get_locale() -> Option<String> {
-    sys_locale::get_locale()
-}
-
 /// The command list, shared by the invoke handler and the TypeScript export. Keep it in sync
 /// with `command_names.rs` (a test checks it).
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             app_info,
-            get_locale,
+            crate::prefs::get_locale,
+            crate::prefs::settings_get,
+            crate::prefs::settings_set,
+            crate::prefs::config_export,
+            crate::prefs::config_import,
+            crate::own_data::data_remove_all,
+            crate::diagnostics::diagnostics_export,
             crate::appearance::get_appearance,
             crate::appearance::set_theme_preference,
             crate::locations::locations_list,

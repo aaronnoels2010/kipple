@@ -55,13 +55,6 @@ fn create(root: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(root)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the updater (v1) checks it; nothing else needs it yet"
-    )
-)]
 pub fn is_portable<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.config().app.app_directories_override.is_some()
 }
