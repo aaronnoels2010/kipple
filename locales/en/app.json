@@ -183,7 +183,6 @@
   "plan.error.planNotOpen": "This plan was already applied or discarded.",
   "plan.error.planEmpty": "There is nothing to do for these files.",
   "plan.error.planCorrupt": "Kipple couldn't read this plan. Make it again.",
-  "plan.error.resolutionUnsupported": "Replacing a file isn't available yet. Choose keep both or skip.",
   "plan.error.resolutionInvalid": "That choice isn't one Kipple knows.",
   "plan.error.planNeedsConfirmation": "This is a big change: {ops, number} {ops, plural, one {file} other {files}}. Confirm to continue.",
   "plan.error.planPolicyExceeded": "This change is bigger than Kipple allows in one go.",

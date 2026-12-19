@@ -6,16 +6,21 @@
 //! - **Skip**: the operation is dropped.
 //! - **Keep both**: the incoming name gets a number (`name (2).ext`), the first one free on disk
 //!   and in the plan.
-//! - **Replace** (a journaled `Trash(existing)` before the move) is K-4.9: refused for now, with
-//!   its own code, so nothing is replaced by accident.
+//! - **Replace**: a journaled `Trash(existing)` goes before the operation, so the file that was
+//!   there is in the Trash (and can be undone), never overwritten in place: every Move and Rename
+//!   still refuses to replace. A conflict between two operations of the plan has nothing on disk
+//!   to trash, so Replace leaves it unresolved (skipped as `conflict`).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use kipple_core::identity::{ContentStamp, Identity};
+use kipple_core::item::ItemKind;
 use kipple_core::names::path_key;
 use kipple_core::paths::child;
-use kipple_core::plan::{ConflictResolution, IssueKind, Operation, Plan};
+use kipple_core::plan::{ConflictResolution, ConflictWith, IssueKind, Operation, Plan, Source};
+use kipple_platform::{EntryKind, FileOps};
 
 use crate::validator::{Facts, VolumeView};
 
@@ -41,9 +46,6 @@ impl Resolutions {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ResolutionError {
-    /// The choice exists but isn't built yet.
-    #[error("this resolution is not supported yet")]
-    Unsupported(ConflictResolution),
     /// More answers than the plan has operations.
     #[error("more resolutions than operations")]
     TooMany,
@@ -64,12 +66,15 @@ pub fn apply_resolutions(
     plan: &Plan,
     resolutions: &Resolutions,
     facts: &dyn Facts,
+    files: &dyn FileOps,
 ) -> Result<Vec<Operation>, ResolutionError> {
-    let conflicting: HashSet<usize> = plan
+    let conflicting: HashMap<usize, ConflictWith> = plan
         .issues
         .iter()
-        .filter(|issue| matches!(issue.kind, IssueKind::Conflict { .. }))
-        .filter_map(|issue| issue.operation)
+        .filter_map(|issue| match (&issue.kind, issue.operation) {
+            (IssueKind::Conflict { with }, Some(index)) => Some((index, *with)),
+            _ => None,
+        })
         .collect();
     let mut names = Names {
         facts,
@@ -85,15 +90,20 @@ pub fn apply_resolutions(
 
     let mut result = Vec::with_capacity(plan.operations.len());
     for (index, operation) in plan.operations.iter().enumerate() {
-        let choice = conflicting
-            .contains(&index)
-            .then(|| resolutions.for_operation(index))
-            .flatten();
+        let conflict = conflicting.get(&index);
+        let choice = conflict.and(resolutions.for_operation(index));
         match choice {
             None => result.push(operation.clone()),
             Some(ConflictResolution::Skip) => {}
             Some(ConflictResolution::Replace) => {
-                return Err(ResolutionError::Unsupported(ConflictResolution::Replace));
+                // With nothing on disk to trash, the operation is left to be skipped as a conflict.
+                if let Some(target) = conflict
+                    .filter(|with| matches!(with, ConflictWith::Existing))
+                    .and_then(|_| existing_at(operation, facts, files))
+                {
+                    result.push(Operation::Trash { target });
+                }
+                result.push(operation.clone());
             }
             Some(ConflictResolution::KeepBoth) => {
                 result.push(
@@ -105,6 +115,32 @@ pub fn apply_resolutions(
         }
     }
     Ok(result)
+}
+
+/// What is on disk where `operation` puts something: the Source of a `Trash` that makes room.
+fn existing_at(operation: &Operation, facts: &dyn Facts, files: &dyn FileOps) -> Option<Source> {
+    let path = operation.destination()?;
+    let stat = files.stat(&path).ok()?;
+    let kind = match stat.kind {
+        EntryKind::Dir => ItemKind::Dir,
+        EntryKind::Symlink => ItemKind::Symlink,
+        EntryKind::File => ItemKind::File,
+        EntryKind::Other => return None,
+    };
+    Some(Source {
+        identity: Identity {
+            volume: facts.volume_of(&path)?.id,
+            file: stat.file_id,
+            path,
+        },
+        kind,
+        content: ContentStamp {
+            size: stat.size,
+            modified: stat.modified,
+            changed: stat.changed,
+            hash: None,
+        },
+    })
 }
 
 struct Names<'a> {

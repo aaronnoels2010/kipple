@@ -32,6 +32,8 @@
     "allow-plans-get",
     "allow-plans-discard",
     "allow-plans-apply",
+    "allow-plans-retry",
+    "allow-batches-skipped",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

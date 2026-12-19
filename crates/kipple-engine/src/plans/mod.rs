@@ -14,6 +14,7 @@
 //!   the file system as it is *then*. It never touches a file itself.
 
 mod resolve;
+mod retry;
 
 use std::time::SystemTime;
 
@@ -28,6 +29,7 @@ use crate::executor::{ApplyEvent, ApplyRequest, BatchReport, Executor, ExecutorE
 use crate::validator::{Facts, revalidate};
 
 pub use resolve::{ResolutionError, Resolutions, apply_resolutions};
+pub use retry::{SkippedEntry, SkippedGroup, is_retryable, retry_operations, skipped_report};
 
 const MINUTE_NS: i64 = 60 * 1_000_000_000;
 
@@ -95,7 +97,6 @@ impl PlanError {
             Self::NotOpen => "plan_not_open",
             Self::Empty => "plan_empty",
             Self::Corrupt => "plan_corrupt",
-            Self::Resolution(ResolutionError::Unsupported(_)) => "resolution_unsupported",
             Self::Resolution(ResolutionError::TooMany) => "resolution_invalid",
             Self::NeedsConfirmation { .. } => "plan_needs_confirmation",
             Self::PolicyExceeded { .. } => "plan_policy_exceeded",
@@ -344,7 +345,7 @@ impl<'a> PlanStore<'a> {
             }
             // Against the file system now, so the conflicts are the ones that are there now.
             let fresh = revalidate(stored.plan, ports.facts, now);
-            let operations = apply_resolutions(&fresh, resolutions, ports.facts)?;
+            let operations = apply_resolutions(&fresh, resolutions, ports.facts, ports.files)?;
             if operations.is_empty() {
                 return Err(PlanError::Empty);
             }

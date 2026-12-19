@@ -183,7 +183,6 @@
   "plan.error.planNotOpen": "Dit plan is al uitgevoerd of verwijderd.",
   "plan.error.planEmpty": "Er valt niets te doen voor deze bestanden.",
   "plan.error.planCorrupt": "Kipple kon dit plan niet lezen. Maak het opnieuw.",
-  "plan.error.resolutionUnsupported": "Een bestand vervangen kan nog niet. Kies beide houden of overslaan.",
   "plan.error.resolutionInvalid": "Die keuze kent Kipple niet.",
   "plan.error.planNeedsConfirmation": "Dit is een grote wijziging: {ops, number} {ops, plural, one {bestand} other {bestanden}}. Bevestig om door te gaan.",
   "plan.error.planPolicyExceeded": "Deze wijziging is groter dan Kipple in één keer toestaat.",

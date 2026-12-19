@@ -90,6 +90,10 @@ export const commands = {
 	/**  The N of "delete N permanently" for volumes without a Trash. */
 	delete_permanently: number | null,
 } | null) => typedError<BatchReportView, Coded>(__TAURI_INVOKE("plans_apply", { planId, resolutions, consent })),
+	/**  A plan to try again what a batch skipped or failed. */
+	plansRetry: (batchId: number) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_retry", { batchId })),
+	/**  What a batch skipped or failed, grouped by reason. */
+	batchesSkipped: (batchId: number) => typedError<SkippedGroupView[], Coded>(__TAURI_INVOKE("batches_skipped", { batchId })),
 };
 
 /** Events */
@@ -400,6 +404,26 @@ export type ScanView = {
 };
 
 export type ScopeView = "stem" | "extension" | "name";
+
+/**  One operation a batch didn't do. */
+export type SkippedEntryView = {
+	/**  The operation's index in the plan that ran. */
+	operation: number,
+	op: string,
+	/**  `skipped` or `failed`. */
+	status: string,
+	/**  The file name, never the path. */
+	name: string,
+};
+
+/**  The operations of a batch that were skipped or failed for one reason. */
+export type SkippedGroupView = {
+	/**  `apply.error.<code>` in `locales/`. */
+	code: string,
+	/**  Trying again can help (the file was in use, a conflict was settled, the disk was full). */
+	retryable: boolean,
+	entries: SkippedEntryView[],
+};
 
 /**  An Item left out of a plan, and why (`item_offline`, `item_missing`…). */
 export type SkippedItem = {

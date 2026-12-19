@@ -86,10 +86,7 @@ fn every_error_has_a_code() {
     assert_eq!(PlanError::Expired.code(), "plan_expired");
     assert_eq!(PlanError::NotFound.code(), "plan_not_found");
     assert_eq!(
-        PlanError::Resolution(ResolutionError::Unsupported(
-            kipple_core::plan::ConflictResolution::Replace
-        ))
-        .code(),
-        "resolution_unsupported"
+        PlanError::Resolution(ResolutionError::TooMany).code(),
+        "resolution_invalid"
     );
 }

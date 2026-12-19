@@ -7,7 +7,6 @@ const ERRORS: Record<string, string> = {
   plan_not_open: "plan.error.planNotOpen",
   plan_empty: "plan.error.planEmpty",
   plan_corrupt: "plan.error.planCorrupt",
-  resolution_unsupported: "plan.error.resolutionUnsupported",
   resolution_invalid: "plan.error.resolutionInvalid",
   plan_needs_confirmation: "plan.error.planNeedsConfirmation",
   plan_policy_exceeded: "plan.error.planPolicyExceeded",

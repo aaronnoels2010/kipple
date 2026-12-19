@@ -17,10 +17,11 @@ use kipple_core::location::Location;
 use kipple_core::plan::{ConflictResolution, Issue, IssueParam, Operation, Plan, PlanId, PlanKind};
 use kipple_engine::executor::{ApplyEvent, BatchReport};
 use kipple_engine::plans::{
-    ApplyPorts, Consent, PlanError, PlanStore, Resolutions, trash_operations,
+    ApplyPorts, Consent, PlanError, PlanStore, Resolutions, retry_operations, skipped_report,
+    trash_operations,
 };
 use kipple_engine::platform_facts::{PlatformFacts, Ports};
-use kipple_index::StateDb;
+use kipple_index::{BatchId, StateDb};
 use kipple_platform::{
     FileOps, NativeFileOps, NativePlaceholders, NativeSyncRoots, NativeTrash, NativeVolumes, Os,
     Placeholders, PortError, ProtectedPaths, SyncRoots, Trash, Volumes,
@@ -126,6 +127,28 @@ pub struct ConsentChoice {
     pub confirmed: bool,
     /// The N of "delete N permanently" for volumes without a Trash.
     pub delete_permanently: Option<u32>,
+}
+
+/// One operation a batch didn't do.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct SkippedEntryView {
+    /// The operation's index in the plan that ran.
+    pub operation: u32,
+    pub op: String,
+    /// `skipped` or `failed`.
+    pub status: String,
+    /// The file name, never the path.
+    pub name: String,
+}
+
+/// The operations of a batch that were skipped or failed for one reason.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct SkippedGroupView {
+    /// `apply.error.<code>` in `locales/`.
+    pub code: String,
+    /// Trying again can help (the file was in use, a conflict was settled, the disk was full).
+    pub retryable: bool,
+    pub entries: Vec<SkippedEntryView>,
 }
 
 /// Sent while a plan is applied, at most 10 times a second, and once more when it ends.
@@ -437,6 +460,41 @@ impl PlansState {
             .map_err(|e| coded(&e))
     }
 
+    /// What a batch skipped or failed, grouped by reason (the "12 files skipped" report).
+    pub fn skipped(&self, batch_id: u32) -> Result<Vec<SkippedGroupView>, Coded> {
+        let db = self.db()?;
+        let groups =
+            skipped_report(&db, BatchId(i64::from(batch_id))).map_err(|e| coded(&e.into()))?;
+        Ok(groups
+            .into_iter()
+            .map(|group| SkippedGroupView {
+                code: group.code.code().to_string(),
+                retryable: group.retryable,
+                entries: group
+                    .entries
+                    .into_iter()
+                    .map(|e| SkippedEntryView {
+                        operation: u32::try_from(e.seq).unwrap_or(u32::MAX),
+                        op: e.op.code().to_string(),
+                        status: e.status.code().to_string(),
+                        name: name_of(&e.path),
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    /// A plan of what a batch skipped or failed for a reason that can pass. `plan_empty` when
+    /// there is nothing to try again.
+    pub fn retry(&self, batch_id: u32, locations: &[Location]) -> Result<PlanView, Coded> {
+        let operations = {
+            let db = self.db()?;
+            retry_operations(&db, BatchId(i64::from(batch_id)), &*self.machine.files)
+                .map_err(|e| coded(&e.into()))?
+        };
+        self.build(PlanKind::Retry, operations, locations, Vec::new())
+    }
+
     /// Applies a plan. Runs the Executor on the calling thread: call it off the main thread.
     pub fn apply(
         &self,
@@ -499,6 +557,27 @@ pub async fn plans_get(app: AppHandle, plan_id: String) -> Result<PlanView, Code
 #[specta::specta]
 pub async fn plans_discard(app: AppHandle, plan_id: String) -> Result<(), Coded> {
     blocking(move || app.state::<PlansState>().discard(&plan_id)).await
+}
+
+/// A plan to try again what a batch skipped or failed.
+#[tauri::command]
+#[specta::specta]
+pub async fn plans_retry(app: AppHandle, batch_id: u32) -> Result<PlanView, Coded> {
+    blocking(move || {
+        let locations = app.state::<LocationsState>().locations();
+        app.state::<PlansState>().retry(batch_id, &locations)
+    })
+    .await
+}
+
+/// What a batch skipped or failed, grouped by reason.
+#[tauri::command]
+#[specta::specta]
+pub async fn batches_skipped(
+    app: AppHandle,
+    batch_id: u32,
+) -> Result<Vec<SkippedGroupView>, Coded> {
+    blocking(move || app.state::<PlansState>().skipped(batch_id)).await
 }
 
 /// Applies a plan off the main thread, sending `BatchProgress` as it goes. Afterwards the
@@ -874,5 +953,38 @@ mod tests {
         assert!(shape[0].1.is_ok());
         assert_eq!(shape[1], (9999, Err("item_not_found")));
         assert_eq!(shape[2].0, f.ids[0]);
+    }
+
+    #[test]
+    fn what_a_batch_skipped_is_grouped_by_reason_and_names_only() {
+        let f = fixture(&["a.txt", "b.txt"]);
+        let view = f.plans.trash(&f.browse, &f.locations, &f.ids).unwrap();
+        // One file changes after the dry run: it is skipped, with its reason.
+        std::fs::write(f.root.join("b.txt"), "edited, and a different length").unwrap();
+        let (report, _) = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap();
+        let groups = f.plans.skipped(report_batch(&report)).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].code, "content_changed");
+        assert!(!groups[0].retryable, "the user has to look at it again");
+        assert_eq!(groups[0].entries[0].name, "b.txt");
+        // Nothing retryable, so no retry plan.
+        let retry = f
+            .plans
+            .retry(report_batch(&report), &f.locations)
+            .unwrap_err();
+        assert_eq!(retry.code, "plan_empty");
+    }
+
+    fn report_batch(report: &BatchReportView) -> u32 {
+        report.batch_id as u32
     }
 }
