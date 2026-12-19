@@ -116,6 +116,11 @@ pub enum ErrorCode {
     TrashLocationUnknown,
     /// An earlier step of the same operation failed.
     PreviousStepFailed,
+    /// The app stopped before this step ran, and the batch was rolled back instead of resumed.
+    Interrupted,
+    /// The app stopped during this step, and the file system no longer says what came of it
+    /// (the file is at none of the places the step knows). Never guessed (ADR-0002).
+    OutcomeUnknown,
     /// Anything else the OS said (the OS error code is not kept: it names no file, but it also
     /// helps nobody).
     Io,
@@ -138,6 +143,8 @@ impl ErrorCode {
         Self::Protected,
         Self::TrashLocationUnknown,
         Self::PreviousStepFailed,
+        Self::Interrupted,
+        Self::OutcomeUnknown,
         Self::Io,
     ];
 
@@ -159,6 +166,8 @@ impl ErrorCode {
             Self::Protected => "protected",
             Self::TrashLocationUnknown => "trash_location_unknown",
             Self::PreviousStepFailed => "previous_step_failed",
+            Self::Interrupted => "interrupted",
+            Self::OutcomeUnknown => "outcome_unknown",
             Self::Io => "io",
         }
     }

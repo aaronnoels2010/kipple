@@ -368,7 +368,7 @@ sequenceDiagram
   - **Windows:** `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`.
 
   An `EEXIST` becomes a `Conflict` and is never resolved silently.
-- **Error codes:** `locked_by_process {app}`, `permission_denied`, `controlled_folder_access`, `not_found {role}`, `disk_full`, `name_invalid`, `no_trash_on_volume`, `cross_device_not_supported`, `identity_mismatch`, plus `content_changed`, `conflict`, `not_empty`, `protected`, `trash_location_unknown`, `previous_step_failed` and `io` (`kipple_core::journal::ErrorCode`). These codes drive the "12 files skipped" report, and **Retry** creates a `retry` plan from the skipped entries.
+- **Error codes:** `locked_by_process {app}`, `permission_denied`, `controlled_folder_access`, `not_found {role}`, `disk_full`, `name_invalid`, `no_trash_on_volume`, `cross_device_not_supported`, `identity_mismatch`, plus `content_changed`, `conflict`, `not_empty`, `protected`, `trash_location_unknown`, `previous_step_failed`, `interrupted`, `outcome_unknown` and `io` (`kipple_core::journal::ErrorCode`). These codes drive the "12 files skipped" report, and **Retry** creates a `retry` plan from the skipped entries.
 
 **Apply policy:** `{ max_ops, max_bytes, on_exceed: ask | abort, allow_permanent_delete: false }`.
 - **Manual applies:** the limits trigger a confirmation.

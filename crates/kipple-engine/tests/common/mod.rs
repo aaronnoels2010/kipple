@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use kipple_core::identity::{ContentStamp, Identity, VolumeId};
+use kipple_core::identity::{ContentStamp, FileId, Identity, VolumeId};
 use kipple_core::item::ItemKind;
 use kipple_core::location::{
     Location, LocationId, LocationKind, StorageKind, TrashSupport, VolumeCaps,
@@ -18,14 +18,17 @@ use kipple_core::location::{
 use kipple_core::plan::{Operation, Plan, PlanId, PlanKind, Source};
 use kipple_core::time::Timestamp;
 use kipple_engine::executor::{
-    ApplyEvent, ApplyRequest, BatchReport, Executor, ExecutorError, Faults, GroupCommit, NoFaults,
+    ApplyEvent, ApplyRequest, BatchReport, Executor, ExecutorError, Fault, FaultPoint, Faults,
+    GroupCommit, NoFaults, UndoReport,
 };
+use kipple_engine::recovery::{Reconciled, reconcile_interrupted};
 use kipple_engine::validator::Existing;
 use kipple_engine::validator::fake::FakeFacts;
 use kipple_index::{BatchId, EntryRow, StateDb};
 use kipple_platform::fake::FakeVolumes;
 use kipple_platform::{
-    EntryKind, FakeTrash, FileOps, NativeFileOps, Os, ProtectedPaths, Trash, TrashLocation, Volumes,
+    EntryKind, FakeTrash, FileOps, NativeDirectories, NativeFileOps, Os, ProtectedPaths, Trash,
+    TrashLocation, Volumes,
 };
 
 pub const VOLUME: &str = "vol";
@@ -256,6 +259,51 @@ impl Rig {
         (report, events.into_inner())
     }
 
+    /// Startup after a crash: the `running` batches are marked `interrupted` and settled by
+    /// identity.
+    pub fn reconcile(&mut self) -> Vec<Reconciled> {
+        reconcile_interrupted(
+            &mut self.db,
+            &*self.volumes,
+            &NativeDirectories,
+            Timestamp(1),
+        )
+        .expect("reconciled")
+    }
+
+    pub fn resume(&mut self, batch: BatchId, plan: &Plan) -> Result<BatchReport, ExecutorError> {
+        self.sync_facts();
+        Executor::new(
+            &mut self.db,
+            &self.facts,
+            &*self.volumes,
+            &NativeFileOps,
+            &self.trash,
+        )
+        .resume(batch, plan, &ApplyRequest::manual())
+    }
+
+    pub fn rollback(&mut self, batch: BatchId) -> Result<UndoReport, ExecutorError> {
+        self.rollback_with(batch, &NoFaults)
+    }
+
+    pub fn rollback_with(
+        &mut self,
+        batch: BatchId,
+        faults: &dyn Faults,
+    ) -> Result<UndoReport, ExecutorError> {
+        self.sync_facts();
+        Executor::new(
+            &mut self.db,
+            &self.facts,
+            &*self.volumes,
+            &NativeFileOps,
+            &self.trash,
+        )
+        .with_faults(faults)
+        .rollback(batch, &ApplyRequest::manual())
+    }
+
     /// What `state.db` holds now, read through a fresh connection: only what is committed.
     pub fn committed(&self) -> StateDb {
         StateDb::open(&self.db_path).unwrap()
@@ -317,4 +365,95 @@ pub fn contents_under(dirs: &[&Path]) -> Vec<(PathBuf, String)> {
         }
     }
     found
+}
+
+// ---- the crash scenario, shared by the fault suite and the recovery suite ----------------------
+
+/// Six operations, seven journal entries (the rename is a case-only one, so two steps), every
+/// kind of operation, each file with its own content.
+pub fn scenario() -> (Rig, Plan) {
+    // Case-insensitive, so `Case.TXT` → `case.txt` takes two steps.
+    let rig = Rig::with_caps(caps(TrashSupport::Yes, false));
+    rig.file("a.txt", "A");
+    rig.file("b.txt", "B");
+    rig.file("c.txt", "C");
+    rig.file("Case.TXT", "CASE");
+    rig.dir("old");
+    let plan = rig.plan(vec![
+        rig.create_dir("new"),
+        rig.mv("a.txt", "new/a.txt"),
+        rig.rename("Case.TXT", "case.txt"),
+        rig.trash_op("b.txt"),
+        rig.mv("c.txt", "c2.txt"),
+        rig.remove_dir("old"),
+    ]);
+    (rig, plan)
+}
+
+pub const CONTENTS: [&str; 4] = ["A", "B", "C", "CASE"];
+pub const ENTRIES: usize = 7;
+
+pub fn all_points() -> Vec<FaultPoint> {
+    let (mut rig, plan) = scenario();
+    let seen = RefCell::new(Vec::new());
+    let record = |p: &FaultPoint| {
+        seen.borrow_mut().push(*p);
+        Fault::None
+    };
+    rig.try_apply(&plan, &ApplyRequest::manual(), &record)
+        .unwrap();
+    seen.into_inner()
+}
+
+/// No file is lost or duplicated: each piece of content is in exactly one place, under the
+/// Location or in the Trash.
+pub fn assert_nothing_lost(rig: &Rig, context: &str) {
+    let items = rig.trash_dir.join("items");
+    let found = contents_under(&[&rig.root, &items]);
+    for content in CONTENTS {
+        let places: Vec<_> = found.iter().filter(|(_, c)| c == content).collect();
+        assert_eq!(places.len(), 1, "{context}: {content:?} is in {places:?}");
+    }
+}
+
+pub fn crash_at(point: FaultPoint) -> impl Fn(&FaultPoint) -> Fault {
+    move |p| {
+        if *p == point {
+            Fault::Crash
+        } else {
+            Fault::None
+        }
+    }
+}
+
+/// Where the file with this ID is now: it must be in exactly one place, whatever the journal
+/// says (this is how Recovery reconciles an entry).
+pub fn locate(rig: &Rig, id: FileId) -> Vec<PathBuf> {
+    let items = rig.trash_dir.join("items");
+    let mut found = Vec::new();
+    let mut stack = vec![rig.root.clone(), items];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if NativeFileOps
+                .stat(&path)
+                .is_ok_and(|s| s.file_id == Some(id))
+            {
+                found.push(path.clone());
+            }
+            if path.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    found
+}
+
+pub fn file_id_of(entry: &EntryRow) -> FileId {
+    let identity: serde_json::Value =
+        serde_json::from_str(entry.identity_json.as_deref().unwrap()).unwrap();
+    FileId(identity["file"].as_str().unwrap().parse().unwrap())
 }

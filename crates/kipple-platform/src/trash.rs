@@ -38,6 +38,16 @@ pub enum TrashLocation {
     Id { id: String },
 }
 
+impl TrashLocation {
+    /// The path, for the locations that are one.
+    pub fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Path { path } => Some(path),
+            Self::Id { .. } => None,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum TrashError {
     /// The volume has no Trash (or we can't tell): nothing was touched.

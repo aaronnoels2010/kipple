@@ -8,111 +8,18 @@
 
 mod common;
 
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
 
-use common::{Rig, caps, contents_under};
-use kipple_core::identity::FileId;
+use common::{
+    ENTRIES, Rig, all_points, assert_nothing_lost, crash_at, file_id_of, locate, scenario,
+};
 use kipple_core::journal::{BatchStatus, EntryStatus};
-use kipple_core::location::TrashSupport;
-use kipple_core::plan::{OpKind, Plan};
+use kipple_core::plan::OpKind;
 use kipple_engine::executor::{
     ApplyRequest, ExecutorError, Fault, FaultPoint, GroupCommit, NoFaults, Phase,
 };
-use kipple_index::EntryRow;
-use kipple_platform::{FileOps, NativeFileOps};
-
-/// Six operations, seven journal entries (the rename is a case-only one, so two steps), every
-/// kind of operation, each file with its own content.
-fn scenario() -> (Rig, Plan) {
-    // Case-insensitive, so `Case.TXT` → `case.txt` takes two steps.
-    let rig = Rig::with_caps(caps(TrashSupport::Yes, false));
-    rig.file("a.txt", "A");
-    rig.file("b.txt", "B");
-    rig.file("c.txt", "C");
-    rig.file("Case.TXT", "CASE");
-    rig.dir("old");
-    let plan = rig.plan(vec![
-        rig.create_dir("new"),
-        rig.mv("a.txt", "new/a.txt"),
-        rig.rename("Case.TXT", "case.txt"),
-        rig.trash_op("b.txt"),
-        rig.mv("c.txt", "c2.txt"),
-        rig.remove_dir("old"),
-    ]);
-    (rig, plan)
-}
-
-const CONTENTS: [&str; 4] = ["A", "B", "C", "CASE"];
-const ENTRIES: usize = 7;
-
-fn all_points() -> Vec<FaultPoint> {
-    let (mut rig, plan) = scenario();
-    let seen = RefCell::new(Vec::new());
-    let record = |p: &FaultPoint| {
-        seen.borrow_mut().push(*p);
-        Fault::None
-    };
-    rig.try_apply(&plan, &ApplyRequest::manual(), &record)
-        .unwrap();
-    seen.into_inner()
-}
-
-/// No file is lost or duplicated: each piece of content is in exactly one place, under the
-/// Location or in the Trash.
-fn assert_nothing_lost(rig: &Rig, context: &str) {
-    let items = rig.trash_dir.join("items");
-    let found = contents_under(&[&rig.root, &items]);
-    for content in CONTENTS {
-        let places: Vec<_> = found.iter().filter(|(_, c)| c == content).collect();
-        assert_eq!(places.len(), 1, "{context}: {content:?} is in {places:?}");
-    }
-}
-
-/// Where the file with this ID is now: it must be in exactly one place, whatever the journal
-/// says (this is how Recovery reconciles an entry).
-fn locate(rig: &Rig, id: FileId) -> Vec<PathBuf> {
-    let items = rig.trash_dir.join("items");
-    let mut found = Vec::new();
-    let mut stack = vec![rig.root.clone(), items];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if NativeFileOps
-                .stat(&path)
-                .is_ok_and(|s| s.file_id == Some(id))
-            {
-                found.push(path.clone());
-            }
-            if path.is_dir() {
-                stack.push(path);
-            }
-        }
-    }
-    found
-}
-
-fn file_id_of(entry: &EntryRow) -> FileId {
-    let identity: serde_json::Value =
-        serde_json::from_str(entry.identity_json.as_deref().unwrap()).unwrap();
-    FileId(identity["file"].as_str().unwrap().parse().unwrap())
-}
-
-fn crash_at(point: FaultPoint) -> impl Fn(&FaultPoint) -> Fault {
-    move |p| {
-        if *p == point {
-            Fault::Crash
-        } else {
-            Fault::None
-        }
-    }
-}
 
 #[test]
 fn the_scenario_has_the_points_it_should() {
