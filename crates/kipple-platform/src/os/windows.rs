@@ -327,7 +327,7 @@ impl Directories for NativeDirectories {
 /// `path` in the `\\?\` form, NUL-terminated: without it, Windows refuses paths longer than
 /// 260 characters unless long paths are switched on (std adds it too). Paths here are absolute
 /// and canonical.
-fn verbatim(path: &Path) -> Vec<u16> {
+pub(crate) fn verbatim(path: &Path) -> Vec<u16> {
     let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
     let starts = |prefix: &str| {
         let prefix: Vec<u16> = prefix.encode_utf16().collect();

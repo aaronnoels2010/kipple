@@ -5,6 +5,8 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_trash;
 #[cfg(windows)]
 mod windows;
 
@@ -25,6 +27,7 @@ mod recent_files;
 mod screenshot_names;
 #[cfg(target_os = "macos")]
 mod spotlight;
+mod trash_native;
 
 #[cfg(target_os = "linux")]
 pub use linux::{
@@ -42,8 +45,11 @@ pub use quicklook::NativeThumbnails;
 pub use shell_thumbnails::NativeThumbnails;
 #[cfg(target_os = "linux")]
 pub use thumbnailers::NativeThumbnails;
+pub use trash_native::NativeTrash;
 #[cfg(unix)]
 pub use unix::NativeDirectories;
+#[cfg(windows)]
+pub(crate) use windows::verbatim;
 #[cfg(windows)]
 pub use windows::{
     NativeDirectories, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,

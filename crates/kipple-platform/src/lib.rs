@@ -6,8 +6,10 @@
 // `// SAFETY:` comment on every unsafe block (undocumented_unsafe_blocks).
 
 pub mod fake;
+pub mod fsops;
 mod os;
 mod protected;
+mod trash;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -17,12 +19,17 @@ use kipple_core::identity::{FileId, VolumeId};
 use kipple_core::location::VolumeCaps;
 use kipple_core::time::Timestamp;
 
+pub use fsops::{FileOps, NativeFileOps};
 pub use os::{
     NativeDirectories, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,
-    NativeScreenshots, NativeSyncRoots, NativeThumbnails, NativeVolumes, canonical,
+    NativeScreenshots, NativeSyncRoots, NativeThumbnails, NativeTrash, NativeVolumes, canonical,
     never_download_placeholders, peak_memory, system_drive,
 };
 pub use protected::ProtectedPaths;
+pub use trash::{
+    FakeBackend, FakeTrash, GuardedTrash, Trash, TrashBackend, TrashError, TrashLocation,
+    TrashUsage, is_windows_network_path,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Os {

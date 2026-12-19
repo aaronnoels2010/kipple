@@ -99,3 +99,20 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
         run: cargo test --workspace --locked
+
+  # K-4.6: the Trash and the no-overwrite move on real macOS volumes (APFS, Mac OS Extended,
+  # ExFAT, FAT32 disk images, like spike S1). Needs hdiutil, so macOS only; the image tests are
+  # `#[ignore]`d in the normal test run.
+  trash-images:
+    name: Trash on disk images (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Trash and restore on APFS, HFS+, ExFAT and FAT32 images
+        run: cargo test -p kipple-platform --test trash_images --locked -- --ignored --test-threads 1
