@@ -27,9 +27,10 @@ These terms are used consistently in code, docs, UI copy keys and issues. If a t
 | **Cursor** | An opaque string the backend gives with a page of Items; sending it back asks for the page after it (keyset paging). Never built or read by the UI. | |
 | **Browse** | The screen listing every Item in the Index, as a list or a grid, with filters, sort and name search. | **Tidy**, which moves Items |
 | **Detector** | A pure function that finds cleanup Candidates of one kind (`duplicate`, `installer_old`…). | **Rule** |
-| **Candidate** | A cleanup suggestion: Item + detector + confidence + **reason code** + reclaimable bytes. | |
+| **Candidate** | A cleanup suggestion: Item + detector + confidence + **reason code** + reclaimable bytes. A detector run replaces all of its Candidates; those in offline Locations are kept but hidden. | |
 | **Reason code** | A stable identifier plus parameters (`installer_old {days: 214}`) that the UI turns into a translated sentence. The backend never produces user-facing text. | |
 | **Duplicate group** | Items with identical content (same full hash), plus the suggested copy to keep. | **Similar group**: near-identical images (perceptual hash, v1) |
+| **Keep rule** | How the copy to keep is chosen in a Duplicate group: `in_documents` (the default), `oldest` or `shortest_path`, each with the other two as tie-breakers. A pinned copy always wins. | |
 | **Mark** | A user decision that survives rescans and moves: *pinned* (keep, never suggest) or *never suggest* for a file, a folder, a detector or a rule. | |
 | **Plan** | An ordered list of Operations that *would* change files. It is pure data, built, stored and validated by the backend, referenced by `plan_id`, re-validated at apply time, and shown as a dry run. | **Batch** |
 | **Operation** | One step in a Plan: Move, Rename, Trash, CreateDir, RemoveEmptyDir, Extract, Compress, Tag. | |
