@@ -9,5 +9,8 @@ pub mod facet;
 pub mod identity;
 pub mod item;
 pub mod location;
+pub mod names;
+pub mod path_serde;
 pub mod paths;
+pub mod plan;
 pub mod time;

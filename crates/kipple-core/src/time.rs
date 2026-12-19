@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Points in time as plain values. The core never reads the clock: callers pass `now` in.
 
+use serde::{Deserialize, Serialize};
+
 /// Nanoseconds since the Unix epoch (UTC). Nanoseconds, because content stamps compare exact
 /// file times; `i64` covers the years 1677 to 2262.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Timestamp(pub i64);
 
 impl Timestamp {

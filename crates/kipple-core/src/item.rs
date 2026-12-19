@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Items: what the index records about each file, folder, symlink or bundle (CONTEXT.md).
 
+use serde::{Deserialize, Serialize};
+
 use crate::category::TypeCategory;
 use crate::identity::{ContentStamp, Identity};
 use crate::location::LocationId;
@@ -10,7 +12,8 @@ use crate::time::Timestamp;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId(pub i64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ItemKind {
     File,
     Dir,

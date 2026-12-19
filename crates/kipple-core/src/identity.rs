@@ -4,24 +4,41 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use crate::time::Timestamp;
 
 /// A volume's stable ID: a filesystem UUID on macOS and Linux, the volume GUID or serial on
 /// Windows. Opaque to the core.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct VolumeId(pub String);
 
 /// A file's ID on its volume: the inode on macOS and Linux, the 128-bit file ID on Windows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FileId(pub u128);
 
+/// JSON numbers can't hold 128 bits, so a file ID is written as a decimal string.
+impl Serialize for FileId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for FileId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        text.parse().map(Self).map_err(serde::de::Error::custom)
+    }
+}
+
 /// `volume_id + file_id`, with the path as fallback: stable across renames and moves on the same
 /// volume, so marks, tags and journal entries follow a file around.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Identity {
     pub volume: VolumeId,
     /// `None` where the volume has no stable file IDs (some network and FAT drives).
     pub file: Option<FileId>,
+    #[serde(with = "crate::path_serde")]
     pub path: PathBuf,
 }
 
@@ -44,7 +61,7 @@ impl Identity {
 
 /// A 256-bit content hash. The index keeps two kinds (ARCHITECTURE §6.1), and only the same
 /// kind can be compared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ContentHash {
     /// Of the first and last blocks plus the size: a cheap pre-filter for duplicates.
     Quick([u8; 32]),
@@ -54,7 +71,7 @@ pub enum ContentHash {
 
 /// size + mtime + ctime (+ hash when known): whether a file's *content* may have changed since
 /// it was seen. Used to re-check a plan's files right before applying it (ADR-0002).
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ContentStamp {
     pub size: u64,
     pub modified: Timestamp,
