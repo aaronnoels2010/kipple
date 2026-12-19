@@ -297,16 +297,33 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - Responses carry an explicit MIME type and `nosniff`, and **support Range requests**.
     - Security tests cover path traversal and placeholder hydration.
   - **Refs:** ADR-0007.
+  - **Notes from K-3.1:**
+    - `preview.open(item_id)` (`preview_open`) returns `{ url, kind, mime, size }` or a refusal code (`preview_not_found`, `preview_not_a_file`, `preview_placeholder`, `preview_protected`, `preview_excluded`, `preview_offline`, `preview_unsupported`, `preview_unreadable`). The URL is `kipple-preview://localhost/<token>` (`http://kipple-preview.localhost/<token>` on Windows); the CSP allows both in `img-src`, `media-src` and `connect-src`. A token is 128 random bits, lives 5 minutes after its last use, and at most 64 are alive. It stands for the Item ID: the path is looked up in the index and every check runs again on each request (a file that became a placeholder after `preview.open` is refused).
+    - Checks come before the open: item kind, offline Location, excluded, protected path, the index's placeholder flag and the live `Placeholders` port (an unanswerable port fails closed), `symlink_metadata` (links are never followed). On Windows the open also uses `FILE_FLAG_OPEN_NO_RECALL`. Responses are cut to 16 MiB; a request without Range for a file over 128 MiB gets the first 16 MiB as a 206.
+    - The kind and MIME type come from the file name only (`kipple-preview::kind`); an unknown name is sniffed as text (first 8 KiB). HTML and XML are `text/plain`.
+    - Exclusions: there is no exclusions setting yet, so `Target::excluded` is always false (`app/src-tauri/src/preview.rs`, next to the same gap in `scans.rs`).
 - [ ] **K-3.2 Thumbnails** · M
   - **Done when:**
     - The provider chain works: OS-native (QuickLookThumbnailing, `IShellItemImageFactory`, freedesktop) → `image` crate → icon.
     - An LRU disk cache with a size cap is keyed by `(path hash, size, mtime)`.
     - HEIC works where the OS supports it.
+  - **Notes from K-3.2:**
+    - New port `Thumbnails` (`kipple-platform`): returns PNG bytes. macOS: QuickLookThumbnailing through `objc2-quick-look-thumbnailing` (a generic icon counts as "none"; verified to give a 64x64 PNG here). Windows: `IShellItemImageFactory` with `SIIGBF_THUMBNAILONLY`, declared by hand over windows-sys and re-encoded to PNG; compiled and clippy-checked for `x86_64-pc-windows-msvc` from macOS, **not run on Windows**. Linux: `*.thumbnailer` files under the XDG data dirs and `mime/globs2`, run without a shell, 20 s limit, PNG-checked output; tested with a fake thumbnailer, **not run against a real desktop**.
+    - Chain in `kipple-preview::thumbs`: OS port, then the `image` crate (png, jpeg, gif, webp, bmp, tiff; files over 64 MiB are skipped; never enlarges), then "none" (the UI draws an icon). "None" is cached too. Sizes round up to 64, 128, 256 or 512.
+    - Cache: a folder `thumbnails/` in the app cache dir, files named `<sha256(path)[..16]>-<size>-<mtime_ns>.png`, cap 256 MiB, least recently used evicted first (a hit touches the file; the order survives a restart).
+    - `preview.thumbnail(item_id, size)` (`preview_thumbnail`) runs as a `Priority::Thumbnails` job on the scan scheduler (so scans and enrich runs go first) and returns the same `{ url, ... }` shape for a token that serves the PNG, or `null` for "draw an icon". Placeholders are refused before the generator runs. Thumbnail jobs don't take a per-volume slot yet (the catalog doesn't expose the volume).
+    - HEIC: macOS via QuickLook, Windows via the shell when the HEIF extensions are installed, Linux via a thumbnailer. Not checked on Windows or Linux.
 - [ ] **K-3.3 Preview renderers** · M
   - **Done when:**
     - Image, PDF (pdf.js **pinned ≥ 4.2.67**, eval disabled), video/audio, text/code (CodeMirror read-only, first N KB), CSV table and Markdown (no raw HTML) render.
     - SVG is shown only via `<img>`, and HTML files as text.
     - There is an "open in default app" fallback.
+  - **Notes from K-3.3:**
+    - `app/src/preview/`: `PreviewPane({ itemId, onMeta?, onOpenDefault? })` calls `preview_open` and picks the renderer by `kind`. K-3.4 only needs to mount it, pass `items.open` as `onOpenDefault`, and persist what `onMeta` reports (`{ pages }`, `{ durationSeconds }`) into `meta_json` (merge keys, see K-2.7).
+    - Renderers: `<img>` (SVG too), `<video>`/`<audio>`, pdf.js, CodeMirror 6 read-only for text and code (first 64 KB, plain, no language packs yet), CSV table (first 200 rows of the first 256 KB), react-markdown (raw HTML dropped, links and images shown as text). HTML and XML are text.
+    - pdf.js is `pdfjs-dist` 6.5.438, pinned exactly (a test checks the pin and ≥ 4.2.67). This version has no eval code path; `isEvalSupported: false` is passed anyway. The legacy build is used for old WebKit. The PDF is fetched whole (up to 64 MiB) and opened from bytes, with `useWasm: false`: the CSP has no `'wasm-unsafe-eval'`, so JPEG 2000 images in PDFs may not draw. Fonts a PDF doesn't embed come from the OS.
+    - CodeMirror adds a `<style>` element: it gets Tauri's nonce through `EditorView.cspNonce` (same nonce as `styleNonce.ts`). **Not checked in a release build** (`pnpm -C app tauri build --debug`), nor the PDF worker under the release CSP. Do that with K-3.4, when the pane is mounted.
+    - Text is selectable but not editable. Syntax highlighting is not in; `@codemirror/lang-*` can be added by extension later.
 - [ ] **K-3.4 Quick look & metadata panel** · M
   - **Done when:**
     - `Space` toggles the preview, with arrow keys moving between items.
@@ -314,6 +331,7 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - There are placeholder and offline states.
 - [ ] **K-3.5 Spike S5: WebKitGTK codecs** · S
   - **Done when:** H.264, HEVC and VP9 playback is tested on Ubuntu and Fedora, and the fallback UX is confirmed.
+  - **Notes from K-3.5:** the probe and workflow are in (`spikes/s5-webkitgtk-codecs/`, `.github/workflows/spike-webkitgtk-codecs.yml`: manual run, or a push of that file on `mvp`). It runs a real WebKitGTK view under Xvfb in clean `ubuntu:24.04` and `fedora:latest` containers, with the stock GStreamer plugins and then with the usual extra codec packages. **Not run yet**: the table in the README is empty until the lead runs it in CI. The fallback UX (message plus "Open in default app") is built in K-3.3 (`MediaPreview`) and covered by a test.
 
 ---
 
