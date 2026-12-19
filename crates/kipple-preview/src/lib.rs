@@ -8,6 +8,8 @@ pub mod kind;
 pub mod serve;
 pub mod thumbs;
 pub mod token;
+pub mod vet;
 
 pub use kind::PreviewKind;
-pub use serve::{Catalog, Opened, Previewer, Refusal, Response, Target};
+pub use serve::{Catalog, Opened, Previewer, Response, Target};
+pub use vet::{Purpose, Refusal, Subject, vet};

@@ -9,11 +9,12 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use kipple_core::item::{ItemId, ItemKind};
-use kipple_platform::{Placeholders, PortError, ProtectedPaths};
+use kipple_platform::{Placeholders, PortError, ProtectedPaths, open_for_read, path_of_open_file};
 
 use crate::kind::{PreviewKind, kind_of, looks_like_text, mime_of};
 use crate::thumbs::{Thumbnailer, bucket};
@@ -22,10 +23,22 @@ use crate::token::{Grant, TOKEN_IDLE_TTL, TokenStore};
 /// Largest slice of a file in one response. Players ask for open-ended ranges (`bytes=0-`):
 /// answering a part keeps memory flat, and they come back for the rest.
 pub const MAX_CHUNK: u64 = 16 * 1024 * 1024;
-/// Largest file answered whole when no Range is asked (images, PDFs). Beyond it, the first
-/// [`MAX_CHUNK`] bytes come back as a 206, which players handle and other renderers report as
-/// an error the UI turns into "open in default app".
-pub const MAX_WHOLE: u64 = 128 * 1024 * 1024;
+/// Largest file answered whole when no Range is asked. Beyond it, the first [`MAX_CHUNK`] bytes
+/// come back as a 206, which players handle and other renderers report as an error the UI
+/// turns into "open in default app". Renderers that can read large files (pdf.js) ask for
+/// ranges.
+pub const MAX_WHOLE: u64 = MAX_CHUNK;
+/// Responses bigger than [`BIG_BODY`] being built at once: more get a 503 and are asked again.
+/// Each holds its whole body in memory.
+const MAX_BIG_RESPONSES: usize = 4;
+const BIG_BODY: u64 = 1024 * 1024;
+/// Pages that may fetch from the scheme: the app's own origins (macOS and Linux, Windows, and
+/// the Vite dev server).
+const APP_ORIGINS: [&str; 3] = [
+    "tauri://localhost",
+    "http://tauri.localhost",
+    "http://localhost:1420",
+];
 /// How much of an unknown file decides whether it is text.
 const SNIFF_BYTES: usize = 8 * 1024;
 
@@ -36,9 +49,34 @@ pub struct Target {
     pub kind: ItemKind,
     /// The index's flag: an online-only cloud file.
     pub is_placeholder: bool,
+    pub location_root: PathBuf,
+    pub case_sensitive: bool,
+    pub location_enabled: bool,
     pub location_online: bool,
     /// Under a folder the user excluded.
     pub excluded: bool,
+}
+
+impl Target {
+    fn subject(&self) -> Subject<'_> {
+        self.subject_at(&self.path, &self.location_root)
+    }
+
+    fn subject_at<'a>(
+        &'a self,
+        path: &'a std::path::Path,
+        root: &'a std::path::Path,
+    ) -> Subject<'a> {
+        Subject {
+            path,
+            kind: self.kind,
+            location_root: root,
+            case_sensitive: self.case_sensitive,
+            enabled: self.location_enabled,
+            online: self.location_online,
+            excluded: self.excluded,
+        }
+    }
 }
 
 pub trait Catalog: Send + Sync {
@@ -47,44 +85,20 @@ pub trait Catalog: Send + Sync {
     fn target(&self, id: ItemId) -> Option<Target>;
 }
 
-/// Why a preview isn't offered. The codes are what the UI turns into text (ADR-0004).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refusal {
-    NotFound,
-    NotAFile,
-    Placeholder,
-    Protected,
-    Excluded,
-    Offline,
-    Unsupported,
-    Unreadable,
-}
+pub use crate::vet::{Purpose, Refusal, Subject, vet};
 
-impl Refusal {
-    pub const fn code(self) -> &'static str {
-        match self {
-            Self::NotFound => "preview_not_found",
-            Self::NotAFile => "preview_not_a_file",
-            Self::Placeholder => "preview_placeholder",
-            Self::Protected => "preview_protected",
-            Self::Excluded => "preview_excluded",
-            Self::Offline => "preview_offline",
-            Self::Unsupported => "preview_unsupported",
-            Self::Unreadable => "preview_unreadable",
-        }
-    }
-
-    const fn status(self) -> u16 {
-        match self {
-            Self::NotFound => 404,
-            Self::NotAFile
-            | Self::Placeholder
-            | Self::Protected
-            | Self::Excluded
-            | Self::Offline => 403,
-            Self::Unsupported => 415,
-            Self::Unreadable => 500,
-        }
+const fn status_of(refusal: Refusal) -> u16 {
+    match refusal {
+        Refusal::NotFound => 404,
+        Refusal::NotAFile
+        | Refusal::Link
+        | Refusal::Placeholder
+        | Refusal::Protected
+        | Refusal::Excluded
+        | Refusal::Offline
+        | Refusal::Outside => 403,
+        Refusal::Unsupported => 415,
+        Refusal::Unreadable => 500,
     }
 }
 
@@ -153,7 +167,7 @@ struct Ready {
 
 /// An item that passed every check that needs no read of the file.
 struct Checked {
-    path: PathBuf,
+    target: Target,
     name: Option<String>,
 }
 
@@ -163,6 +177,7 @@ pub struct Previewer {
     protected: ProtectedPaths,
     thumbnailer: Option<Arc<Thumbnailer>>,
     tokens: Mutex<TokenStore>,
+    big_responses: AtomicUsize,
 }
 
 impl std::fmt::Debug for Previewer {
@@ -192,6 +207,7 @@ impl Previewer {
             protected,
             thumbnailer: None,
             tokens: Mutex::new(TokenStore::new(ttl)),
+            big_responses: AtomicUsize::new(0),
         }
     }
 
@@ -232,8 +248,8 @@ impl Previewer {
         let (Some(thumbnailer), size) = (&self.thumbnailer, bucket(size)) else {
             return Ok(None);
         };
-        let checked = self.check(id)?;
-        let Some(png) = thumbnailer.thumbnail(&checked.path, size) else {
+        let path = self.verified_path(id)?;
+        let Some(png) = thumbnailer.thumbnail(&path, size) else {
             return Ok(None);
         };
         let token = self.tokens().issue(
@@ -254,6 +270,29 @@ impl Previewer {
     /// Answers one request of the scheme. `token` is the first path segment of the URL and
     /// `range` the `Range` header, both exactly as received.
     pub fn respond(&self, method: &str, token: &str, range: Option<&str>) -> Response {
+        self.respond_from(None, method, token, range)
+    }
+
+    /// [`Self::respond`] for a request with an `Origin` header: a page of the app (and only
+    /// one) is allowed to read the answer with `fetch`.
+    pub fn respond_from(
+        &self,
+        origin: Option<&str>,
+        method: &str,
+        token: &str,
+        range: Option<&str>,
+    ) -> Response {
+        let mut response = self.respond_inner(method, token, range);
+        if let Some(origin) = origin.filter(|o| APP_ORIGINS.contains(o)) {
+            response
+                .headers
+                .push(("Access-Control-Allow-Origin", origin.to_string()));
+            response.headers.push(("Vary", "Origin".into()));
+        }
+        response
+    }
+
+    fn respond_inner(&self, method: &str, token: &str, range: Option<&str>) -> Response {
         match method {
             "OPTIONS" => return plain(204, Vec::new()),
             "GET" | "HEAD" => {}
@@ -268,18 +307,28 @@ impl Previewer {
             None => self.check_and_open(grant.item),
             Some(size) => self.cached_thumbnail(grant.item, size),
         };
-        match ready {
-            Ok(ready) => answer(method, ready, range),
-            Err(refusal) => refused(refusal),
+        let ready = match ready {
+            Ok(ready) => ready,
+            Err(refusal) => return refused(refusal),
+        };
+        let big = ready.size > BIG_BODY;
+        if big && self.big_responses.fetch_add(1, Ordering::SeqCst) >= MAX_BIG_RESPONSES {
+            self.big_responses.fetch_sub(1, Ordering::SeqCst);
+            return plain(503, Vec::new());
         }
+        let response = answer(method, ready, range);
+        if big {
+            self.big_responses.fetch_sub(1, Ordering::SeqCst);
+        }
+        response
     }
 
+    /// A thumbnail already in the cache: serving never decodes (that is a low-priority job,
+    /// `thumbnail`), so a cache miss is a 404.
     fn cached_thumbnail(&self, id: ItemId, size: u32) -> Result<Ready, Refusal> {
         let thumbnailer = self.thumbnailer.as_ref().ok_or(Refusal::Unsupported)?;
-        let checked = self.check(id)?;
-        let png = thumbnailer
-            .thumbnail(&checked.path, size)
-            .ok_or(Refusal::NotFound)?;
+        let path = self.verified_path(id)?;
+        let png = thumbnailer.cached(&path, size).ok_or(Refusal::NotFound)?;
         Ok(Ready {
             size: png.len() as u64,
             source: Source::Bytes(png),
@@ -291,18 +340,7 @@ impl Previewer {
     /// Every check that needs no read of the file, in the order that keeps cloud files safe.
     fn check(&self, id: ItemId) -> Result<Checked, Refusal> {
         let target = self.catalog.target(id).ok_or(Refusal::NotFound)?;
-        if target.kind != ItemKind::File {
-            return Err(Refusal::NotAFile);
-        }
-        if !target.location_online {
-            return Err(Refusal::Offline);
-        }
-        if target.excluded {
-            return Err(Refusal::Excluded);
-        }
-        if self.protected.is_protected(&target.path) {
-            return Err(Refusal::Protected);
-        }
+        vet(&target.subject(), &self.protected, Purpose::Preview)?;
         // The index's flag can be stale (a file the cloud client evicted since the scan), so ask
         // the OS as well, and treat an answer we can't get as "yes": refusing is cheap, a
         // download is not.
@@ -317,30 +355,52 @@ impl Previewer {
             }
             Err(PortError::Io(_)) => return Err(Refusal::Unreadable),
         }
-        // `symlink_metadata`: a link is never followed, so a link swapped in for a file after
-        // the scan can't lead out of the Location.
-        let meta = std::fs::symlink_metadata(&target.path).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Refusal::NotFound,
-            _ => Refusal::Unreadable,
-        })?;
-        if !meta.is_file() {
-            return Err(Refusal::NotAFile);
-        }
         let name = target
             .path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned());
-        Ok(Checked {
-            path: target.path,
-            name,
-        })
+        Ok(Checked { target, name })
     }
 
-    /// [`Self::check`], then the open: the only place a file's content is read.
+    /// [`Self::check`], then the open, and then the check again on where the open file really
+    /// is. A check on a path isn't a check on what gets opened: a parent folder swapped for a
+    /// link after the scan would otherwise lead out of the Location, or into a protected
+    /// folder. The link as the last component is refused by the open itself.
+    fn open_verified(&self, id: ItemId) -> Result<(Checked, File), Refusal> {
+        let checked = self.check(id)?;
+        let file = open_for_read(&checked.target.path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => Refusal::NotFound,
+            // O_NOFOLLOW on a link answers ELOOP (or similar): not a plain file.
+            _ if std::fs::symlink_metadata(&checked.target.path).is_ok_and(|m| !m.is_file()) => {
+                Refusal::NotAFile
+            }
+            _ => Refusal::Unreadable,
+        })?;
+        if !file.metadata().map_err(|_| Refusal::Unreadable)?.is_file() {
+            return Err(Refusal::NotAFile);
+        }
+        let real = path_of_open_file(&file).map_err(|_| Refusal::Unreadable)?;
+        let root = kipple_platform::canonical(&checked.target.location_root)
+            .map_err(|_| Refusal::Unreadable)?;
+        vet(
+            &checked.target.subject_at(&real, &root),
+            &self.protected,
+            Purpose::Preview,
+        )?;
+        Ok((checked, file))
+    }
+
+    /// The real path of the Item's file, after the same checks as [`Self::open_verified`]: what
+    /// thumbnail generators are given.
+    fn verified_path(&self, id: ItemId) -> Result<PathBuf, Refusal> {
+        let (_, file) = self.open_verified(id)?;
+        path_of_open_file(&file).map_err(|_| Refusal::Unreadable)
+    }
+
+    /// [`Self::open_verified`], then what the content is: the only place a file's content is read.
     fn check_and_open(&self, id: ItemId) -> Result<Ready, Refusal> {
-        let Checked { path, name } = self.check(id)?;
+        let (Checked { name, .. }, mut file) = self.open_verified(id)?;
         let known = name.as_deref().and_then(kind_of);
-        let mut file = open_without_recall(&path).map_err(|_| Refusal::Unreadable)?;
         let size = file.metadata().map_err(|_| Refusal::Unreadable)?.len();
         let kind = match known {
             Some(kind) => kind,
@@ -367,6 +427,9 @@ impl Previewer {
 
 /// The response for a checked, open source: whole, or the range asked for.
 fn answer(method: &str, mut ready: Ready, range: Option<&str>) -> Response {
+    // An empty file has no bytes a range could name: answer 200 with nothing, so the UI says
+    // "empty" instead of "unreadable".
+    let range = range.filter(|_| ready.size > 0);
     let wanted = match range.map(|r| parse_range(r, ready.size)) {
         None | Some(RangeSpec::Ignore) => None,
         Some(RangeSpec::Unsatisfiable) => return not_satisfiable(ready.size),
@@ -398,17 +461,6 @@ fn answer(method: &str, mut ready: Ready, range: Option<&str>) -> Response {
         }
     }
     response
-}
-
-/// Opens for reading. On Windows, `FILE_FLAG_OPEN_NO_RECALL` makes a cloud file fail instead of
-/// downloading, in case one slips past the placeholder check. On macOS the process-wide
-/// "dataless files materialise never" policy does the same (`never_download_placeholders`).
-fn open_without_recall(path: &std::path::Path) -> std::io::Result<File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(windows)]
-    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0010_0000);
-    options.open(path)
 }
 
 /// What a `Range` header asks for, against a file of a given size.
@@ -468,9 +520,6 @@ fn plain(status: u16, body: Vec<u8>) -> Response {
             ),
             ("Cache-Control", "no-store".into()),
             ("Accept-Ranges", "bytes".into()),
-            // Only the app's own page can embed a preview, and only with a live token: a
-            // wildcard here lets pdf.js and the text renderer fetch() across the scheme.
-            ("Access-Control-Allow-Origin", "*".into()),
             ("Access-Control-Allow-Headers", "Range".into()),
             (
                 "Access-Control-Expose-Headers",
@@ -482,7 +531,7 @@ fn plain(status: u16, body: Vec<u8>) -> Response {
 }
 
 fn refused(refusal: Refusal) -> Response {
-    let mut response = plain(refusal.status(), Vec::new());
+    let mut response = plain(status_of(refusal), Vec::new());
     // Not a text body: the UI asks `preview.open` for the reason as a code.
     response
         .headers

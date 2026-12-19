@@ -22,6 +22,7 @@ mod thumbnailer_files;
 #[cfg(target_os = "linux")]
 mod thumbnailers;
 
+mod handles;
 mod recent_files;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod screenshot_names;
@@ -29,6 +30,7 @@ mod screenshot_names;
 mod spotlight;
 mod trash_native;
 
+pub use handles::{open_for_read, path_of_open_file};
 #[cfg(target_os = "linux")]
 pub use linux::{
     NativeDownloadOrigins, NativeLastUsed, NativePlaceholders, NativeScreenshots, NativeSyncRoots,

@@ -25,12 +25,14 @@ use kipple_core::item::ItemId;
 use kipple_core::location::Location;
 use kipple_core::open_risk::open_risk;
 use kipple_core::time::Timestamp;
+use kipple_platform::ProtectedPaths;
+use kipple_preview::Purpose;
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use crate::ipc::Coded;
-use crate::item_access::check_in_location;
+use crate::item_access::{Scope, check_item};
 use crate::items::Browse;
 use crate::locations::LocationsState;
 
@@ -146,12 +148,13 @@ struct Target {
 }
 
 /// Looks the Item up and checks it is still where the index says, in a Location that is on.
-fn resolve(browse: &Browse, locations: &[Location], id: u32) -> Result<Target, Coded> {
+fn resolve(browse: &Browse, scope: Scope, id: u32, purpose: Purpose) -> Result<Target, Coded> {
     let detail = browse
         .with(|db| db.item_detail(ItemId(i64::from(id))))?
         .ok_or_else(|| Coded::new("item_not_found"))?;
     let item = detail.item;
-    check_in_location(locations, item.location, &item.path)?;
+    let location = item.location;
+    check_item(scope, location, &item.path, item.kind, purpose)?;
     Ok(Target {
         item,
         mime: detail.mime,
@@ -191,14 +194,14 @@ fn launch_failed(error: &str) -> Coded {
 /// Opens an Item in its default app, after the user confirmed if it is risky.
 pub fn open_item(
     browse: &Browse,
-    locations: &[Location],
+    scope: Scope,
     state: &OpenState,
     launcher: &impl Launcher,
     id: u32,
     token: Option<&str>,
     now: Timestamp,
 ) -> Result<OpenOutcome, Coded> {
-    let target = resolve(browse, locations, id)?;
+    let target = resolve(browse, scope, id, Purpose::Open)?;
     let item = &target.item;
     let risk = open_risk(
         item.kind,
@@ -241,11 +244,11 @@ pub fn open_item(
 /// asks nothing.
 pub fn reveal_item(
     browse: &Browse,
-    locations: &[Location],
+    scope: Scope,
     launcher: &impl Launcher,
     id: u32,
 ) -> Result<(), Coded> {
-    let target = resolve(browse, locations, id)?;
+    let target = resolve(browse, scope, id, Purpose::Reveal)?;
     launcher
         .reveal(&target.item.path)
         .map_err(|e| launch_failed(&e))
@@ -260,11 +263,15 @@ pub async fn items_open(
     token: Option<String>,
 ) -> Result<OpenOutcome, Coded> {
     tauri::async_runtime::spawn_blocking(move || {
-        let locations = app.state::<LocationsState>().locations();
+        let state = app.state::<LocationsState>();
+        let locations = state.locations();
         let now = Timestamp::from_system_time(std::time::SystemTime::now());
         open_item(
             &app.state::<Browse>(),
-            &locations,
+            Scope {
+                locations: &locations,
+                protected: state.protected(),
+            },
             &app.state::<OpenState>(),
             &OsLauncher,
             id,
@@ -280,8 +287,17 @@ pub async fn items_open(
 #[specta::specta]
 pub async fn items_reveal(app: AppHandle, id: u32) -> Result<(), Coded> {
     tauri::async_runtime::spawn_blocking(move || {
-        let locations = app.state::<LocationsState>().locations();
-        reveal_item(&app.state::<Browse>(), &locations, &OsLauncher, id)
+        let state = app.state::<LocationsState>();
+        let locations = state.locations();
+        reveal_item(
+            &app.state::<Browse>(),
+            Scope {
+                locations: &locations,
+                protected: state.protected(),
+            },
+            &OsLauncher,
+            id,
+        )
     })
     .await
     .map_err(|e| launch_failed(&e.to_string()))?
@@ -335,6 +351,26 @@ mod tests {
         browse: Browse,
         locations: Vec<Location>,
         index: PathBuf,
+        protected: ProtectedPaths,
+    }
+
+    impl Fixture {
+        fn scope(&self) -> Scope<'_> {
+            Scope {
+                locations: &self.locations,
+                protected: &self.protected,
+            }
+        }
+    }
+
+    /// The rules of another OS, so the fixtures' temporary folders aren't protected; `own` is.
+    fn protected_with(own: &[PathBuf]) -> ProtectedPaths {
+        ProtectedPaths::for_os(
+            kipple_platform::Os::Windows,
+            Path::new("/h"),
+            Path::new("C:\\"),
+            own,
+        )
     }
 
     fn location(root: &Path, online: bool, enabled: bool) -> Location {
@@ -405,6 +441,7 @@ mod tests {
             browse: Browse::new(index.clone()),
             locations: vec![loc],
             index,
+            protected: protected_with(&[]),
         }
     }
 
@@ -428,7 +465,7 @@ mod tests {
     ) -> Result<OpenOutcome, Coded> {
         open_item(
             &f.browse,
-            &f.locations,
+            f.scope(),
             state,
             l,
             id,
@@ -598,7 +635,50 @@ mod tests {
             "item_outside_location"
         );
         assert_eq!(launcher.count(), 0);
-        assert!(reveal_item(&f.browse, &f.locations, &launcher, id).is_err());
+        assert!(reveal_item(&f.browse, f.scope(), &launcher, id).is_err());
+    }
+
+    #[test]
+    fn protected_folders_are_refused_for_open_and_reveal() {
+        let mut f = fixture(&["a.txt"]);
+        let id = id_of(&f, "a.txt");
+        f.protected = protected_with(std::slice::from_ref(&f.root));
+        let (state, launcher) = (OpenState::default(), Recorder::default());
+        assert_eq!(
+            open(&f, &state, &launcher, id, None).unwrap_err().code,
+            "item_protected"
+        );
+        let revealed = reveal_item(&f.browse, f.scope(), &launcher, id);
+        assert_eq!(revealed.unwrap_err().code, "item_protected");
+        assert_eq!(launcher.count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_revealed_but_never_opened() {
+        let f = fixture(&["target.txt"]);
+        let link = f.root.join("link.txt");
+        std::os::unix::fs::symlink(f.root.join("target.txt"), &link).unwrap();
+        let mut db = IndexDb::open(&f.index).unwrap();
+        let mut item = db
+            .items_in(LocationId(1), &f.root)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap();
+        item.id = None;
+        item.kind = ItemKind::Symlink;
+        item.identity.path = link;
+        db.upsert_items(&[item], Timestamp(2)).unwrap();
+        let id = id_of(&f, "link.txt");
+        let (state, launcher) = (OpenState::default(), Recorder::default());
+        assert_eq!(
+            open(&f, &state, &launcher, id, None).unwrap_err().code,
+            "item_link"
+        );
+        assert_eq!(launcher.count(), 0);
+        reveal_item(&f.browse, f.scope(), &launcher, id).unwrap();
+        assert_eq!(launcher.count(), 1);
     }
 
     #[test]
@@ -619,7 +699,7 @@ mod tests {
         let f = fixture(&["Setup.exe"]);
         let launcher = Recorder::default();
         let id = id_of(&f, "Setup.exe");
-        reveal_item(&f.browse, &f.locations, &launcher, id).unwrap();
+        reveal_item(&f.browse, f.scope(), &launcher, id).unwrap();
         assert_eq!(
             launcher.calls.lock().unwrap()[0],
             ("reveal", f.root.join("Setup.exe"))

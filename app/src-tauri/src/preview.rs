@@ -4,10 +4,12 @@
 //! that token only. The logic lives in `kipple-preview`; this file connects it to the index and
 //! the Locations, and to Tauri's request and response types.
 
+use std::collections::HashMap;
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kipple_core::item::ItemId;
-use kipple_core::location::Location;
+use kipple_core::location::{Location, LocationId};
 use kipple_engine::jobs::{JobSpec, Priority, Scheduler};
 use kipple_index::IndexDb;
 use kipple_platform::{NativePlaceholders, NativeThumbnails, ProtectedPaths};
@@ -19,6 +21,7 @@ use tauri::http;
 use tauri::{AppHandle, Manager};
 
 use crate::ipc::Coded;
+use crate::item_access::preview_target;
 use crate::locations::LocationsState;
 
 /// The scheme's name, registered in `lib.rs`.
@@ -49,7 +52,7 @@ pub struct PreviewOpened {
 /// Looks Items up in the index and their Locations in the Locations state.
 struct AppCatalog {
     index: Mutex<IndexDb>,
-    locations: Box<dyn Fn() -> Vec<Location> + Send + Sync>,
+    location: Box<dyn Fn(LocationId) -> Option<Location> + Send + Sync>,
 }
 
 impl AppCatalog {
@@ -61,18 +64,7 @@ impl AppCatalog {
 impl Catalog for AppCatalog {
     fn target(&self, id: ItemId) -> Option<Target> {
         let item = self.index().item(id).ok()??;
-        let online = (self.locations)()
-            .iter()
-            .find(|l| l.id == item.location)
-            .is_some_and(|l| l.online);
-        Some(Target {
-            path: item.identity.path,
-            kind: item.kind,
-            is_placeholder: item.is_placeholder,
-            location_online: online,
-            // There's no exclusions setting yet (scans.rs); when it lands, it goes here too.
-            excluded: false,
-        })
+        Some(preview_target(item, (self.location)(item.location)))
     }
 }
 
@@ -81,7 +73,16 @@ pub struct PreviewState {
     previewer: Arc<Previewer>,
     /// Thumbnails are jobs at the lowest priority: a scan or enrich run goes first.
     scheduler: Arc<Scheduler>,
+    /// Thumbnail jobs not finished, by (Item, size bucket), with everyone waiting for each.
+    pending: Arc<Mutex<Pending>>,
 }
+
+type ThumbAnswer = Result<Option<PreviewOpened>, Coded>;
+type Pending = HashMap<(u32, u32), Vec<Sender<ThumbAnswer>>>;
+
+/// Thumbnail jobs allowed to wait at once. A grid scrolled fast asks for hundreds; the ones
+/// beyond this answer `preview_busy` and the UI asks again when they scroll back.
+const MAX_PENDING_THUMBNAILS: usize = 32;
 
 impl std::fmt::Debug for PreviewState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -96,7 +97,7 @@ impl PreviewState {
         let handle = app.clone();
         let catalog = AppCatalog {
             index: Mutex::new(index),
-            locations: Box::new(move || handle.state::<LocationsState>().locations()),
+            location: Box::new(move |id| handle.state::<LocationsState>().location(id)),
         };
         // The thumbnail cache lives in the app's cache folder (a protected path of Kipple's own).
         let thumbnails = app
@@ -117,6 +118,15 @@ impl PreviewState {
         ))
     }
 
+    /// A second handle on the same previewer, scheduler and pending jobs.
+    fn clone_handles(&self) -> Self {
+        Self {
+            previewer: Arc::clone(&self.previewer),
+            scheduler: Arc::clone(&self.scheduler),
+            pending: Arc::clone(&self.pending),
+        }
+    }
+
     fn new(
         catalog: Arc<dyn Catalog>,
         protected: ProtectedPaths,
@@ -130,6 +140,7 @@ impl PreviewState {
         Self {
             previewer: Arc::new(previewer),
             scheduler,
+            pending: Arc::default(),
         }
     }
 
@@ -141,9 +152,13 @@ impl PreviewState {
             .headers()
             .get(http::header::RANGE)
             .and_then(|v| v.to_str().ok());
+        let origin = request
+            .headers()
+            .get(http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok());
         to_http(
             self.previewer
-                .respond(request.method().as_str(), token, range),
+                .respond_from(origin, request.method().as_str(), token, range),
         )
     }
 }
@@ -187,12 +202,15 @@ pub async fn preview_open(
     state: tauri::State<'_, PreviewState>,
     item_id: u32,
 ) -> Result<PreviewOpened, Coded> {
-    open(&state, item_id)
+    // Opening the file, sniffing it and the index lock are blocking work.
+    let previewer = state.previewer.clone();
+    tauri::async_runtime::spawn_blocking(move || open(&previewer, item_id))
+        .await
+        .unwrap_or_else(|_| Err(Coded::new("preview_failed")))
 }
 
-fn open(state: &PreviewState, item_id: u32) -> Result<PreviewOpened, Coded> {
-    let opened = state
-        .previewer
+fn open(previewer: &Previewer, item_id: u32) -> Result<PreviewOpened, Coded> {
+    let opened = previewer
         .open(ItemId(i64::from(item_id)))
         .map_err(|refusal| Coded::new(refusal.code()))?;
     Ok(opened_view(opened))
@@ -208,25 +226,48 @@ fn opened_view(opened: Opened) -> PreviewOpened {
 }
 
 /// Makes the thumbnail as a `Thumbnails`-priority job and waits for it. Blocks: call from a
-/// blocking thread.
-fn make_thumbnail(
-    scheduler: &Scheduler,
-    previewer: &Arc<Previewer>,
-    item_id: u32,
-    size: u32,
-) -> Result<Option<PreviewOpened>, Coded> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let previewer = Arc::clone(previewer);
-    scheduler.submit(JobSpec::new(Priority::Thumbnails), move |_ctx| {
-        let _ = tx.send(previewer.thumbnail(ItemId(i64::from(item_id)), size));
-        Ok(())
-    });
-    match rx.recv() {
-        Ok(Ok(opened)) => Ok(opened.map(opened_view)),
-        Ok(Err(refusal)) => Err(Coded::new(refusal.code())),
-        // The job never ran (the scheduler is shutting down).
-        Err(_) => Err(Coded::new("preview_failed")),
+/// blocking thread. The same (Item, size) asked for twice while a job is out shares that job;
+/// past [`MAX_PENDING_THUMBNAILS`] jobs the answer is `preview_busy`.
+fn make_thumbnail(state: &PreviewState, item_id: u32, size: u32) -> ThumbAnswer {
+    let key = (item_id, kipple_preview::thumbs::bucket(size));
+    let (tx, rx) = channel();
+    let first = {
+        let mut pending = state.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(waiting) = pending.get_mut(&key) {
+            waiting.push(tx);
+            false
+        } else if pending.len() >= MAX_PENDING_THUMBNAILS {
+            return Err(Coded::new("preview_busy"));
+        } else {
+            pending.insert(key, vec![tx]);
+            true
+        }
+    };
+    if first {
+        let previewer = Arc::clone(&state.previewer);
+        let pending = Arc::clone(&state.pending);
+        state
+            .scheduler
+            .submit(JobSpec::new(Priority::Thumbnails), move |_ctx| {
+                let answer: ThumbAnswer =
+                    match previewer.thumbnail(ItemId(i64::from(item_id)), size) {
+                        Ok(opened) => Ok(opened.map(opened_view)),
+                        Err(refusal) => Err(Coded::new(refusal.code())),
+                    };
+                let waiting = pending
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key)
+                    .unwrap_or_default();
+                for tx in waiting {
+                    let _ = tx.send(answer.clone());
+                }
+                Ok(())
+            });
     }
+    // The job never ran (the scheduler is shutting down): `recv` fails.
+    rx.recv()
+        .unwrap_or_else(|_| Err(Coded::new("preview_failed")))
 }
 
 /// `preview.thumbnail`: a token URL for a PNG thumbnail of the Item (about `size` pixels on the
@@ -239,12 +280,10 @@ pub async fn preview_thumbnail(
     item_id: u32,
     size: u32,
 ) -> Result<Option<PreviewOpened>, Coded> {
-    let (scheduler, previewer) = (state.scheduler.clone(), state.previewer.clone());
-    tauri::async_runtime::spawn_blocking(move || {
-        make_thumbnail(&scheduler, &previewer, item_id, size)
-    })
-    .await
-    .unwrap_or_else(|_| Err(Coded::new("preview_failed")))
+    let state = state.inner().clone_handles();
+    tauri::async_runtime::spawn_blocking(move || make_thumbnail(&state, item_id, size))
+        .await
+        .unwrap_or_else(|_| Err(Coded::new("preview_failed")))
 }
 
 #[cfg(test)]
@@ -256,12 +295,11 @@ mod tests {
     use kipple_core::location::{LocationId, LocationKind, StorageKind, TrashSupport, VolumeCaps};
     use kipple_core::time::Timestamp;
     use kipple_platform::Os;
-    use std::path::PathBuf;
 
-    fn location(online: bool) -> Location {
+    fn location(root: &std::path::Path, online: bool) -> Location {
         Location {
             id: LocationId(1),
-            path: PathBuf::from("/x"),
+            path: root.to_path_buf(),
             kind: LocationKind::Custom,
             enabled: true,
             volume: VolumeId("v".into()),
@@ -284,7 +322,8 @@ mod tests {
         thumbnails: Option<Thumbnailer>,
     ) -> PreviewState {
         let mut index = IndexDb::open_in_memory().unwrap();
-        index.put_location(&location(online)).unwrap();
+        let root = path.parent().unwrap().to_path_buf();
+        index.put_location(&location(&root, online)).unwrap();
         let stamp = ContentStamp {
             size: 5,
             modified: Timestamp(0),
@@ -311,7 +350,7 @@ mod tests {
         index.upsert_items(&[item], Timestamp(0)).unwrap();
         let catalog = AppCatalog {
             index: Mutex::new(index),
-            locations: Box::new(move || vec![location(online)]),
+            location: Box::new(move |_| Some(location(&root, online))),
         };
         let scheduler = Arc::new(Scheduler::new(2, |_| {}).unwrap());
         PreviewState::new(
@@ -327,6 +366,19 @@ mod tests {
         )
     }
 
+    /// A folder under `target/`: the system temp folder is protected by the OS rules.
+    #[allow(clippy::disallowed_methods)] // test fixture
+    fn fixture_dir() -> tempfile::TempDir {
+        tempfile::tempdir_in(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()
+                .unwrap()
+                .join("target"),
+        )
+        .unwrap()
+    }
+
     fn request(uri: &str, range: Option<&str>) -> http::Request<Vec<u8>> {
         let mut builder = http::Request::builder().uri(uri);
         if let Some(range) = range {
@@ -338,19 +390,12 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // test fixture
     fn the_command_and_the_scheme_serve_a_file_by_token() {
-        let dir = tempfile::tempdir_in(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .canonicalize()
-                .unwrap()
-                .join("target"),
-        )
-        .unwrap();
+        let dir = fixture_dir();
         let path = dir.path().join("note.txt");
         std::fs::write(&path, "hello").unwrap();
         let state = state_with_item(&path, true, None);
 
-        let opened = open(&state, 1).unwrap();
+        let opened = open(&state.previewer, 1).unwrap();
         assert_eq!(opened.kind, "text");
         assert_eq!(opened.size, 5.0);
         assert!(opened.url.contains(SCHEME));
@@ -364,14 +409,7 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)] // test fixture
     fn a_thumbnail_is_made_by_a_low_priority_job_and_served_by_token() {
-        let dir = tempfile::tempdir_in(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../..")
-                .canonicalize()
-                .unwrap()
-                .join("target"),
-        )
-        .unwrap();
+        let dir = fixture_dir();
         let path = dir.path().join("photo.png");
         image::RgbImage::new(400, 200).save(&path).unwrap();
         let cache = ThumbCache::open(dir.path().join("cache"), DEFAULT_CAP).unwrap();
@@ -382,9 +420,7 @@ mod tests {
         let thumbnails = Thumbnailer::new(Arc::new(native), cache);
         let state = state_with_item(&path, true, Some(thumbnails));
 
-        let view = make_thumbnail(&state.scheduler, &state.previewer, 1, 100)
-            .unwrap()
-            .unwrap();
+        let view = make_thumbnail(&state, 1, 100).unwrap().unwrap();
         assert_eq!(
             (view.kind.as_str(), view.mime.as_str()),
             ("image", "image/png")
@@ -395,9 +431,49 @@ mod tests {
         assert_eq!((thumb.width(), thumb.height()), (128, 64));
         // An unknown Item is a code.
         assert_eq!(
-            make_thumbnail(&state.scheduler, &state.previewer, 2, 100),
+            make_thumbnail(&state, 2, 100),
             Err(Coded::new("preview_not_found"))
         );
+    }
+
+    #[test]
+    fn thumbnails_of_one_item_and_size_share_a_job_and_the_queue_is_capped() {
+        let dir = fixture_dir();
+        let path = dir.path().join("photo.png");
+        image::RgbImage::new(400, 200).save(&path).unwrap();
+        let cache = ThumbCache::open(dir.path().join("cache"), DEFAULT_CAP).unwrap();
+        let native = kipple_platform::fake::FakeThumbnails {
+            thumbnails: Some(Default::default()),
+            ..Default::default()
+        };
+        let state = state_with_item(&path, true, Some(Thumbnailer::new(Arc::new(native), cache)));
+        // A full queue refuses a new key at once, and a key that is out joins its job.
+        {
+            let mut pending = state.pending.lock().unwrap();
+            for item in 100..100 + MAX_PENDING_THUMBNAILS as u32 {
+                pending.insert((item, 128), Vec::new());
+            }
+        }
+        assert_eq!(
+            make_thumbnail(&state, 1, 100),
+            Err(Coded::new("preview_busy"))
+        );
+        let (tx, rx) = channel();
+        state.pending.lock().unwrap().insert((1, 128), vec![tx]);
+        let joiner = {
+            let state = state.clone_handles();
+            std::thread::spawn(move || make_thumbnail(&state, 1, 100))
+        };
+        while state.pending.lock().unwrap()[&(1, 128)].len() < 2 {
+            std::thread::yield_now();
+        }
+        // The first requester's job finishes: both get the one answer.
+        let waiting = state.pending.lock().unwrap().remove(&(1, 128)).unwrap();
+        for tx in waiting {
+            tx.send(Err(Coded::new("preview_busy"))).unwrap();
+        }
+        assert_eq!(rx.recv().unwrap(), Err(Coded::new("preview_busy")));
+        assert_eq!(joiner.join().unwrap(), Err(Coded::new("preview_busy")));
     }
 
     #[test]
@@ -416,9 +492,12 @@ mod tests {
     #[test]
     fn refusals_become_codes() {
         let state = state_with_item(std::path::Path::new("/nowhere/a.txt"), false, None);
-        assert_eq!(open(&state, 1).unwrap_err(), Coded::new("preview_offline"));
         assert_eq!(
-            open(&state, 2).unwrap_err(),
+            open(&state.previewer, 1).unwrap_err(),
+            Coded::new("preview_offline")
+        );
+        assert_eq!(
+            open(&state.previewer, 2).unwrap_err(),
             Coded::new("preview_not_found")
         );
     }

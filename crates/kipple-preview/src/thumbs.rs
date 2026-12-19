@@ -27,6 +27,8 @@ pub const DEFAULT_CAP: u64 = 256 * 1024 * 1024;
 /// them: it's sandboxed and made for it). Bounds the memory a hostile image can take.
 const MAX_DECODE_FILE: u64 = 64 * 1024 * 1024;
 const MAX_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
+/// Longest side Kipple decodes (a 100000 x 100000 image of a few KB would still be allocated).
+const MAX_DECODE_EDGE: u32 = 16_384;
 
 /// The smallest cache size that holds `wanted` pixels.
 pub fn bucket(wanted: u32) -> u32 {
@@ -48,8 +50,11 @@ pub enum Cached {
 pub struct Key(String);
 
 impl Key {
-    pub fn new(path: &Path, size: u32, modified_nanos: i64) -> Self {
+    /// `salt` is the cache's own random value: two installs name the same path differently, so
+    /// a file name in the cache folder says nothing about what it holds.
+    pub fn new(salt: &[u8; 16], path: &Path, size: u32, modified_nanos: i64) -> Self {
         let mut hash = Sha256::new();
+        hash.update(salt);
         hash.update(path.as_os_str().as_encoded_bytes());
         let hex: String = hash.finalize()[..16]
             .iter()
@@ -76,6 +81,7 @@ struct State {
 #[derive(Debug)]
 pub struct ThumbCache {
     dir: PathBuf,
+    salt: [u8; 16],
     cap: u64,
     state: Mutex<State>,
 }
@@ -86,6 +92,9 @@ impl ThumbCache {
     #[allow(clippy::disallowed_methods)] // Kipple's own cache folder, not a user's file
     pub fn open(dir: PathBuf, cap: u64) -> std::io::Result<Self> {
         std::fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+        let salt = load_salt(&dir.join("salt"))?;
         let mut found: Vec<(String, u64, SystemTime)> = Vec::new();
         for entry in std::fs::read_dir(&dir)?.filter_map(Result::ok) {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -116,11 +125,16 @@ impl ThumbCache {
         }
         let cache = Self {
             dir,
+            salt,
             cap,
             state: Mutex::new(state),
         };
         cache.evict(&mut cache.state());
         Ok(cache)
+    }
+
+    pub fn key(&self, path: &Path, size: u32, modified_nanos: i64) -> Key {
+        Key::new(&self.salt, path, size, modified_nanos)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -212,13 +226,50 @@ fn touch(path: &Path) {
     }
 }
 
+/// The cache's salt: made once, kept in the folder (private to the user).
+#[allow(clippy::disallowed_methods)] // Kipple's own cache folder
+fn load_salt(path: &Path) -> std::io::Result<[u8; 16]> {
+    if let Ok(bytes) = std::fs::read(path)
+        && let Ok(salt) = <[u8; 16]>::try_from(bytes.as_slice())
+    {
+        return Ok(salt);
+    }
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).expect("the OS random source is available");
+    write_atomic(path, &salt)?;
+    Ok(salt)
+}
+
+/// Writes through a temporary file of its own name (two jobs writing the same entry don't share
+/// one) that is synced before the rename: a power loss leaves the old entry or the new one,
+/// never a torn PNG. Files are private to the user.
 #[allow(clippy::disallowed_methods)] // Kipple's own cache folder
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".tmp");
+    name.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     let tmp = path.with_file_name(name);
-    std::fs::write(&tmp, bytes)?;
-    std::fs::rename(&tmp, path)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let result = (|| {
+        let mut file = options.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// The provider chain over a cache.
@@ -252,7 +303,7 @@ impl Thumbnailer {
             .modified()
             .ok()
             .map(|t| kipple_core::time::Timestamp::from_system_time(t).0)?;
-        let key = Key::new(path, size, modified);
+        let key = self.cache.key(path, size, modified);
         match self.cache.get(&key) {
             Some(Cached::Png(png)) => return Some(png),
             Some(Cached::NoThumbnail) => return None,
@@ -262,6 +313,22 @@ impl Thumbnailer {
         self.cache
             .put(&key, &made.clone().map_or(Cached::NoThumbnail, Cached::Png));
         made
+    }
+
+    /// The thumbnail if it's in the cache already; never makes one.
+    pub fn cached(&self, path: &Path, wanted: u32) -> Option<Vec<u8>> {
+        let modified = std::fs::metadata(path)
+            .ok()?
+            .modified()
+            .ok()
+            .map(|t| kipple_core::time::Timestamp::from_system_time(t).0)?;
+        match self
+            .cache
+            .get(&self.cache.key(path, bucket(wanted), modified))?
+        {
+            Cached::Png(png) => Some(png),
+            Cached::NoThumbnail => None,
+        }
     }
 
     /// OS generator first, then our own decoders.
@@ -281,6 +348,8 @@ fn decode_and_shrink(path: &Path, size: u32) -> Option<Vec<u8>> {
     let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(MAX_DECODE_ALLOC);
+    limits.max_image_width = Some(MAX_DECODE_EDGE);
+    limits.max_image_height = Some(MAX_DECODE_EDGE);
     reader.limits(limits);
     let image = reader.decode().ok()?;
     // Never scale up: a small image stays as it is.

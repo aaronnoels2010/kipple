@@ -241,3 +241,35 @@ mod tests {
         assert!(!looks_like_text(&[0xff, 0xfe, 0x41]));
     }
 }
+
+#[cfg(test)]
+mod agreement {
+    use super::*;
+    use kipple_core::category::TypeCategory;
+
+    /// The browser's categories and the preview's kinds are two tables of the same extensions:
+    /// where both know an extension, they must not disagree about images, video and audio.
+    #[test]
+    fn kinds_agree_with_the_core_categories() {
+        let mut checked = 0;
+        for (table, category) in [
+            (IMAGES, TypeCategory::Images),
+            (VIDEOS, TypeCategory::Videos),
+            (AUDIO, TypeCategory::Audio),
+        ] {
+            for (ext, _) in table {
+                let actual = TypeCategory::from_extension(ext);
+                if actual != TypeCategory::Other {
+                    assert_eq!(actual, category, "{ext}");
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 10, "the test must actually compare something");
+        assert_eq!(
+            TypeCategory::from_extension("pdf"),
+            TypeCategory::Pdfs,
+            "pdf"
+        );
+    }
+}

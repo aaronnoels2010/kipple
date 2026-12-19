@@ -4,6 +4,7 @@
 //! thumbnailer is run directly with the file as one argument, never through a shell, and gets
 //! a time limit: it parses untrusted files.
 
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +21,7 @@ const MAX_OUTPUT: u64 = 32 * 1024 * 1024;
 pub struct NativeThumbnails {
     thumbnailer_dirs: Vec<PathBuf>,
     mime_dirs: Vec<PathBuf>,
+    timeout: Duration,
 }
 
 impl Default for NativeThumbnails {
@@ -50,6 +52,7 @@ impl NativeThumbnails {
         Self {
             thumbnailer_dirs: roots.iter().map(|r| r.join("thumbnailers")).collect(),
             mime_dirs: roots.iter().map(|r| r.join("mime")).collect(),
+            timeout: TIMEOUT,
         }
     }
 
@@ -106,8 +109,11 @@ impl Thumbnails for NativeThumbnails {
         let Some((program, rest)) = args.split_first() else {
             return Ok(None);
         };
+        // Its own process group: a thumbnailer is often a script that starts the real work, and
+        // killing only the script would leave that running.
         let Ok(mut child) = Command::new(program)
             .args(rest)
+            .process_group(0)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -119,11 +125,11 @@ impl Thumbnails for NativeThumbnails {
         let finished = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status.success(),
-                Ok(None) if started.elapsed() < TIMEOUT => {
+                Ok(None) if started.elapsed() < self.timeout => {
                     std::thread::sleep(Duration::from_millis(25));
                 }
                 _ => {
-                    let _ = child.kill();
+                    kill_group(&child);
                     let _ = child.wait();
                     break false;
                 }
@@ -135,6 +141,14 @@ impl Thumbnails for NativeThumbnails {
         Ok(std::fs::read(&output)
             .ok()
             .filter(|bytes| bytes.starts_with(b"\x89PNG")))
+    }
+}
+
+fn kill_group(child: &std::process::Child) {
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: `kill` with a negative pid signals the process group `pid`, which the child
+        // leads (`process_group(0)`); no memory is touched.
+        unsafe { libc::kill(-pid, libc::SIGKILL) };
     }
 }
 
@@ -215,6 +229,31 @@ mod tests {
         let other = dir.path().join("a.unknown");
         std::fs::write(&other, "x").unwrap();
         assert_eq!(native.thumbnail(&other, 64).unwrap(), None);
+    }
+
+    #[allow(clippy::disallowed_methods)] // test fixture
+    #[test]
+    fn a_timeout_kills_the_whole_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("grandchild-pid");
+        // The script starts a background process and waits for it, like a wrapper script does.
+        let mut native = desktop(
+            dir.path(),
+            &format!("sleep 30 &\necho $! > {}\nwait", marker.display()),
+        );
+        native.timeout = Duration::from_millis(300);
+        let input = dir.path().join("a.tst");
+        std::fs::write(&input, "x").unwrap();
+        assert_eq!(native.thumbnail(&input, 64).unwrap(), None);
+        let pid: i32 = std::fs::read_to_string(&marker)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        // SAFETY: signal 0 only asks whether the process exists.
+        let alive = unsafe { libc::kill(pid, 0) } == 0;
+        assert!(!alive, "the grandchild must be killed with its parent");
     }
 
     #[allow(clippy::disallowed_methods)] // test fixture

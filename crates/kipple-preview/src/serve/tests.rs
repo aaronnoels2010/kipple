@@ -9,6 +9,7 @@ use kipple_platform::fake::FakePlaceholders;
 use kipple_platform::{Os, ProtectedPaths};
 
 use super::*;
+use kipple_core::item::ItemKind;
 
 #[derive(Default)]
 struct FakeCatalog {
@@ -80,17 +81,22 @@ impl World {
         let path = self.dir.path().join("docs").join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, content).unwrap();
-        self.catalog.put(
-            id,
-            Target {
-                path: path.clone(),
-                kind: ItemKind::File,
-                is_placeholder: false,
-                location_online: true,
-                excluded: false,
-            },
-        );
+        self.catalog.put(id, self.target(path.clone()));
         path
+    }
+
+    /// The Item at `path`, in a Location that is the whole world folder.
+    fn target(&self, path: PathBuf) -> Target {
+        Target {
+            path,
+            kind: ItemKind::File,
+            is_placeholder: false,
+            location_root: kipple_platform::canonical(self.dir.path()).unwrap(),
+            case_sensitive: true,
+            location_enabled: true,
+            location_online: true,
+            excluded: false,
+        }
     }
 
     fn edit(&self, id: i64, change: impl FnOnce(&mut Target)) {
@@ -310,16 +316,7 @@ fn a_placeholder_is_refused_before_the_file_is_touched() {
     // The file doesn't exist at all: had the open run first, the answer would be NotFound.
     // Placeholder proves the check came first.
     let path = w.dir.path().join("docs").join("cloud.pdf");
-    w.catalog.put(
-        1,
-        Target {
-            path: path.clone(),
-            kind: ItemKind::File,
-            is_placeholder: false,
-            location_online: true,
-            excluded: false,
-        },
-    );
+    w.catalog.put(1, w.target(path.clone()));
     w.mark_placeholder(path);
     assert_eq!(
         w.previewer.open(ItemId(1)).unwrap_err(),
@@ -517,4 +514,109 @@ fn a_previewer_without_a_thumbnailer_has_no_thumbnails() {
     let w = world();
     w.file(1, "a.png", b"x");
     assert_eq!(w.previewer.thumbnail(ItemId(1), 64), Ok(None));
+}
+
+// --- Links, empty files, origins, load ---
+
+#[cfg(unix)]
+#[test]
+fn a_parent_folder_swapped_for_a_link_after_the_token_is_refused() {
+    let w = world();
+    let docs = w.dir.path().join("docs");
+    std::fs::create_dir_all(docs.join("sub")).unwrap();
+    w.file(1, "sub/a.txt", b"inside");
+    let token = w.token(1);
+    // `sub` becomes a link to a folder outside the Location, holding a file of the same name.
+    let outside_root = temp_dir();
+    std::fs::write(outside_root.path().join("a.txt"), "outside").unwrap();
+    std::fs::remove_dir_all(docs.join("sub")).unwrap();
+    std::os::unix::fs::symlink(outside_root.path(), docs.join("sub")).unwrap();
+    let r = w.previewer.respond("GET", &token, None);
+    assert_eq!((r.status, r.body.len()), (403, 0));
+    assert_eq!(
+        r.header("x-kipple-refusal"),
+        Some("preview_outside_location")
+    );
+    assert_eq!(w.previewer.open(ItemId(1)).unwrap_err(), Refusal::Outside);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_parent_folder_swapped_for_a_link_into_a_protected_folder_is_refused() {
+    let w = world();
+    let docs = w.dir.path().join("docs");
+    std::fs::create_dir_all(docs.join("sub")).unwrap();
+    w.file(1, "sub/a.txt", b"x");
+    let own = w.dir.path().join("own");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("a.txt"), "x").unwrap();
+    std::fs::remove_dir_all(docs.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&own, docs.join("sub")).unwrap();
+    // `own` is inside the Location here, so only the protected check can refuse it.
+    assert_eq!(w.previewer.open(ItemId(1)).unwrap_err(), Refusal::Protected);
+}
+
+#[cfg(unix)]
+#[test]
+fn thumbnails_check_the_open_handle_too() {
+    let (w, native) = thumb_world(&["sub/a.png"]);
+    let docs = w.dir.path().join("docs");
+    std::fs::create_dir_all(docs.join("sub")).unwrap();
+    w.file(1, "sub/a.png", b"x");
+    let outside_root = temp_dir();
+    std::fs::write(outside_root.path().join("a.png"), "y").unwrap();
+    std::fs::remove_dir_all(docs.join("sub")).unwrap();
+    std::os::unix::fs::symlink(outside_root.path(), docs.join("sub")).unwrap();
+    assert_eq!(w.previewer.thumbnail(ItemId(1), 64), Err(Refusal::Outside));
+    assert_eq!(native_calls(&native), 0);
+}
+
+#[test]
+fn an_empty_file_answers_200_with_nothing_even_for_a_range() {
+    let w = world();
+    w.file(1, "empty.txt", b"");
+    let token = w.token(1);
+    for range in [None, Some("bytes=0-65535")] {
+        let r = w.previewer.respond("GET", &token, range);
+        assert_eq!((r.status, r.body.len()), (200, 0), "{range:?}");
+    }
+}
+
+#[test]
+fn only_the_apps_own_origins_may_read_a_response() {
+    let w = world();
+    w.file(1, "a.txt", b"x");
+    let token = w.token(1);
+    let r = w
+        .previewer
+        .respond_from(Some("tauri://localhost"), "GET", &token, None);
+    assert_eq!(
+        r.header("access-control-allow-origin"),
+        Some("tauri://localhost")
+    );
+    assert_eq!(r.header("vary"), Some("Origin"));
+    for origin in [Some("https://evil.example"), Some("null"), None] {
+        let r = w.previewer.respond_from(origin, "GET", &token, None);
+        assert_eq!(r.header("access-control-allow-origin"), None, "{origin:?}");
+    }
+}
+
+#[test]
+fn only_a_few_big_responses_are_built_at_once() {
+    let w = world();
+    w.file(1, "big.mp4", &vec![0u8; 2 * 1024 * 1024]);
+    w.file(2, "small.txt", b"x");
+    let (big, small) = (w.token(1), w.token(2));
+    w.previewer
+        .big_responses
+        .store(MAX_BIG_RESPONSES, Ordering::SeqCst);
+    assert_eq!(w.previewer.respond("GET", &big, None).status, 503);
+    assert_eq!(w.previewer.respond("GET", &small, None).status, 200);
+    w.previewer.big_responses.store(0, Ordering::SeqCst);
+    assert_eq!(w.previewer.respond("GET", &big, None).status, 200);
+    assert_eq!(
+        w.previewer.big_responses.load(Ordering::SeqCst),
+        0,
+        "the slot is given back"
+    );
 }

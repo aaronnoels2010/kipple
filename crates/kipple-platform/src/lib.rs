@@ -23,7 +23,7 @@ pub use fsops::{FileOps, NativeFileOps};
 pub use os::{
     NativeDirectories, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,
     NativeScreenshots, NativeSyncRoots, NativeThumbnails, NativeTrash, NativeVolumes, canonical,
-    never_download_placeholders, peak_memory, system_drive,
+    never_download_placeholders, open_for_read, path_of_open_file, peak_memory, system_drive,
 };
 pub use protected::ProtectedPaths;
 pub use trash::{

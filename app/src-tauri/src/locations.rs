@@ -233,6 +233,16 @@ impl LocationsState {
         &self.protected
     }
 
+    /// The Location `id`, as last checked.
+    pub fn location(&self, id: LocationId) -> Option<Location> {
+        self.lock()
+            .stored
+            .locations
+            .iter()
+            .find(|l| l.id == id)
+            .cloned()
+    }
+
     /// Every Location, as last checked.
     pub fn locations(&self) -> Vec<Location> {
         self.lock().stored.locations.clone()

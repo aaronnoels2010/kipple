@@ -8,6 +8,8 @@ use kipple_platform::fake::FakeThumbnails;
 
 use super::*;
 
+const SALT: [u8; 16] = [7; 16];
+
 fn png_file(dir: &Path, name: &str, w: u32, h: u32) -> PathBuf {
     let path = dir.join(name);
     image::RgbImage::new(w, h).save(&path).unwrap();
@@ -35,11 +37,11 @@ fn sizes_round_up_to_a_bucket() {
 
 #[test]
 fn a_key_follows_path_size_and_mtime_and_hides_the_path() {
-    let a = Key::new(Path::new("/x/secret-name.jpg"), 128, 5);
-    assert_eq!(a, Key::new(Path::new("/x/secret-name.jpg"), 128, 5));
-    assert_ne!(a, Key::new(Path::new("/x/other.jpg"), 128, 5));
-    assert_ne!(a, Key::new(Path::new("/x/secret-name.jpg"), 256, 5));
-    assert_ne!(a, Key::new(Path::new("/x/secret-name.jpg"), 128, 6));
+    let a = Key::new(&SALT, Path::new("/x/secret-name.jpg"), 128, 5);
+    assert_eq!(a, Key::new(&SALT, Path::new("/x/secret-name.jpg"), 128, 5));
+    assert_ne!(a, Key::new(&SALT, Path::new("/x/other.jpg"), 128, 5));
+    assert_ne!(a, Key::new(&SALT, Path::new("/x/secret-name.jpg"), 256, 5));
+    assert_ne!(a, Key::new(&SALT, Path::new("/x/secret-name.jpg"), 128, 6));
     assert!(!a.0.contains("secret"), "{}", a.0);
 }
 
@@ -147,7 +149,7 @@ fn a_changed_file_gets_a_new_thumbnail() {
 fn the_cache_evicts_the_least_recently_used_when_over_its_cap() {
     let dir = tempfile::tempdir().unwrap();
     let cache = ThumbCache::open(dir.path().join("c"), 100).unwrap();
-    let key = |n: i64| Key::new(Path::new("/f"), 64, n);
+    let key = |n: i64| Key::new(&SALT, Path::new("/f"), 64, n);
     let png = |len: usize| Cached::Png(vec![1; len]);
     cache.put(&key(1), &png(40));
     cache.put(&key(2), &png(40));
@@ -164,17 +166,20 @@ fn the_cache_evicts_the_least_recently_used_when_over_its_cap() {
 fn the_cache_survives_a_restart_and_drops_unfinished_writes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c");
-    let key = Key::new(Path::new("/f"), 64, 1);
+    let key = Key::new(&SALT, Path::new("/f"), 64, 1);
     {
         let cache = ThumbCache::open(path.clone(), DEFAULT_CAP).unwrap();
         cache.put(&key, &Cached::Png(vec![7; 10]));
-        cache.put(&Key::new(Path::new("/g"), 64, 1), &Cached::NoThumbnail);
+        cache.put(
+            &Key::new(&SALT, Path::new("/g"), 64, 1),
+            &Cached::NoThumbnail,
+        );
     }
     std::fs::write(path.join("half-written.png.tmp"), b"x").unwrap();
     let cache = ThumbCache::open(path.clone(), DEFAULT_CAP).unwrap();
     assert_eq!(cache.get(&key), Some(Cached::Png(vec![7; 10])));
     assert_eq!(
-        cache.get(&Key::new(Path::new("/g"), 64, 1)),
+        cache.get(&Key::new(&SALT, Path::new("/g"), 64, 1)),
         Some(Cached::NoThumbnail)
     );
     assert!(!path.join("half-written.png.tmp").exists());
@@ -188,11 +193,102 @@ fn an_oversized_cache_is_trimmed_when_opened() {
         let cache = ThumbCache::open(path.clone(), DEFAULT_CAP).unwrap();
         for n in 0..10 {
             cache.put(
-                &Key::new(Path::new("/f"), 64, n),
+                &Key::new(&SALT, Path::new("/f"), 64, n),
                 &Cached::Png(vec![0; 100]),
             );
         }
     }
     let cache = ThumbCache::open(path, 500).unwrap();
     assert!(cache.total_bytes() <= 500);
+}
+
+#[test]
+fn the_cache_has_its_own_salt_so_names_differ_between_installs_and_stay_the_same_in_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = ThumbCache::open(dir.path().join("a"), DEFAULT_CAP).unwrap();
+    let b = ThumbCache::open(dir.path().join("b"), DEFAULT_CAP).unwrap();
+    let again = ThumbCache::open(dir.path().join("a"), DEFAULT_CAP).unwrap();
+    let path = Path::new("/x/photo.jpg");
+    assert_ne!(a.key(path, 64, 1), b.key(path, 64, 1));
+    assert_eq!(a.key(path, 64, 1), again.key(path, 64, 1));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_cache_folder_and_its_files_are_private_to_the_user() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c");
+    let cache = ThumbCache::open(path.clone(), DEFAULT_CAP).unwrap();
+    let key = cache.key(Path::new("/f"), 64, 1);
+    cache.put(&key, &Cached::Png(vec![1, 2, 3]));
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&path), 0o700);
+    assert_eq!(mode(&path.join(&key.0)), 0o600);
+}
+
+#[test]
+fn concurrent_writers_of_one_entry_never_leave_a_torn_file_or_a_temporary() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Arc::new(ThumbCache::open(dir.path().join("c"), DEFAULT_CAP).unwrap());
+    let key = cache.key(Path::new("/f"), 64, 1);
+    let threads: Vec<_> = (0..8)
+        .map(|_| {
+            let (cache, key) = (cache.clone(), key.clone());
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    cache.put(&key, &Cached::Png(vec![9; 4096]));
+                }
+            })
+        })
+        .collect();
+    for t in threads {
+        t.join().unwrap();
+    }
+    assert_eq!(cache.get(&key), Some(Cached::Png(vec![9; 4096])));
+    let leftovers = std::fs::read_dir(dir.path().join("c"))
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        })
+        .count();
+    assert_eq!(leftovers, 0);
+}
+
+#[test]
+fn an_image_with_a_huge_side_is_refused_by_the_decoder_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    // A tiny file that claims 20000 x 20000 pixels: a grey 1-bit PNG header would do, but the
+    // simplest honest fixture is a real PNG of that width and one row.
+    let file = dir.path().join("wide.png");
+    image::GrayImage::new(20_000, 1).save(&file).unwrap();
+    let (_, t) = chain(
+        FakeThumbnails {
+            thumbnails: Some(BTreeMap::new()),
+            ..Default::default()
+        },
+        dir.path(),
+    );
+    assert_eq!(t.thumbnail(&file, 128), None);
+}
+
+#[test]
+fn cached_never_makes_a_thumbnail() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = png_file(dir.path(), "a.png", 200, 200);
+    let (native, t) = chain(
+        FakeThumbnails {
+            thumbnails: Some(BTreeMap::new()),
+            ..Default::default()
+        },
+        dir.path(),
+    );
+    assert_eq!(t.cached(&file, 64), None);
+    assert_eq!(native.calls.load(Ordering::SeqCst), 0);
+    let made = t.thumbnail(&file, 64).unwrap();
+    assert_eq!(t.cached(&file, 64), Some(made));
 }
