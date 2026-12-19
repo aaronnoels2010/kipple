@@ -175,7 +175,10 @@ fn back_up(conn: &Connection, path: &Path, from: i32) -> Result<(), StateError> 
         .ok_or_else(|| fail(&"the path isn't Unicode"))?;
     conn.execute("VACUUM INTO ?1", [target])
         .map_err(|e| fail(&e))?;
-    std::fs::File::open(&temp)
+    // Write access: on Windows, sync_all is FlushFileBuffers, which a read-only handle may not call.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&temp)
         .and_then(|file| file.sync_all())
         .map_err(|e| fail(&e))?;
     let free = (1..)
