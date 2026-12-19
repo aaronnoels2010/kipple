@@ -39,6 +39,9 @@
     "allow-plans-get",
     "allow-plans-discard",
     "allow-plans-apply",
+    "allow-rename-presets-list",
+    "allow-rename-presets-save",
+    "allow-rename-presets-delete",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

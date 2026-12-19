@@ -20,6 +20,7 @@ mod prefs;
 mod preview;
 mod redact;
 mod rename;
+mod rename_presets;
 mod scans;
 mod settings;
 
@@ -100,6 +101,7 @@ pub fn run() {
             app.manage(items::Browse::new(locations.index_path()));
             app.manage(open::OpenState::default());
             app.manage(plans::PlansState::from_app(app.handle(), &locations)?);
+            app.manage(rename_presets::Presets::from_app(app.handle())?);
             app.manage(locations);
             app.manage(preview::PreviewState::from_app(app.handle())?);
             let state = app.state::<AppearanceState>();

@@ -81,6 +81,11 @@ pub enum StepView {
         #[serde(default)]
         scope: ScopeView,
     },
+    Set {
+        text: String,
+        #[serde(default)]
+        scope: ScopeView,
+    },
     Remove {
         chars: String,
         #[serde(default)]
@@ -185,6 +190,10 @@ impl From<StepView> for Step {
                 with,
                 regex,
                 match_case,
+                scope: scope.into(),
+            },
+            StepView::Set { text, scope } => Self::Set {
+                text,
                 scope: scope.into(),
             },
             StepView::Remove { chars, scope } => Self::Remove {
@@ -580,6 +589,7 @@ mod tests {
     fn every_core_step_json_parses_as_a_step_view() {
         let minimal = [
             r#"{"type":"replace","find":"a","with":"b"}"#,
+            r#"{"type":"set","text":"a"}"#,
             r#"{"type":"remove","chars":"a"}"#,
             r#"{"type":"prefix","text":"a"}"#,
             r#"{"type":"suffix","text":"a"}"#,

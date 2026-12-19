@@ -98,6 +98,7 @@ pub(super) fn compile(steps: &[Step]) -> Result<Vec<Compiled<'_>>, Vec<StepError
 fn texts(step: &Step) -> impl Iterator<Item = &str> {
     let (a, b) = match step {
         Step::Replace { find, with, .. } => (find.as_str(), with.as_str()),
+        Step::Set { text, .. } => (text.as_str(), ""),
         Step::Remove { chars, .. } => (chars.as_str(), ""),
         Step::Prefix { text } | Step::Suffix { text } => (text.as_str(), ""),
         Step::Sequence { separator, .. } => (separator.as_str(), ""),
@@ -240,6 +241,7 @@ fn apply_plain(
 ) {
     match step {
         Step::Replace { .. } => unreachable!("compiled into Compiled::Replace"),
+        Step::Set { text, scope } => parts.map(*scope, |_| text.clone()),
         Step::Remove { chars, scope } => {
             parts.map(*scope, |text| {
                 text.chars().filter(|c| !chars.contains(*c)).collect()

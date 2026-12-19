@@ -104,6 +104,12 @@ pub enum Step {
         #[serde(default)]
         scope: Scope,
     },
+    /// The part becomes exactly `text`: what a single inline rename sends.
+    Set {
+        text: String,
+        #[serde(default)]
+        scope: Scope,
+    },
     /// Deletes every one of these characters.
     Remove {
         chars: String,

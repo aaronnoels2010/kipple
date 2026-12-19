@@ -102,6 +102,11 @@ export const commands = {
 	/**  The N of "delete N permanently" for volumes without a Trash. */
 	delete_permanently: number | null,
 } | null) => typedError<BatchReportView, Coded>(__TAURI_INVOKE("plans_apply", { planId, resolutions, consent })),
+	/**  The built-in presets, then the user's, in the order they were saved. */
+	renamePresetsList: () => typedError<PresetView[], Coded>(__TAURI_INVOKE("rename_presets_list")),
+	/**  Saves `steps` under `name` (replacing a preset of that name). */
+	renamePresetsSave: (name: string, steps: StepView[]) => typedError<PresetView, Coded>(__TAURI_INVOKE("rename_presets_save", { name, steps })),
+	renamePresetsDelete: (id: string) => typedError<null, Coded>(__TAURI_INVOKE("rename_presets_delete", { id })),
 };
 
 /** Events */
@@ -360,6 +365,16 @@ export type PlanView = {
 
 export type PositionView = "start" | "end";
 
+/**  A preset as the UI lists it. */
+export type PresetView = {
+	/**  Built-in: a stable ID (shown through a locale string). Yours: the name. */
+	id: string,
+	builtin: boolean,
+	/**  `None` for a built-in one. */
+	name: string | null,
+	steps: StepView[],
+};
+
 /**  What the UI gets from `preview_open`: enough to pick a renderer and fetch the content. */
 export type PreviewOpened = {
 	url: string,
@@ -472,7 +487,7 @@ export type StepErrorView = {
  *  One rename step, as the UI writes it (the same shape as `kipple_core::rename::Step`, which
  *  presets and plans store).
  */
-export type StepView = { type: "replace"; find: string; with: string; regex?: boolean; match_case?: boolean; scope?: ScopeView } | { type: "remove"; chars: string; scope?: ScopeView } | { type: "prefix"; text: string } | { type: "suffix"; text: string } | { type: "sequence"; start: number; by: number; digits: number; position?: PositionView; separator: string } | { type: "case"; style: CaseStyleView; scope?: ScopeView } | { type: "date"; source: DateSourceView; format: string; position?: PositionView; separator: string } | { type: "trim" } | { type: "normalise"; mode: NormaliseModeView } | { type: "extension"; to: string };
+export type StepView = { type: "replace"; find: string; with: string; regex?: boolean; match_case?: boolean; scope?: ScopeView } | { type: "set"; text: string; scope?: ScopeView } | { type: "remove"; chars: string; scope?: ScopeView } | { type: "prefix"; text: string } | { type: "suffix"; text: string } | { type: "sequence"; start: number; by: number; digits: number; position?: PositionView; separator: string } | { type: "case"; style: CaseStyleView; scope?: ScopeView } | { type: "date"; source: DateSourceView; format: string; position?: PositionView; separator: string } | { type: "trim" } | { type: "normalise"; mode: NormaliseModeView } | { type: "extension"; to: string };
 
 export type Theme = "light" | "dark";
 

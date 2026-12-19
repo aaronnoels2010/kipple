@@ -300,6 +300,31 @@ fn dates_use_the_offset_and_a_missing_one_blocks_the_row() {
 }
 
 #[test]
+fn set_replaces_one_part_and_keeps_the_rest() {
+    let set = |text: &str, scope| Step::Set {
+        text: text.into(),
+        scope,
+    };
+    assert_eq!(
+        run(&["a.tar.gz"], &[set("b", Scope::Stem)])[0].new_name,
+        "b.gz"
+    );
+    assert_eq!(
+        run(&["a.txt"], &[set("md", Scope::Extension)])[0].new_name,
+        "a.md"
+    );
+    assert_eq!(
+        run(&["a.txt"], &[set("x.y", Scope::Name)])[0].new_name,
+        "x.y"
+    );
+    // The text is taken as it is: no `$` expansion, no pattern.
+    assert_eq!(
+        run(&["a.txt"], &[set("$1*", Scope::Stem)])[0].new_name,
+        "$1*.txt"
+    );
+}
+
+#[test]
 fn trim_normalise_remove_and_extension() {
     let rows = run(
         &["  a   b  .txt"],
@@ -664,6 +689,7 @@ fn arb_step() -> impl Strategy<Value = Step> {
         "[a-c _.\u{e9}]{0,3}".prop_map(|text| Step::Prefix { text }),
         "[a-c _.\u{e9}]{0,3}".prop_map(|text| Step::Suffix { text }),
         Just(Step::Trim),
+        ("[a-c\\u{e9}. ]{0,3}", arb_scope()).prop_map(|(text, scope)| Step::Set { text, scope }),
         (0u32..5, 0u32..3, 0u8..4, any::<bool>()).prop_map(|(start, by, digits, end)| {
             Step::Sequence {
                 start,
@@ -709,9 +735,10 @@ fn arb_step() -> impl Strategy<Value = Step> {
 /// Steps that only touch the stem, so a file's extension must come through them.
 fn arb_stem_step() -> impl Strategy<Value = Step> {
     arb_step().prop_filter("stem only", |step| match step {
-        Step::Replace { scope, .. } | Step::Remove { scope, .. } | Step::Case { scope, .. } => {
-            *scope == Scope::Stem
-        }
+        Step::Replace { scope, .. }
+        | Step::Set { scope, .. }
+        | Step::Remove { scope, .. }
+        | Step::Case { scope, .. } => *scope == Scope::Stem,
         Step::Normalise { .. } | Step::Extension { .. } => false,
         _ => true,
     })
