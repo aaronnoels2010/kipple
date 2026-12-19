@@ -222,6 +222,13 @@ impl Previewer {
         self.tokens.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The Item a live content token (from [`Self::open`]) stands for: proof that the UI really
+    /// previewed it. A thumbnail token doesn't count.
+    pub fn previewed_item(&self, token: &str) -> Option<ItemId> {
+        let grant = self.tokens().resolve(token, Instant::now())?;
+        grant.thumbnail.is_none().then_some(grant.item)
+    }
+
     /// `preview.open`: checks the Item and issues a token for it.
     pub fn open(&self, id: ItemId) -> Result<Opened, Refusal> {
         let ready = self.check_and_open(id)?;

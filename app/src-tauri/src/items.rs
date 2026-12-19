@@ -21,6 +21,7 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::ipc::Coded;
+use crate::preview::{PreviewState, previewed_item};
 
 /// Rows per page when the UI doesn't say, and the most it may ask for.
 const DEFAULT_LIMIT: u32 = 200;
@@ -390,15 +391,24 @@ impl Browse {
     }
 }
 
+/// Generous bounds for what a preview can report: a PDF of 100,000 pages, a recording of a year.
+const MAX_PAGES: u32 = 100_000;
+const MAX_DURATION_SECONDS: u32 = 31_536_000;
+
 impl Browse {
-    /// Caches what a preview learned about an Item next to its other metadata. An unknown Item
-    /// is `item_not_found`; nothing is stored for one.
+    /// Caches what a preview learned about an Item next to its other metadata. A value out of
+    /// bounds is `meta_invalid`; an unknown Item is `item_not_found`. Nothing is stored then.
     pub fn cache_meta(
         &self,
         id: u32,
         pages: Option<u32>,
         duration_seconds: Option<u32>,
     ) -> Result<(), Coded> {
+        if pages.is_some_and(|p| p > MAX_PAGES)
+            || duration_seconds.is_some_and(|d| d > MAX_DURATION_SECONDS)
+        {
+            return Err(Coded::new("meta_invalid"));
+        }
         let found =
             self.with(|db| db.merge_preview_meta(ItemId(i64::from(id)), pages, duration_seconds))?;
         found
@@ -455,15 +465,19 @@ pub async fn items_get(app: AppHandle, id: u32) -> Result<ItemDetailView, Coded>
     off_runtime(app, move |b| b.get(id)).await
 }
 
-/// Caches the page count or duration a preview found, in the Item's `meta_json`.
+/// Caches the page count or duration a preview found, in the Item's `meta_json`. `url` is the
+/// preview URL `preview_open` gave: it proves the Item was previewed (`preview_token_invalid`
+/// otherwise), so the UI can't write metadata of Items it never opened.
 #[tauri::command]
 #[specta::specta]
 pub async fn items_cache_meta(
     app: AppHandle,
-    id: u32,
+    url: String,
     pages: Option<u32>,
     duration_seconds: Option<u32>,
 ) -> Result<(), Coded> {
+    let id = previewed_item(&app.state::<PreviewState>(), &url)
+        .ok_or_else(|| Coded::new("preview_token_invalid"))?;
     off_runtime(app, move |b| b.cache_meta(id, pages, duration_seconds)).await
 }
 
@@ -771,6 +785,33 @@ mod tests {
             browse.cache_meta(9999, Some(1), None).unwrap_err().code,
             "item_not_found"
         );
+    }
+
+    #[test]
+    fn cached_preview_meta_out_of_bounds_is_refused_and_stores_nothing() {
+        let (_dir, browse) = browse_with(&["a.pdf"]);
+        let id = browse
+            .query(&ItemsFilter::default(), by_name(), &PageRequest::default())
+            .unwrap()
+            .items[0]
+            .id;
+        for (pages, seconds) in [
+            (Some(MAX_PAGES + 1), None),
+            (None, Some(MAX_DURATION_SECONDS + 1)),
+            (Some(u32::MAX), Some(u32::MAX)),
+        ] {
+            assert_eq!(
+                browse.cache_meta(id, pages, seconds).unwrap_err().code,
+                "meta_invalid"
+            );
+        }
+        let detail = browse.get(id).unwrap();
+        assert_eq!((detail.pages, detail.duration_seconds), (None, None));
+        browse
+            .cache_meta(id, Some(MAX_PAGES), Some(MAX_DURATION_SECONDS))
+            .unwrap();
+        // An Item that exists with nothing to store is fine.
+        browse.cache_meta(id, None, None).unwrap();
     }
 
     /// Stores what an enricher would have found for the only Item (10 bytes, as built above).

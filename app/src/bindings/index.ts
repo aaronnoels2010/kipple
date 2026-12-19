@@ -60,8 +60,12 @@ export const commands = {
 	itemsSearch: (text: string, filter: ItemsFilter, sort: SortSpec, page: PageRequest) => typedError<ItemsPage, Coded>(__TAURI_INVOKE("items_search", { text, filter, sort, page })),
 	/**  One Item with everything known about it. */
 	itemsGet: (id: number) => typedError<ItemDetailView, Coded>(__TAURI_INVOKE("items_get", { id })),
-	/**  Caches the page count or duration a preview found, in the Item's `meta_json`. */
-	itemsCacheMeta: (id: number, pages: number | null, durationSeconds: number | null) => typedError<null, Coded>(__TAURI_INVOKE("items_cache_meta", { id, pages, durationSeconds })),
+	/**
+	 *  Caches the page count or duration a preview found, in the Item's `meta_json`. `url` is the
+	 *  preview URL `preview_open` gave: it proves the Item was previewed (`preview_token_invalid`
+	 *  otherwise), so the UI can't write metadata of Items it never opened.
+	 */
+	itemsCacheMeta: (url: string, pages: number | null, durationSeconds: number | null) => typedError<null, Coded>(__TAURI_INVOKE("items_cache_meta", { url, pages, durationSeconds })),
 	/**
 	 *  `preview.open`: checks the Item and returns a token URL for it, or why it can't be
 	 *  previewed (a code the UI turns into text: `preview_placeholder`, `preview_offline`…).

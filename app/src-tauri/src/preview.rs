@@ -38,6 +38,19 @@ fn url_for(token: &str) -> String {
     }
 }
 
+/// The token in a preview URL (`url_for`'s last segment).
+fn token_of(url: &str) -> Option<&str> {
+    url.rsplit('/')
+        .next()
+        .filter(|t| kipple_preview::token::is_token(t))
+}
+
+/// The Item a preview URL was issued for, if its token is alive.
+pub fn previewed_item(state: &PreviewState, url: &str) -> Option<u32> {
+    let item = state.previewer.previewed_item(token_of(url)?)?;
+    u32::try_from(item.0).ok()
+}
+
 /// What the UI gets from `preview_open`: enough to pick a renderer and fetch the content.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 pub struct PreviewOpened {
@@ -487,6 +500,25 @@ mod tests {
             "kipple-preview://localhost/00000000000000000000000000000000",
         ] {
             assert_eq!(state.respond(&request(uri, None)).status(), 404, "{uri}");
+        }
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test fixture
+    fn only_a_live_content_token_proves_an_item_was_previewed() {
+        let dir = fixture_dir();
+        let path = dir.path().join("note.txt");
+        std::fs::write(&path, "hello").unwrap();
+        let state = state_with_item(&path, true, None);
+        let url = open(&state.previewer, 1).unwrap().url;
+        assert_eq!(previewed_item(&state, &url), Some(1));
+        for bad in [
+            "",
+            "kipple-preview://localhost/",
+            "kipple-preview://localhost/00000000000000000000000000000000",
+            "kipple-preview://localhost/not-a-token",
+        ] {
+            assert_eq!(previewed_item(&state, bad), None, "{bad}");
         }
     }
 

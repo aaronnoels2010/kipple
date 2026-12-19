@@ -39,7 +39,8 @@ const NO_OPEN = new Set(["preview_not_found", "preview_offline"]);
 
 export function PreviewPane(props: {
   itemId: number;
-  onMeta?: (meta: PreviewMeta) => void;
+  /** `url` is the preview URL: it proves to the backend that this Item was previewed. */
+  onMeta?: (meta: PreviewMeta, url: string) => void;
   /** `items.open` for this Item; offered whenever a preview can't be shown. */
   onOpenDefault?: () => void;
 }) {
@@ -57,7 +58,8 @@ function PreviewBody({
   onOpenDefault,
 }: {
   itemId: number;
-  onMeta?: (meta: PreviewMeta) => void;
+  /** `url` is the preview URL: it proves to the backend that this Item was previewed. */
+  onMeta?: (meta: PreviewMeta, url: string) => void;
   /** `items.open` for this Item; offered whenever a preview can't be shown. */
   onOpenDefault?: () => void;
 }) {
@@ -74,14 +76,15 @@ function PreviewBody({
   }
   const { url, kind } = state.opened;
   const size = state.opened.size ?? 0;
+  const report = onMeta && ((meta: PreviewMeta) => onMeta(meta, url));
   switch (kind) {
     case "image":
       return <ImagePreview url={url} onOpenDefault={onOpenDefault} />;
     case "video":
     case "audio":
-      return <MediaPreview url={url} kind={kind} onMeta={onMeta} onOpenDefault={onOpenDefault} />;
+      return <MediaPreview url={url} kind={kind} onMeta={report} onOpenDefault={onOpenDefault} />;
     case "pdf":
-      return <PdfPreview url={url} size={size} onMeta={onMeta} onOpenDefault={onOpenDefault} />;
+      return <PdfPreview url={url} size={size} onMeta={report} onOpenDefault={onOpenDefault} />;
     case "markdown":
       return <MarkdownPreview url={url} onOpenDefault={onOpenDefault} />;
     case "csv":
