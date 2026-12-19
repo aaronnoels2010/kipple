@@ -12,7 +12,6 @@ use kipple_core::names::NameProblem;
 use kipple_core::rename::{
     CaseStyle, DateSource, NormaliseMode, Position, RenameIssue, RenameRow, Scope, Step,
 };
-use kipple_core::time::Timestamp;
 use kipple_engine::rename::{Error, Ports, PreviewItem, preview};
 use kipple_platform::{NativeDirectories, NativeVolumes, Os};
 use serde::{Deserialize, Serialize};
@@ -20,22 +19,24 @@ use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use crate::ipc::{Coded, Param};
-use crate::items::Browse;
+use crate::items::{Browse, parse_meta, taken_at};
 
 /// The most Items one preview takes: more is a mistake of the caller, not a folder.
-const MAX_ITEMS: usize = 200_000;
+const MAX_ITEMS: usize = 100_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum ScopeView {
+    #[default]
     Stem,
     Extension,
     Name,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum PositionView {
+    #[default]
     Start,
     End,
 }
@@ -77,10 +78,12 @@ pub enum StepView {
         regex: bool,
         #[serde(default)]
         match_case: bool,
+        #[serde(default)]
         scope: ScopeView,
     },
     Remove {
         chars: String,
+        #[serde(default)]
         scope: ScopeView,
     },
     Prefix {
@@ -93,16 +96,19 @@ pub enum StepView {
         start: u32,
         by: u32,
         digits: u8,
+        #[serde(default)]
         position: PositionView,
         separator: String,
     },
     Case {
         style: CaseStyleView,
+        #[serde(default)]
         scope: ScopeView,
     },
     Date {
         source: DateSourceView,
         format: String,
+        #[serde(default)]
         position: PositionView,
         separator: String,
     },
@@ -300,12 +306,6 @@ fn failed(error: &Error) -> Coded {
     }
 }
 
-/// When a photo was taken, from the enrichers' JSON (nanoseconds).
-fn taken_from(meta_json: Option<&str>) -> Option<Timestamp> {
-    let meta: serde_json::Value = serde_json::from_str(meta_json?).ok()?;
-    meta.get("taken_at")?.as_i64().map(Timestamp)
-}
-
 fn run(
     browse: &Browse,
     item_ids: &[u32],
@@ -345,7 +345,7 @@ fn run(
             created: detail.item.created,
             modified: Some(detail.item.modified),
             taken: wants_exif
-                .then(|| taken_from(detail.meta_json.as_deref()))
+                .then(|| taken_at(&parse_meta(detail.meta_json.as_deref())))
                 .flatten(),
         });
     }
@@ -426,6 +426,7 @@ mod tests {
     use kipple_core::location::{
         Location, LocationId, LocationKind, StorageKind, TrashSupport, UserFolder, VolumeCaps,
     };
+    use kipple_core::time::Timestamp;
     use kipple_index::IndexDb;
 
     use super::*;
@@ -571,6 +572,45 @@ mod tests {
         assert_eq!(utc.rows[0].new_name, "22-a.txt");
         let ist = run(&browse, &ids, &[date], 330).unwrap();
         assert_eq!(ist.rows[0].new_name, "03-a.txt");
+    }
+
+    /// Every shape core accepts must reach the engine: step JSON written for core parses as a
+    /// `StepView` and converts back to the same `Step`.
+    #[test]
+    fn every_core_step_json_parses_as_a_step_view() {
+        let minimal = [
+            r#"{"type":"replace","find":"a","with":"b"}"#,
+            r#"{"type":"remove","chars":"a"}"#,
+            r#"{"type":"prefix","text":"a"}"#,
+            r#"{"type":"suffix","text":"a"}"#,
+            r#"{"type":"sequence","start":1,"by":1,"digits":2,"separator":"_"}"#,
+            r#"{"type":"case","style":"title"}"#,
+            r#"{"type":"date","source":"exif_date","format":"%Y","separator":"_"}"#,
+            r#"{"type":"trim"}"#,
+            r#"{"type":"normalise","mode":"strip_accents"}"#,
+            r#"{"type":"extension","to":"md"}"#,
+        ];
+        for json in minimal {
+            let core: Step = serde_json::from_str(json).expect(json);
+            let view: StepView = serde_json::from_str(json).expect(json);
+            assert_eq!(Step::from(view), core, "{json}");
+        }
+    }
+
+    #[test]
+    fn oversized_requests_get_a_code_before_any_work() {
+        let (_dir, browse, ids) = setup(&["a.txt"], &[]);
+        let many: Vec<u32> = (0..=MAX_ITEMS as u32).collect();
+        assert_eq!(
+            run(&browse, &many, &[prefix("x")], 0).unwrap_err().code,
+            "rename_too_many_items"
+        );
+        let big = Step::Prefix {
+            text: "x".repeat(2000),
+        };
+        let preview = run(&browse, &ids, &[big], 0).unwrap();
+        assert_eq!(preview.step_errors[0].code, "step_too_large");
+        assert_eq!(preview.rows[0].new_name, "a.txt");
     }
 
     #[test]

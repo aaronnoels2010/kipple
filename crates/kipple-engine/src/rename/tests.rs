@@ -181,3 +181,48 @@ fn ten_thousand_items_preview_quickly() {
     // Debug build, a loaded CI machine: a wide margin around the ~50 ms the UI budget allows.
     assert!(took.as_millis() < 2_000, "took {took:?}");
 }
+
+/// A name that isn't Unicode is compared by its lossy text, on both sides, so the preview can
+/// only be too careful: a new name that spells the lossy text is refused. (A real clash needs
+/// the user to type U+FFFD; the Validator checks the real entry again when the plan is made.)
+#[cfg(unix)]
+#[test]
+fn a_non_unicode_sibling_is_compared_by_its_lossy_name() {
+    use std::os::unix::ffi::OsStringExt;
+    struct Dirs;
+    impl Directories for Dirs {
+        fn list(&self, _dir: &Path) -> PortResult<Vec<DirEntry>> {
+            let entry = |name: OsString| DirEntry {
+                name,
+                kind: EntryKind::File,
+                size: 1,
+                modified: Timestamp(0),
+                changed: None,
+                created: None,
+                file_id: None,
+                hidden: false,
+                placeholder: false,
+                mount_point: false,
+            };
+            Ok(vec![
+                entry("a.txt".into()),
+                entry(OsString::from_vec(b"b\xff.txt".to_vec())),
+            ])
+        }
+    }
+    let volumes = volumes(true);
+    let ports = Ports {
+        volumes: &volumes,
+        directories: &Dirs,
+        os: Os::Linux,
+    };
+    let to_lossy = Step::Replace {
+        find: "a".into(),
+        with: "b\u{fffd}".into(),
+        regex: false,
+        match_case: true,
+        scope: kipple_core::rename::Scope::Stem,
+    };
+    let outcome = preview(&[item("/d/a.txt")], &[to_lossy], ports, 0).unwrap();
+    assert_eq!(outcome.rows[0].issues, [RenameIssue::ExistsInFolder]);
+}

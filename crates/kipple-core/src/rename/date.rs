@@ -2,7 +2,9 @@
 //! Dates in names: a civil date from a [`Timestamp`], with no time zone database (the caller
 //! passes the offset) and no `strftime`.
 
-use crate::time::Timestamp;
+use std::fmt::Write;
+
+use crate::time::{Timestamp, civil_from_days};
 
 const NANOS_PER_SEC: i64 = 1_000_000_000;
 const SECS_PER_DAY: i64 = 86_400;
@@ -38,33 +40,31 @@ pub(crate) fn format(at: Timestamp, offset_secs: i32, format: &str) -> String {
             continue;
         }
         match chars.next() {
-            Some('Y') => out.push_str(&format!("{year:04}")),
-            Some('y') => out.push_str(&format!("{:02}", year.rem_euclid(100))),
-            Some('m') => out.push_str(&format!("{month:02}")),
-            Some('d') => out.push_str(&format!("{day:02}")),
-            Some('H') => out.push_str(&format!("{:02}", of_day / 3600)),
-            Some('M') => out.push_str(&format!("{:02}", of_day % 3600 / 60)),
-            Some('S') => out.push_str(&format!("{:02}", of_day % 60)),
+            Some('Y') => {
+                let _ = write!(out, "{year:04}");
+            }
+            Some('y') => {
+                let _ = write!(out, "{:02}", year.rem_euclid(100));
+            }
+            Some('m') => {
+                let _ = write!(out, "{month:02}");
+            }
+            Some('d') => {
+                let _ = write!(out, "{day:02}");
+            }
+            Some('H') => {
+                let _ = write!(out, "{:02}", of_day / 3600);
+            }
+            Some('M') => {
+                let _ = write!(out, "{:02}", of_day % 3600 / 60);
+            }
+            Some('S') => {
+                let _ = write!(out, "{:02}", of_day % 60);
+            }
             _ => out.push('%'),
         }
     }
     out
-}
-
-/// Days since 1970-01-01 → (year, month, day), proleptic Gregorian (Howard Hinnant's
-/// `civil_from_days`).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let mp = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    (year, month, day)
 }
 
 #[cfg(test)]

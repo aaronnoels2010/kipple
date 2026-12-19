@@ -20,9 +20,10 @@ pub(super) struct Draft {
 
 type Key = (usize, OsString);
 
-/// Marks conflicting rows with an issue and returns the order the rows that still apply must run
-/// in (a row's place; meaningless for the others).
-pub(super) fn settle(drafts: &mut [Draft], context: &RenameContext) -> Vec<usize> {
+/// Marks conflicting rows with an issue and returns, per row, the place the rows that still apply
+/// must run in (meaningless for the others) and whether only letter case or Unicode form changes
+/// (on a volume that ignores that).
+pub(super) fn settle(drafts: &mut [Draft], context: &RenameContext) -> Vec<(usize, bool)> {
     let key_of = |folder: usize, name: &str| -> Key {
         let f = &context.folders[folder];
         (
@@ -180,5 +181,12 @@ pub(super) fn settle(drafts: &mut [Draft], context: &RenameContext) -> Vec<usize
             next_place += 1;
         }
     }
-    order
+    drafts
+        .iter()
+        .enumerate()
+        .map(|(row, d)| {
+            let case_only = d.new_name != d.old_name && new_keys[row] == old_keys[row];
+            (order[row], case_only)
+        })
+        .collect()
 }

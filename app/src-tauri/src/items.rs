@@ -169,14 +169,23 @@ impl From<BrowseItem> for ItemView {
     }
 }
 
+/// What the enrichers wrote in `meta_json`: a flat object, times in nanoseconds.
+pub(crate) fn parse_meta(meta_json: Option<&str>) -> serde_json::Value {
+    meta_json
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default()
+}
+
+/// When a photo was taken, from [`parse_meta`]'s object.
+pub(crate) fn taken_at(meta: &serde_json::Value) -> Option<Timestamp> {
+    meta.get("taken_at")
+        .and_then(serde_json::Value::as_i64)
+        .map(Timestamp)
+}
+
 impl From<ItemDetail> for ItemDetailView {
     fn from(d: ItemDetail) -> Self {
-        // meta_json is what the enrichers wrote: a flat object, times in nanoseconds.
-        let meta: serde_json::Value = d
-            .meta_json
-            .as_deref()
-            .and_then(|json| serde_json::from_str(json).ok())
-            .unwrap_or_default();
+        let meta = parse_meta(d.meta_json.as_deref());
         let number = |key: &str| meta.get(key).and_then(serde_json::Value::as_f64);
         let text = |key: &str| meta.get(key).and_then(|v| v.as_str()).map(str::to_owned);
         Self {
@@ -184,10 +193,7 @@ impl From<ItemDetail> for ItemDetailView {
             duration_seconds: number("duration_seconds"),
             width: number("width"),
             height: number("height"),
-            taken_at: meta
-                .get("taken_at")
-                .and_then(serde_json::Value::as_i64)
-                .map(|ns| ms(Timestamp(ns))),
+            taken_at: taken_at(&meta).map(ms),
             camera_make: text("camera_make"),
             camera_model: text("camera_model"),
             ext: d.ext,

@@ -28,6 +28,12 @@ use crate::time::Timestamp;
 
 pub use steps::check_steps;
 
+/// The most steps one rename takes.
+pub const MAX_STEPS: usize = 64;
+/// The longest text (find, replacement, prefix, separator, date format, characters, pattern) a
+/// step takes, in bytes.
+pub const MAX_TEXT_BYTES: usize = 1024;
+
 /// Which part of a name a step works on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -159,6 +165,9 @@ pub enum StepProblem {
     BadDateFormat,
     /// An extension with a dot or a path separator in it.
     BadExtension,
+    /// More than [`MAX_STEPS`] steps (reported at the first one too many), or a text longer than
+    /// [`MAX_TEXT_BYTES`].
+    TooLarge,
 }
 
 impl StepProblem {
@@ -168,6 +177,7 @@ impl StepProblem {
             Self::BadRegex => "bad_regex",
             Self::BadDateFormat => "bad_date_format",
             Self::BadExtension => "bad_extension",
+            Self::TooLarge => "step_too_large",
         }
     }
 }
@@ -316,24 +326,16 @@ pub fn rename(items: &[RenameItem], steps: &[Step], context: &RenameContext) -> 
             }
         })
         .collect();
-    let orders = conflicts::settle(&mut drafts, context);
+    let placed = conflicts::settle(&mut drafts, context);
     let rows = drafts
         .into_iter()
-        .zip(orders)
-        .map(|(draft, order)| {
-            let folder = &context.folders[draft.folder];
-            let key = |name: &str| {
-                crate::names::name_key(name.as_ref(), folder.case_sensitive, folder.normalises)
-            };
-            let case_only =
-                draft.new_name != draft.old_name && key(&draft.new_name) == key(&draft.old_name);
-            RenameRow {
-                old_name: draft.old_name,
-                new_name: draft.new_name,
-                issues: draft.issues,
-                case_only,
-                order,
-            }
+        .zip(placed)
+        .map(|(draft, (order, case_only))| RenameRow {
+            old_name: draft.old_name,
+            new_name: draft.new_name,
+            issues: draft.issues,
+            case_only,
+            order,
         })
         .collect();
     RenameOutcome {

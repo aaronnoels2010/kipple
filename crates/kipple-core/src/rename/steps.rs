@@ -3,16 +3,22 @@
 
 use regex::{NoExpand, Regex, RegexBuilder};
 use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
 
 use super::{
-    CaseStyle, DateSource, FolderContext, NormaliseMode, Position, RenameIssue, RenameItem, Scope,
-    Step, StepError, StepProblem, date,
+    CaseStyle, DateSource, FolderContext, MAX_STEPS, MAX_TEXT_BYTES, NormaliseMode, Position,
+    RenameIssue, RenameItem, Scope, Step, StepError, StepProblem, date,
 };
 use crate::item::ItemKind;
 use crate::names::NameProblem;
+use crate::paths::child;
 
 /// A compiled pattern may not grow past this many bytes: a hostile one can't eat memory.
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
+
+/// A name being built stops growing here: longer than any volume's limit, so it is refused
+/// anyway, and a hostile `x*` with a long replacement can't make a megabyte per item.
+const MAX_WORK_BYTES: usize = 1024;
 
 /// A step ready to run: patterns compiled once for the whole batch.
 pub(super) enum Compiled<'a> {
@@ -27,9 +33,20 @@ pub(super) enum Compiled<'a> {
 
 pub(super) fn compile(steps: &[Step]) -> Result<Vec<Compiled<'_>>, Vec<StepError>> {
     let mut errors = Vec::new();
+    if steps.len() > MAX_STEPS {
+        errors.push(StepError {
+            index: MAX_STEPS,
+            problem: StepProblem::TooLarge,
+        });
+        return Err(errors);
+    }
     let mut compiled = Vec::with_capacity(steps.len());
     for (index, step) in steps.iter().enumerate() {
         let mut fail = |problem| errors.push(StepError { index, problem });
+        if texts(step).any(|text| text.len() > MAX_TEXT_BYTES) {
+            fail(StepProblem::TooLarge);
+            continue;
+        }
         match step {
             Step::Replace {
                 find,
@@ -77,6 +94,22 @@ pub(super) fn compile(steps: &[Step]) -> Result<Vec<Compiled<'_>>, Vec<StepError
     }
 }
 
+/// Every text a step carries.
+fn texts(step: &Step) -> impl Iterator<Item = &str> {
+    let (a, b) = match step {
+        Step::Replace { find, with, .. } => (find.as_str(), with.as_str()),
+        Step::Remove { chars, .. } => (chars.as_str(), ""),
+        Step::Prefix { text } | Step::Suffix { text } => (text.as_str(), ""),
+        Step::Sequence { separator, .. } => (separator.as_str(), ""),
+        Step::Date {
+            format, separator, ..
+        } => (format.as_str(), separator.as_str()),
+        Step::Extension { to } => (to.as_str(), ""),
+        Step::Case { .. } | Step::Trim | Step::Normalise { .. } => ("", ""),
+    };
+    [a, b].into_iter()
+}
+
 /// The steps that can't run, if any.
 pub fn check_steps(steps: &[Step]) -> Vec<StepError> {
     compile(steps).err().unwrap_or_default()
@@ -106,6 +139,21 @@ impl Parts {
             ext: ext.to_owned(),
             has_extension,
         }
+    }
+
+    /// Keeps at most `max` bytes in all, dot included (the extension first), cut at a character.
+    fn cut(&mut self, max: usize) {
+        let keep = |text: &mut String, max: usize| {
+            let mut end = text.len().min(max);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        };
+        // Room for the dot, so a name of nothing but an extension still fits.
+        keep(&mut self.ext, max - 1);
+        let dot = usize::from(!self.ext.is_empty());
+        keep(&mut self.stem, (max - self.ext.len()).saturating_sub(dot));
     }
 
     fn join(&self) -> String {
@@ -149,6 +197,9 @@ pub(super) fn apply(
     let mut parts = Parts::split(&item.name, item.kind);
     let mut issues = Vec::new();
     for step in steps {
+        if parts.stem.len() + parts.ext.len() > MAX_WORK_BYTES {
+            break;
+        }
         match step {
             Compiled::Replace {
                 pattern,
@@ -167,6 +218,7 @@ pub(super) fn apply(
             }
         }
     }
+    parts.cut(MAX_WORK_BYTES);
     let result = parts.join();
     // A name nobody changed stays exactly as it is (macOS hands out NFD names); a changed one is
     // written in NFC, the form Kipple composes names in.
@@ -261,11 +313,6 @@ fn join_at(stem: &mut String, label: &str, separator: &str, position: Position) 
     }
 }
 
-/// The combining marks blocks that accents live in.
-fn is_combining_mark(c: char) -> bool {
-    matches!(c as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
-}
-
 fn change_case(text: &str, style: CaseStyle) -> String {
     match style {
         CaseStyle::Lower => text.chars().flat_map(char::to_lowercase).collect(),
@@ -273,8 +320,17 @@ fn change_case(text: &str, style: CaseStyle) -> String {
         CaseStyle::Title => {
             let mut out = String::with_capacity(text.len());
             let mut word_start = true;
-            for c in text.chars() {
-                if c.is_alphanumeric() {
+            let mut chars = text.chars().peekable();
+            let mut previous_letter = false;
+            while let Some(c) = chars.next() {
+                // `don't` is one word: an apostrophe between letters doesn't end it.
+                let apostrophe = matches!(c, '\'' | '\u{2019}')
+                    && previous_letter
+                    && chars.peek().is_some_and(|n| n.is_alphanumeric());
+                previous_letter = c.is_alphanumeric();
+                if apostrophe {
+                    out.push(c);
+                } else if c.is_alphanumeric() {
                     if word_start {
                         out.extend(c.to_uppercase());
                     } else {
@@ -323,5 +379,5 @@ fn words(text: &str) -> Vec<String> {
 pub(super) fn check_name(name: &str, folder: &FolderContext) -> Result<(), NameProblem> {
     let os = std::ffi::OsStr::new(name);
     folder.rules.check_new_name(os)?;
-    folder.rules.check_path(&folder.path.join(name))
+    folder.rules.check_path(&child(&folder.path, os))
 }

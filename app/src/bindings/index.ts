@@ -472,7 +472,7 @@ export type StepErrorView = {
  *  One rename step, as the UI writes it (the same shape as `kipple_core::rename::Step`, which
  *  presets and plans store).
  */
-export type StepView = { type: "replace"; find: string; with: string; regex?: boolean; match_case?: boolean; scope: ScopeView } | { type: "remove"; chars: string; scope: ScopeView } | { type: "prefix"; text: string } | { type: "suffix"; text: string } | { type: "sequence"; start: number; by: number; digits: number; position: PositionView; separator: string } | { type: "case"; style: CaseStyleView; scope: ScopeView } | { type: "date"; source: DateSourceView; format: string; position: PositionView; separator: string } | { type: "trim" } | { type: "normalise"; mode: NormaliseModeView } | { type: "extension"; to: string };
+export type StepView = { type: "replace"; find: string; with: string; regex?: boolean; match_case?: boolean; scope?: ScopeView } | { type: "remove"; chars: string; scope?: ScopeView } | { type: "prefix"; text: string } | { type: "suffix"; text: string } | { type: "sequence"; start: number; by: number; digits: number; position?: PositionView; separator: string } | { type: "case"; style: CaseStyleView; scope?: ScopeView } | { type: "date"; source: DateSourceView; format: string; position?: PositionView; separator: string } | { type: "trim" } | { type: "normalise"; mode: NormaliseModeView } | { type: "extension"; to: string };
 
 export type Theme = "light" | "dark";
 

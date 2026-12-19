@@ -478,8 +478,10 @@ impl IndexDb {
             "SELECT {BROWSE_COLUMNS}, ext, mime, last_used_source, origin_url, meta_json \
              FROM item WHERE id = ?1"
         );
+        // Cached: a batch of ten thousand lookups prepares the statement once.
         self.conn
-            .query_row(&sql, [id.0], |r| {
+            .prepare_cached(&sql)?
+            .query_row([id.0], |r| {
                 Ok(ItemDetail {
                     item: read_browse(r)?,
                     ext: r.get(14)?,
