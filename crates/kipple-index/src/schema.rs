@@ -4,7 +4,7 @@
 //! rebuilds it.
 
 /// Bump on any schema change. Stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 
 /// Paths are BLOBs ([`crate::path_bytes`]); times are nanoseconds since the epoch; kinds and
 /// categories are the stable codes from `kipple-core`.
@@ -62,10 +62,14 @@ CREATE TABLE item (
 CREATE INDEX item_children ON item (location_id, parent_path, name, id);
 CREATE INDEX item_name ON item (name, id);
 CREATE INDEX item_category ON item (type_category);
-CREATE INDEX item_size ON item (size);
 CREATE INDEX item_full_hash ON item (full_hash) WHERE full_hash IS NOT NULL;
-CREATE INDEX item_last_used ON item (last_used_at);
-CREATE INDEX item_modified ON item (modified_at);
+-- Browse sorts (K-2.9) walk these with keyset pages; `id` last, so every order is total. Never
+-- used sorts by "last used" put the never-used (NULL, stored as 0) together at one end.
+CREATE INDEX item_last_used ON item (COALESCE(last_used_at, 0), id);
+CREATE INDEX item_modified ON item (modified_at, id);
+CREATE INDEX item_size ON item (size, id);
+CREATE INDEX item_hidden ON item (id) WHERE is_hidden = 1;
+CREATE INDEX item_placeholder ON item (id) WHERE is_placeholder = 1;
 -- What the enrichers still have to look at, by Location. Partial, so it holds only that
 -- backlog: after the first enrich pass it's near empty, and costs a scan nothing to keep up.
 CREATE INDEX item_to_enrich ON item (location_id, id)

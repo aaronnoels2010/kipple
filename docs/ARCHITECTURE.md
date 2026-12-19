@@ -203,7 +203,9 @@ candidate(item_id, detector, confidence, reason_code, reason_params_json,
 duplicate_group(id, size, full_hash, suggested_keep_item_id)
 ```
 
-Indexes cover `(location_id, parent_path)`, `(type_category)`, `(size)`, `(full_hash)`, `(last_used_at)` and `(modified_at)`, plus a partial index of the files and bundles still to enrich (`item_to_enrich`, `WHERE enriched_at IS NULL`), which is near-empty once the enrichers have caught up. Lists use keyset pagination.
+Indexes cover `(location_id, parent_path, name)`, `(name)`, `(type_category)`, `(size, id)`, `(modified_at, id)`, `(COALESCE(last_used_at, 0), id)` (the browse sorts, each with the ID last so every order is total), `(full_hash)`, partial ones for hidden and placeholder Items, plus a partial index of the files and bundles still to enrich (`item_to_enrich`, `WHERE enriched_at IS NULL`), which is near-empty once the enrichers have caught up. Lists use keyset pagination.
+
+**Browse queries** (`kipple-index::query`, K-2.9): `items.query` and `items.search` filter by Location, type category, size range, modified range and status (`hidden`, `placeholder`, `offline`; several statuses mean any of them), sort by name, size, modified or last used, and page with a cursor `(sort value, id)`. OS-metadata files are never listed. SQLite has no statistics here, so for a filtered query the planner would start from the filter's index and sort every match (100+ ms at 1M Items). Instead the query first looks through a window of the sort index (8,000 Items from the cursor, bounded by the filter's own size or date range when sorting by that column): a full page there proves it holds the first matches. If not, the filter is rare (or the list nearly done) and the filter's index finds the matches and a sort orders them. A search sorted by name has to sort every match (the matches cluster in name order, so a window is no help), and a search with a filter starts from the name matches, never from the filter's index. A page of the list takes at most 14 ms at 1M Items, a search at most 165 ms (`cargo test -p kipple-index --release --test browse_benchmark -- --ignored --nocapture`).
 
 `meta_json` holds what was read from an image: `width`, `height`, `taken_at` (nanoseconds, like every time column; above 2^53, so parse it in Rust, not with `JSON.parse`), `camera_make`, `camera_model` and `orientation` (EXIF 1–8). Only known keys are written.
 
@@ -465,7 +467,8 @@ v1 adds `similar_image`, `version_cluster`, `broken_link`, `dev_junk` and `os_ju
 ## 9. Frontend & IPC
 
 - **Feature folders**, TanStack Query over the generated bindings, and paged and virtualised lists only.
-- **Events:** `scan.progress`, `batch.progress`, `index.changed`, `location.online_changed`, `recovery.available`.
+- **Events:** `scan.progress`, `batch.progress`, `index.changed`, `location.online_changed`, `recovery.available`. `index.changed` carries the Location IDs a scan wrote to (sent with each scan report; the UI refetches at most every 1.5 s); `location.online_changed` carries the Locations whose online state flipped.
+- **Browse lists** use `useInfiniteQuery` (cursors from the backend, 300 Items a page) and `@tanstack/react-virtual`: only the rows on screen exist in the DOM. Times cross IPC as milliseconds (nanosecond times pass 2^53), sizes as bytes, and Items carry a display-only path.
 - **Keyboard-first:** a shortcut map with a cheat-sheet, and Quick Look on Space.
 - **i18n:** `react-intl` with `locales/{lang}`. The locale comes from Rust (`sys-locale`) unless the user overrides it.
 - **Navigation guard:** the webview may only ever show the app's own origin. Link clicks (e.g. in Markdown previews) are cancelled in `on_navigation` and offered as "open in browser".
@@ -477,7 +480,7 @@ The frontend sends **IDs, step definitions and resolutions**, never raw file sys
 ```
 locations.list | add_via_dialog | add_default(kind) | remove | set_enabled
 scan.start | pause | resume | cancel | status
-items.query(filter, sort, page) | items.search(text, filter, page) | items.get(id)
+items.query(filter, sort, page) | items.search(text, filter, sort, page) | items.get(id)
 items.open(id) | items.reveal(id)
 candidates.summary | candidates.query(detector?, page)
 duplicates.groups(page) | duplicates.group(id)

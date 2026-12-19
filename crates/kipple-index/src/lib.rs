@@ -6,11 +6,16 @@
 mod conn;
 mod index;
 mod path_bytes;
+mod query;
 mod schema;
 mod state;
 mod state_schema;
 
 pub use index::{Cursor, IndexDb, Page};
+pub use query::{
+    BrowseItem, BrowsePage, ItemDetail, ItemFilter, ItemStatus, QueryCursor, QueryKey, Sort,
+    SortKey,
+};
 pub use rusqlite::Error;
 pub use schema::SCHEMA_VERSION;
 pub use state::{Migration, STATE_SCHEMA_VERSION, StateDb, StateError, backup_path};

@@ -34,7 +34,7 @@ pub struct Page {
 
 #[derive(Debug)]
 pub struct IndexDb {
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
 /// The columns `read_item` expects, in order (the name last, for the cursor).
@@ -92,6 +92,12 @@ impl IndexDb {
     /// each gets a smaller page cache (a scan touches one folder's rows at a time).
     pub fn open_for_scan(path: &Path) -> Result<Self> {
         Self::open_with_cache(path, 16)
+    }
+
+    /// A connection for browsing: queries only read, and a smaller page cache than the app's
+    /// own keeps several of them (one per query in flight) cheap.
+    pub fn open_for_browse(path: &Path) -> Result<Self> {
+        Self::open_with_cache(path, 32)
     }
 
     fn open_with_cache(path: &Path, cache_mib: i64) -> Result<Self> {
@@ -593,7 +599,7 @@ fn move_aside(path: &Path) {
 }
 
 /// Column `idx` read as a stable code.
-fn code<T>(r: &Row, idx: usize, from_code: fn(&str) -> Option<T>) -> Result<T> {
+pub(crate) fn code<T>(r: &Row, idx: usize, from_code: fn(&str) -> Option<T>) -> Result<T> {
     let text: String = r.get(idx)?;
     from_code(&text).ok_or_else(|| {
         rusqlite::Error::FromSqlConversionFailure(

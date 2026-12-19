@@ -23,6 +23,9 @@ These terms are used consistently in code, docs, UI copy keys and issues. If a t
 | **Facet** | Any other grouping an Item can have several of: status, origin, tags, cleanup reasons. Together with the type category these make up the plan's "categories". | |
 | **Tag** (v1) | A user label (+ colour) on an Item, stored in `state.db` (and as Finder tags on macOS). | **Mark** |
 | **Status** | Lifecycle state: Active, Stale, Cleanup candidate, Pinned. | |
+| **Item status (browse filter)** | What the Browse status filter offers until lifecycle states exist: **hidden** (the user's own dot-files and hidden-attribute files), **online only** (a Placeholder) and **offline** (its Location's volume isn't connected). | Lifecycle **Status** |
+| **Cursor** | An opaque string the backend gives with a page of Items; sending it back asks for the page after it (keyset paging). Never built or read by the UI. | |
+| **Browse** | The screen listing every Item in the Index, as a list or a grid, with filters, sort and name search. | **Tidy**, which moves Items |
 | **Detector** | A pure function that finds cleanup Candidates of one kind (`duplicate`, `installer_old`…). | **Rule** |
 | **Candidate** | A cleanup suggestion: Item + detector + confidence + **reason code** + reclaimable bytes. | |
 | **Reason code** | A stable identifier plus parameters (`installer_old {days: 214}`) that the UI turns into a translated sentence. The backend never produces user-facing text. | |
