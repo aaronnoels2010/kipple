@@ -184,12 +184,17 @@
   "plan.error.planEmpty": "Er valt niets te doen voor deze bestanden.",
   "plan.error.planCorrupt": "Kipple kon dit plan niet lezen. Maak het opnieuw.",
   "plan.error.resolutionUnsupported": "Een bestand vervangen kan nog niet. Kies beide houden of overslaan.",
-  "plan.error.resolutionNoFreeName": "Kipple vond geen vrije naam voor een bestand. Kies overslaan.",
   "plan.error.resolutionInvalid": "Die keuze kent Kipple niet.",
   "plan.error.planNeedsConfirmation": "Dit is een grote wijziging: {ops, number} {ops, plural, one {bestand} other {bestanden}}. Bevestig om door te gaan.",
   "plan.error.planPolicyExceeded": "Deze wijziging is groter dan Kipple in één keer toestaat.",
   "plan.error.stateFailed": "Kipple kon de geschiedenis niet opslaan en heeft verder niets gewijzigd.",
   "plan.error.stateUnavailable": "Het geschiedenisbestand van Kipple kan niet geopend worden.",
   "plan.error.taskFailed": "Er ging iets mis bij het voorbereiden van deze wijziging.",
-  "plan.error.unknown": "Er ging iets mis met dit plan."
+  "plan.error.unknown": "Er ging iets mis met dit plan.",
+  "plan.error.tooManyItems": "Dat zijn te veel bestanden voor één wijziging. Kies er minder.",
+  "plan.error.syncRootsUnavailable": "Kipple kon niet nagaan welke mappen je cloud-apps synchroniseren en maakte daarom geen plan.",
+  "plan.error.itemNotFound": "Kipple kent dit bestand niet meer en liet het weg.",
+  "plan.error.itemOffline": "Dit bestand staat op een locatie die offline of uitgeschakeld is en werd weggelaten.",
+  "plan.error.itemOutsideLocation": "Dit bestand staat niet meer in een van je locaties en werd weggelaten.",
+  "plan.error.itemMissing": "Dit bestand is weg en werd weggelaten."
 }

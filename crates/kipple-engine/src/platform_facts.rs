@@ -5,6 +5,8 @@
 //! Nothing here reads a file's content or changes anything: it asks the ports for attributes
 //! (so a cloud placeholder is never downloaded) and for a canonical folder.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -12,8 +14,8 @@ use kipple_core::location::{Location, TrashSupport};
 use kipple_core::names::looks_like_short_name;
 use kipple_core::paths::child;
 use kipple_platform::{
-    FileOps, Os, Placeholders, ProtectedPaths, SyncProvider, SyncRoot, Trash, VolumeInfo, Volumes,
-    sync_root_of,
+    FileOps, Os, Placeholders, PortError, ProtectedPaths, SyncProvider, SyncRoot, Trash,
+    VolumeInfo, Volumes, sync_root_of,
 };
 
 use crate::validator::{Existing, Facts, LockHolder};
@@ -34,6 +36,9 @@ pub struct PlatformFacts<'a> {
     locations: Vec<Location>,
     destination_roots: Vec<PathBuf>,
     sync_roots: Vec<SyncRoot>,
+    /// The real folder of a parent, by parent, for this run: a plan of thousands of files in a few
+    /// folders resolves each folder once (the Validator asks per operation).
+    parents: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
 }
 
 impl std::fmt::Debug for Ports<'_> {
@@ -65,6 +70,7 @@ impl<'a> PlatformFacts<'a> {
             locations,
             destination_roots: Vec::new(),
             sync_roots,
+            parents: RefCell::default(),
         }
     }
 
@@ -95,7 +101,32 @@ impl<'a> PlatformFacts<'a> {
     }
 }
 
+fn has_short_name(path: &Path) -> bool {
+    path.components().any(|c| match c {
+        Component::Normal(part) => part.to_str().is_none_or(looks_like_short_name),
+        _ => false,
+    })
+}
+
 impl PlatformFacts<'_> {
+    /// `folder` made real: links followed, the part that doesn't exist yet kept as written.
+    /// `None` if it can't be.
+    fn resolve_folder(&self, folder: &Path) -> Option<PathBuf> {
+        let (existing, missing) = self.nearest_existing(folder)?;
+        // A folder a plan creates has a plain name; `..` in it could lead anywhere.
+        if missing
+            .iter()
+            .any(|part| part == ".." || part == "." || Path::new(part).components().count() != 1)
+        {
+            return None;
+        }
+        let mut resolved = kipple_platform::canonical(&existing).ok()?;
+        for part in &missing {
+            resolved = child(&resolved, part);
+        }
+        Some(resolved)
+    }
+
     /// The volume as its port reports it (`caps.trash` may be `Unknown`).
     fn volume_without_trash(&self, path: &Path) -> Option<VolumeInfo> {
         let (existing, _) = self.nearest_existing(path)?;
@@ -115,26 +146,17 @@ impl Facts for PlatformFacts<'_> {
     fn resolve_parent(&self, path: &Path) -> Option<PathBuf> {
         let name = path.file_name()?;
         let parent = path.parent()?;
-        let (existing, missing) = self.nearest_existing(parent)?;
-        // A folder a plan creates has a plain name; `..` in it could lead anywhere.
-        if missing
-            .iter()
-            .any(|part| part == ".." || part == "." || Path::new(part).components().count() != 1)
-        {
-            return None;
-        }
-        let mut resolved = kipple_platform::canonical(&existing).ok()?;
-        for part in &missing {
-            resolved = child(&resolved, part);
-        }
+        let cached = self.parents.borrow().get(parent).cloned();
+        let resolved = cached.unwrap_or_else(|| {
+            let resolved = self.resolve_folder(parent);
+            self.parents
+                .borrow_mut()
+                .insert(parent.to_path_buf(), resolved.clone());
+            resolved
+        })?;
         // `child`, not `Path::join`: a name such as `a:b` must not become a drive on Windows.
         let result = child(&resolved, name);
-        if self.os == Os::Windows
-            && result.components().any(|c| match c {
-                Component::Normal(part) => part.to_str().is_none_or(looks_like_short_name),
-                _ => false,
-            })
-        {
+        if self.os == Os::Windows && has_short_name(&result) {
             // The same folder under another spelling: can't be told from the long name.
             return None;
         }
@@ -168,13 +190,19 @@ impl Facts for PlatformFacts<'_> {
     }
 
     fn is_placeholder(&self, path: &Path) -> bool {
-        self.ports
-            .placeholders
-            .is_placeholder(path)
-            .unwrap_or(false)
+        match self.ports.placeholders.is_placeholder(path) {
+            Ok(placeholder) => placeholder,
+            // This OS has no such files (Linux): nothing is one.
+            Err(PortError::Unsupported) => false,
+            // Can't read the attributes: it may be online-only, and acting on it may download it.
+            Err(PortError::Io(_)) => true,
+        }
     }
 
     fn sync_provider_of(&self, path: &Path) -> Option<SyncProvider> {
+        if self.sync_roots.is_empty() {
+            return None;
+        }
         // The Trash probe isn't needed to know about case, and it isn't free.
         let case_sensitive = self
             .volume_without_trash(path)
@@ -370,5 +398,116 @@ mod tests {
         assert!(facts.is_protected(Path::new("/etc/passwd")));
         assert!(!facts.is_placeholder(&w.root));
         assert_eq!(facts.lock_holder(&w.root), None);
+    }
+
+    /// A placeholders port with a fixed answer.
+    struct Placeholder(fn() -> PortResult<bool>);
+
+    impl Placeholders for Placeholder {
+        fn is_placeholder(&self, _path: &Path) -> PortResult<bool> {
+            (self.0)()
+        }
+    }
+
+    #[test]
+    fn a_failed_attribute_read_counts_as_a_placeholder_but_no_such_files_does_not() {
+        let w = world(TrashSupport::Yes);
+        let stub = Stub(true);
+        let with = |answer: fn() -> PortResult<bool>| {
+            let placeholders = Placeholder(answer);
+            let facts = PlatformFacts::new(
+                Os::current(),
+                Ports {
+                    volumes: &w.volumes,
+                    files: &NativeFileOps,
+                    placeholders: &placeholders,
+                    trash: &stub,
+                    protected: &w.protected,
+                },
+                Vec::new(),
+                Vec::new(),
+            );
+            facts.is_placeholder(&w.root)
+        };
+        assert!(with(|| Ok(true)));
+        assert!(!with(|| Ok(false)));
+        assert!(!with(|| Err(PortError::Unsupported)), "Linux has none");
+        assert!(
+            with(|| Err(io::Error::from(io::ErrorKind::PermissionDenied).into())),
+            "can't tell, so don't risk a download"
+        );
+    }
+
+    /// Counts the stats the facts make.
+    struct Counting(std::sync::atomic::AtomicUsize);
+
+    impl FileOps for Counting {
+        fn stat(&self, path: &Path) -> io::Result<kipple_platform::DirEntry> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            NativeFileOps.stat(path)
+        }
+        fn rename_no_replace(&self, _: &Path, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn create_dir(&self, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn remove_empty_dir(&self, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+        fn remove_permanently(&self, _: &Path) -> io::Result<()> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn a_folder_is_resolved_once_however_many_files_are_in_it() {
+        let w = world(TrashSupport::Yes);
+        let stub = Stub(true);
+        let counting = Counting(Default::default());
+        let facts = PlatformFacts::new(
+            Os::current(),
+            Ports {
+                volumes: &w.volumes,
+                files: &counting,
+                placeholders: &w.placeholders,
+                trash: &stub,
+                protected: &w.protected,
+            },
+            Vec::new(),
+            Vec::new(),
+        );
+        let first = facts.resolve_parent(&w.root.join("a.txt"));
+        let stats = counting.0.load(std::sync::atomic::Ordering::Relaxed);
+        for n in 0..50 {
+            assert_eq!(
+                facts
+                    .resolve_parent(&w.root.join(format!("f{n}.txt")))
+                    .map(|p| p.parent().map(Path::to_path_buf)),
+                Some(first.as_ref().unwrap().parent().map(Path::to_path_buf))
+            );
+        }
+        assert_eq!(counting.0.load(std::sync::atomic::Ordering::Relaxed), stats);
+    }
+
+    #[test]
+    fn with_no_sync_roots_nothing_is_looked_up() {
+        let w = world(TrashSupport::Yes);
+        let stub = Stub(true);
+        let counting = Counting(Default::default());
+        let facts = PlatformFacts::new(
+            Os::current(),
+            Ports {
+                volumes: &w.volumes,
+                files: &counting,
+                placeholders: &w.placeholders,
+                trash: &stub,
+                protected: &w.protected,
+            },
+            Vec::new(),
+            Vec::new(),
+        );
+        assert_eq!(facts.sync_provider_of(&w.root.join("x")), None);
+        assert_eq!(counting.0.load(std::sync::atomic::Ordering::Relaxed), 0);
     }
 }

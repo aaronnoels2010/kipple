@@ -371,7 +371,7 @@ sequenceDiagram
 - **Error codes:** `locked_by_process {app}`, `permission_denied`, `controlled_folder_access`, `not_found {role}`, `disk_full`, `name_invalid`, `no_trash_on_volume`, `cross_device_not_supported`, `identity_mismatch`, plus `content_changed`, `conflict`, `not_empty`, `protected`, `placeholder`, `trash_location_unknown`, `previous_step_failed` and `io` (`kipple_core::journal::ErrorCode`). These codes drive the "12 files skipped" report, and **Retry** creates a `retry` plan from the skipped entries.
 
 **Apply policy:** `{ max_ops, max_bytes, on_exceed: ask | abort, allow_permanent_delete: false }`.
-- **Manual applies:** the limits trigger a confirmation.
+- **Manual applies:** the limits trigger a confirmation: more than 1,000 operations or 10 GiB (`MANUAL_MAX_OPS`, `MANUAL_MAX_BYTES` in `kipple-engine::plans`). The plan store keeps at most 32 open plans (making one more discards the oldest), and a closed plan is pruned a week after it closed.
 - **Rules:** a run pauses and asks (default 100 files), and `allow_permanent_delete` is always false.
 
 ### 7.3 Cleanup detectors

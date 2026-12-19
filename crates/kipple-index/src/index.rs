@@ -401,6 +401,26 @@ impl IndexDb {
             .optional()
     }
 
+    /// The Items with these IDs, in no particular order (an unknown ID is just missing). One
+    /// query per 500 IDs instead of one per ID.
+    pub fn items_by_ids(&self, ids: &[ItemId]) -> Result<Vec<Item>> {
+        let mut found = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT {ITEM_COLUMNS} FROM item WHERE id IN ({marks})"
+            ))?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(chunk.iter().map(|id| id.0)),
+                read_item,
+            )?;
+            for row in rows {
+                found.push(row?);
+            }
+        }
+        Ok(found)
+    }
+
     /// The Items directly inside `parent`, sorted by name (case-insensitive), `limit` at a time.
     pub fn children(
         &self,

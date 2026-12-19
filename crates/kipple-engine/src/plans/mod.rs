@@ -36,8 +36,26 @@ const MINUTE_NS: i64 = 60 * 1_000_000_000;
 /// re-validates either way).
 pub const PLAN_TTL: i64 = 30 * MINUTE_NS;
 
-/// How long a plan that is no longer open is kept: a week. The history it produced stays.
+/// How long a plan that is no longer open is kept, counted from when it closed (applied,
+/// discarded or expired): a week. The history it produced stays.
 pub const CLOSED_PLAN_KEEP: i64 = 7 * 24 * 60 * MINUTE_NS;
+
+/// Plans waiting for the user at one time. Making one more discards the oldest.
+pub const MAX_OPEN_PLANS: usize = 32;
+
+/// The limits of a manual apply (ARCHITECTURE §7.2): more operations or bytes than this need the
+/// user's confirmation first, though they have seen the dry run.
+pub const MANUAL_MAX_OPS: usize = 1_000;
+pub const MANUAL_MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+
+/// The apply policy of a manual apply: [`ApplyPolicy::manual`] with the documented limits.
+pub fn manual_policy() -> ApplyPolicy {
+    ApplyPolicy {
+        max_ops: Some(MANUAL_MAX_OPS),
+        max_bytes: Some(MANUAL_MAX_BYTES),
+        ..ApplyPolicy::manual()
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum PlanError {
@@ -78,7 +96,7 @@ impl PlanError {
             Self::Empty => "plan_empty",
             Self::Corrupt => "plan_corrupt",
             Self::Resolution(ResolutionError::Unsupported(_)) => "resolution_unsupported",
-            Self::Resolution(ResolutionError::NoFreeName { .. }) => "resolution_no_free_name",
+            Self::Resolution(ResolutionError::TooMany) => "resolution_invalid",
             Self::NeedsConfirmation { .. } => "plan_needs_confirmation",
             Self::PolicyExceeded { .. } => "plan_policy_exceeded",
             Self::State(_) | Self::Crashed => "state_failed",
@@ -247,6 +265,7 @@ impl<'a> PlanStore<'a> {
         let now = self.now();
         self.db.expire_plans(now)?;
         self.db.prune_plans(Timestamp(now.0 - CLOSED_PLAN_KEEP))?;
+        self.db.discard_oldest_open_plans(MAX_OPEN_PLANS - 1, now)?;
         let plan = Plan::new(
             (self.ids)(),
             kind,
@@ -261,16 +280,24 @@ impl<'a> PlanStore<'a> {
 
     /// The plan as stored. A plan that is open but past its time is marked `expired` and refused.
     pub fn get(&mut self, id: &PlanId) -> Result<StoredPlan, PlanError> {
+        self.load(id).map(|(stored, _)| stored)
+    }
+
+    /// The plan and the JSON it was stored with (so a caller that gives it back needn't
+    /// serialise it again).
+    fn load(&mut self, id: &PlanId) -> Result<(StoredPlan, PlanBody), PlanError> {
         let row = self.db.plan(&id.0)?.ok_or(PlanError::NotFound)?;
+        let body = PlanBody::of(&row);
         let stored = from_row(row)?;
         if stored.status == PlanStatus::Open && stored.plan.is_expired(self.now()) {
-            self.db.set_open_plan_status(&id.0, PlanStatus::Expired)?;
+            self.db
+                .set_open_plan_status(&id.0, PlanStatus::Expired, self.now())?;
             return Err(PlanError::Expired);
         }
         if stored.status == PlanStatus::Expired {
             return Err(PlanError::Expired);
         }
-        Ok(stored)
+        Ok((stored, body))
     }
 
     /// Drops an open plan. Discarding one that is already discarded is fine (a double click).
@@ -281,7 +308,8 @@ impl<'a> PlanStore<'a> {
             PlanStatus::Applied => Err(PlanError::NotOpen),
             PlanStatus::Expired => Err(PlanError::Expired),
             PlanStatus::Open => {
-                self.db.set_open_plan_status(&id.0, PlanStatus::Discarded)?;
+                self.db
+                    .set_open_plan_status(&id.0, PlanStatus::Discarded, self.now())?;
                 Ok(())
             }
         }
@@ -302,36 +330,51 @@ impl<'a> PlanStore<'a> {
         ports: ApplyPorts<'_>,
         events: impl FnMut(ApplyEvent),
     ) -> Result<BatchReport, PlanError> {
-        let stored = self.get(id)?;
+        let (stored, original) = self.load(id)?;
         if stored.status != PlanStatus::Open {
             return Err(PlanError::NotOpen);
         }
-        let original = body_of(&stored.plan);
         let now = self.now();
+        let plan = if resolutions.is_empty() {
+            // Nothing changes the plan: the Executor re-validates it against the file system.
+            stored.plan
+        } else {
+            if resolutions.by_operation.len() > stored.plan.operations.len() {
+                return Err(PlanError::Resolution(ResolutionError::TooMany));
+            }
+            // Against the file system now, so the conflicts are the ones that are there now.
+            let fresh = revalidate(stored.plan, ports.facts, now);
+            let operations = apply_resolutions(&fresh, resolutions, ports.facts)?;
+            if operations.is_empty() {
+                return Err(PlanError::Empty);
+            }
+            if operations == fresh.operations {
+                fresh
+            } else {
+                revalidate(
+                    Plan {
+                        operations,
+                        ..fresh
+                    },
+                    ports.facts,
+                    now,
+                )
+            }
+        };
 
-        // Against the file system now, so the conflicts are the ones that are there now.
-        let fresh = revalidate(stored.plan, ports.facts, now);
-        let operations = apply_resolutions(&fresh, resolutions, ports.facts)?;
-        if operations.is_empty() {
-            return Err(PlanError::Empty);
-        }
-        let plan = revalidate(
-            Plan {
-                operations,
-                ..fresh
-            },
-            ports.facts,
-            now,
-        );
-
-        if !self.db.claim_plan(&id.0, &body_of(&plan))? {
+        let body = if resolutions.is_empty() {
+            original.clone()
+        } else {
+            body_of(&plan)
+        };
+        if !self.db.claim_plan(&id.0, &body)? {
             return Err(PlanError::NotOpen);
         }
         let request = ApplyRequest {
             policy: if plan.kind == PlanKind::Rule {
                 ApplyPolicy::rule()
             } else {
-                ApplyPolicy::manual()
+                manual_policy()
             },
             source_ref: None,
             confirmed: consent.confirmed,
@@ -350,7 +393,10 @@ impl<'a> PlanStore<'a> {
         .apply(&plan, &request);
 
         match result {
-            Ok(report) => Ok(report),
+            Ok(report) => {
+                self.db.close_plan(&id.0, self.now())?;
+                Ok(report)
+            }
             Err(
                 refused @ (ExecutorError::NeedsConfirmation { .. }
                 | ExecutorError::PolicyExceeded { .. }
@@ -368,7 +414,13 @@ impl<'a> PlanStore<'a> {
                     _ => PlanError::Expired,
                 })
             }
-            Err(ExecutorError::State(e)) => Err(PlanError::State(e)),
+            Err(ExecutorError::State(e)) => {
+                // Before the write-ahead commit nothing ran: the plan is the user's again.
+                if !self.db.has_batch_for_plan(&id.0).unwrap_or(true) {
+                    self.db.release_plan(&id.0, &original)?;
+                }
+                Err(PlanError::State(e))
+            }
             Err(ExecutorError::Crashed) => Err(PlanError::Crashed),
         }
     }

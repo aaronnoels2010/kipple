@@ -466,3 +466,89 @@ fn the_clock_is_read_for_the_journal_too() {
     let batch = rig.db.batch(report.batch).unwrap().unwrap();
     assert_eq!(batch.created_at, Timestamp(5_000));
 }
+
+#[test]
+fn a_manual_plan_over_the_documented_limits_needs_confirmation() {
+    use kipple_engine::plans::MANUAL_MAX_OPS;
+    let mut rig = Rig::new();
+    let ops: Vec<_> = (0..=MANUAL_MAX_OPS)
+        .map(|n| {
+            rig.file(&format!("f{n}.txt"), &format!("c{n}"));
+            rig.trash_op(&format!("f{n}.txt"))
+        })
+        .collect();
+    build(&mut rig, 0, "p1", PlanKind::Cleanup, ops);
+    let refused = apply_at(
+        &mut rig,
+        1,
+        "p1",
+        &Resolutions::default(),
+        Consent::default(),
+    );
+    assert!(
+        matches!(refused, Err(PlanError::NeedsConfirmation { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(status(&rig, "p1"), PlanStatus::Open);
+    assert!(rig.path("f0.txt").exists());
+}
+
+#[test]
+fn only_a_bounded_number_of_plans_wait_for_the_user() {
+    use kipple_engine::plans::MAX_OPEN_PLANS;
+    let mut rig = Rig::new();
+    rig.file("a.txt", "a");
+    for n in 0..=MAX_OPEN_PLANS {
+        let ops = vec![rig.trash_op("a.txt")];
+        build(&mut rig, n as i64, &format!("p{n}"), PlanKind::Cleanup, ops);
+    }
+    assert_eq!(
+        status(&rig, "p0"),
+        PlanStatus::Discarded,
+        "the oldest made room"
+    );
+    assert_eq!(status(&rig, "p1"), PlanStatus::Open);
+    assert_eq!(
+        status(&rig, &format!("p{MAX_OPEN_PLANS}")),
+        PlanStatus::Open
+    );
+}
+
+#[test]
+fn more_resolutions_than_operations_are_refused() {
+    let mut rig = Rig::new();
+    conflicting_move(&mut rig);
+    let mut many = Resolutions::default();
+    for n in 0..5 {
+        many.by_operation.insert(n, ConflictResolution::Skip);
+    }
+    let result = apply_at(&mut rig, 1, "p1", &many, Consent::default());
+    assert!(
+        matches!(result, Err(PlanError::Resolution(ResolutionError::TooMany))),
+        "{result:?}"
+    );
+    assert_eq!(status(&rig, "p1"), PlanStatus::Open);
+}
+
+#[test]
+fn many_incoming_files_of_one_name_each_get_their_own_number() {
+    let mut rig = Rig::new();
+    rig.file("out/report.txt", "already there");
+    let ops: Vec<_> = (0..40)
+        .map(|n| {
+            rig.file(&format!("in{n}/report.txt"), &format!("incoming {n}"));
+            // All into the same name.
+            rig.mv(&format!("in{n}/report.txt"), "out/report.txt")
+        })
+        .collect();
+    build(&mut rig, 0, "p1", PlanKind::Move, ops);
+    let all = Resolutions {
+        default: Some(ConflictResolution::KeepBoth),
+        ..Resolutions::default()
+    };
+    let report = apply_at(&mut rig, 1, "p1", &all, Consent::default()).unwrap();
+    // The first one that finds the name free takes it only if nothing is there: it is taken.
+    assert_eq!(report.done, 40, "{report:?}");
+    assert_eq!(rig.text("out/report.txt"), "already there");
+    assert_eq!(rig.text("out/report (41).txt"), "incoming 39");
+}

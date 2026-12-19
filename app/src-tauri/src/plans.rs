@@ -23,7 +23,7 @@ use kipple_engine::platform_facts::{PlatformFacts, Ports};
 use kipple_index::StateDb;
 use kipple_platform::{
     FileOps, NativeFileOps, NativePlaceholders, NativeSyncRoots, NativeTrash, NativeVolumes, Os,
-    Placeholders, ProtectedPaths, SyncRoots, Trash, Volumes,
+    Placeholders, PortError, ProtectedPaths, SyncRoots, Trash, Volumes,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -31,9 +31,15 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::ipc::{Coded, Param};
-use crate::item_access::checked_item;
+use crate::item_access::checked_items;
 use crate::items::Browse;
 use crate::locations::LocationsState;
+
+/// The most Items one plan is made of. A plan is held in memory and shown in a list.
+pub const MAX_ITEMS: usize = 100_000;
+
+/// The most answers to conflicts one apply carries (a plan has no more operations than items).
+const MAX_RESOLUTIONS: usize = MAX_ITEMS;
 
 /// What the UI sees of an Operation: which one, on what, for how big. Names only, never a path.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
@@ -266,6 +272,9 @@ fn coded(error: &PlanError) -> Coded {
 }
 
 fn parse_resolutions(choices: &[ResolutionChoice]) -> Result<Resolutions, Coded> {
+    if choices.len() > MAX_RESOLUTIONS {
+        return Err(Coded::new("resolution_invalid"));
+    }
     let mut resolutions = Resolutions::default();
     for choice in choices {
         let resolution = ConflictResolution::from_code(&choice.resolution)
@@ -337,9 +346,20 @@ impl PlansState {
         })
     }
 
-    fn facts<'a>(&'a self, locations: &[Location]) -> PlatformFacts<'a> {
+    /// The machine as the Validator sees it. A sync-root list that can't be read refuses the
+    /// plan: "no sync roots" would silently hide that changes reach the user's other devices.
+    fn facts<'a>(&'a self, locations: &[Location]) -> Result<PlatformFacts<'a>, Coded> {
         let m = &self.machine;
-        PlatformFacts::new(
+        let sync_roots = match m.sync_roots.sync_roots() {
+            Ok(roots) => roots,
+            // This OS has no cloud clients to ask about (Linux).
+            Err(PortError::Unsupported) => Vec::new(),
+            Err(PortError::Io(e)) => {
+                tracing::warn!(error = %e, "couldn't read the cloud sync folders");
+                return Err(Coded::new("sync_roots_unavailable"));
+            }
+        };
+        Ok(PlatformFacts::new(
             m.os,
             Ports {
                 volumes: &*m.volumes,
@@ -349,8 +369,8 @@ impl PlansState {
                 protected: &m.protected,
             },
             locations.to_vec(),
-            m.sync_roots.sync_roots().unwrap_or_default(),
-        )
+            sync_roots,
+        ))
     }
 
     /// Makes, validates and stores a plan of `operations`: what every planner calls.
@@ -362,7 +382,7 @@ impl PlansState {
         skipped: Vec<SkippedItem>,
     ) -> Result<PlanView, Coded> {
         let mut db = self.db()?;
-        let facts = self.facts(locations);
+        let facts = self.facts(locations)?;
         let plan = PlanStore::new(&mut db)
             .build(kind, operations, &facts)
             .map_err(|e| coded(&e))?;
@@ -377,10 +397,13 @@ impl PlansState {
         locations: &[Location],
         item_ids: &[u32],
     ) -> Result<PlanView, Coded> {
+        if item_ids.len() > MAX_ITEMS {
+            return Err(Coded::new("too_many_items"));
+        }
         let mut items = Vec::new();
         let mut skipped = Vec::new();
-        for &id in item_ids {
-            match checked_item(browse, locations, id) {
+        for (id, checked) in checked_items(browse, locations, item_ids)? {
+            match checked {
                 Ok(item) => items.push(item),
                 Err(e) => skipped.push(SkippedItem {
                     item_id: id,
@@ -429,7 +452,7 @@ impl PlansState {
             delete_permanently: consent.delete_permanently.map(|n| n as usize),
         };
         let mut db = self.db()?;
-        let facts = self.facts(locations);
+        let facts = self.facts(locations)?;
         let m = &self.machine;
         let ports = ApplyPorts {
             facts: &facts,
@@ -508,15 +531,22 @@ pub async fn plans_apply(
 
 /// Queues a scan of every Location a plan acted in. The index is a cache of the disk.
 fn rescan_touched(app: &AppHandle, locations: &[Location], plan: &Plan) {
+    let mut touched = vec![false; locations.len()];
+    let paths = plan
+        .operations
+        .iter()
+        .flat_map(|op| [op.vacates().map(Path::to_path_buf), op.destination()])
+        .flatten();
+    for path in paths {
+        for (flag, location) in touched.iter_mut().zip(locations) {
+            *flag |= location.contains(&path);
+        }
+    }
     let touched: Vec<Location> = locations
         .iter()
-        .filter(|l| {
-            plan.operations.iter().any(|op| {
-                op.vacates().is_some_and(|p| l.contains(p))
-                    || op.destination().is_some_and(|p| l.contains(&p))
-            })
-        })
-        .cloned()
+        .zip(touched)
+        .filter(|&(_, hit)| hit)
+        .map(|(location, _)| location.clone())
         .collect();
     app.state::<crate::scans::Scans>().start(&touched);
 }
@@ -797,5 +827,52 @@ mod tests {
         assert_eq!(coded.code, "plan_needs_confirmation");
         assert_eq!(coded.params["ops"], Param::Number(101.0));
         assert_eq!(coded.params["bytes"], Param::Number(7.0));
+    }
+
+    struct BrokenSyncRoots;
+
+    impl SyncRoots for BrokenSyncRoots {
+        fn sync_roots(&self) -> kipple_platform::PortResult<Vec<kipple_platform::SyncRoot>> {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
+        }
+    }
+
+    #[test]
+    fn a_sync_folder_list_that_cannot_be_read_refuses_the_plan() {
+        let mut f = fixture(&["a.txt"]);
+        f.plans.machine.sync_roots = Box::new(BrokenSyncRoots);
+        let refused = f.plans.trash(&f.browse, &f.locations, &f.ids).unwrap_err();
+        assert_eq!(refused.code, "sync_roots_unavailable");
+    }
+
+    #[test]
+    fn too_many_items_or_answers_are_refused_before_any_work() {
+        let f = fixture(&["a.txt"]);
+        let ids = vec![f.ids[0]; MAX_ITEMS + 1];
+        let refused = f.plans.trash(&f.browse, &f.locations, &ids).unwrap_err();
+        assert_eq!(refused.code, "too_many_items");
+        let choice = ResolutionChoice {
+            operation: Some(0),
+            resolution: "skip".into(),
+        };
+        let many = vec![choice; MAX_RESOLUTIONS + 1];
+        assert_eq!(
+            parse_resolutions(&many).unwrap_err().code,
+            "resolution_invalid"
+        );
+    }
+
+    #[test]
+    fn a_batch_of_ids_each_get_their_own_answer_in_order() {
+        let f = fixture(&["a.txt", "b.txt"]);
+        let answers = checked_items(&f.browse, &f.locations, &[f.ids[1], 9999, f.ids[0]]).unwrap();
+        let shape: Vec<_> = answers
+            .iter()
+            .map(|(id, r)| (*id, r.as_ref().map_err(|e| e.code.as_str()).map(|i| i.id)))
+            .collect();
+        assert_eq!(shape[0].0, f.ids[1]);
+        assert!(shape[0].1.is_ok());
+        assert_eq!(shape[1], (9999, Err("item_not_found")));
+        assert_eq!(shape[2].0, f.ids[0]);
     }
 }
