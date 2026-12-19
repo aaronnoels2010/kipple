@@ -135,6 +135,27 @@ pub fn checked_item(browse: &Browse, locations: &[Location], id: u32) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kipple_platform::Os;
+
+    #[test]
+    fn an_unknown_location_is_not_found() {
+        let protected = ProtectedPaths::for_os(
+            Os::Windows,
+            Path::new("/h"),
+            Path::new("C:\\"),
+            &["/loc/own".into()],
+        );
+        let scope = Scope {
+            locations: &[],
+            protected: &protected,
+        };
+        let code = |r: Result<(), Coded>| r.unwrap_err().code;
+        let (path, kind) = (Path::new("/loc/own/a.db"), ItemKind::File);
+        assert_eq!(
+            code(check_item(scope, LocationId(1), path, kind, Purpose::Open)),
+            "item_not_found"
+        );
+    }
 
     #[test]
     fn every_refusal_has_a_code_the_open_dialog_knows() {

@@ -22,10 +22,8 @@ use std::time::{Duration, Instant};
 
 use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
 use kipple_core::item::ItemId;
-use kipple_core::location::Location;
 use kipple_core::open_risk::open_risk;
 use kipple_core::time::Timestamp;
-use kipple_platform::ProtectedPaths;
 use kipple_preview::Purpose;
 use serde::Serialize;
 use specta::Type;
@@ -312,9 +310,10 @@ mod tests {
     use kipple_core::identity::{ContentStamp, Identity, VolumeId};
     use kipple_core::item::{Item, ItemKind};
     use kipple_core::location::{
-        LocationId, LocationKind, StorageKind, TrashSupport, UserFolder, VolumeCaps,
+        Location, LocationId, LocationKind, StorageKind, TrashSupport, UserFolder, VolumeCaps,
     };
     use kipple_index::IndexDb;
+    use kipple_platform::ProtectedPaths;
 
     use super::*;
 

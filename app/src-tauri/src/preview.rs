@@ -64,7 +64,8 @@ impl AppCatalog {
 impl Catalog for AppCatalog {
     fn target(&self, id: ItemId) -> Option<Target> {
         let item = self.index().item(id).ok()??;
-        Some(preview_target(item, (self.location)(item.location)))
+        let location = (self.location)(item.location);
+        Some(preview_target(item, location))
     }
 }
 
