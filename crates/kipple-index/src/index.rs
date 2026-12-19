@@ -460,7 +460,8 @@ impl IndexDb {
     /// `at`. An Item that's gone, or whose file ID, content stamp or placeholder flag changed
     /// since the enricher saw it (a rescan got there first), is skipped: it will be enriched
     /// again. A known origin is kept when none is found this time: a change or a save that
-    /// rewrote the file may have dropped where it came from, not changed it. Returns how many
+    /// rewrote the file may have dropped where it came from, not changed it. The last-used time only
+    /// ever moves forward: the newest signal is kept, whoever gave it. Returns how many
     /// were stored.
     pub fn apply_enrichment(&mut self, enrichments: &[Enrichment], at: Timestamp) -> Result<usize> {
         let tx = self.conn.transaction()?;
@@ -468,7 +469,11 @@ impl IndexDb {
         {
             let mut update = tx.prepare_cached(
                 "UPDATE item SET mime = ?1, type_category = ?2, is_screenshot = ?3, \
-                   origin_url = coalesce(?4, origin_url), meta_json = ?5, enriched_at = ?6 \
+                   origin_url = coalesce(?4, origin_url), meta_json = ?5, enriched_at = ?6, \
+                   last_used_source = CASE WHEN ?13 > coalesce(last_used_at, ?13 - 1) \
+                     THEN ?14 ELSE last_used_source END, \
+                   last_used_at = CASE WHEN ?13 > coalesce(last_used_at, ?13 - 1) \
+                     THEN ?13 ELSE last_used_at END \
                  WHERE id = ?7 AND file_id IS ?8 AND size = ?9 AND modified_at = ?10 \
                    AND changed_at IS ?11 AND is_placeholder = ?12",
             )?;
@@ -486,6 +491,8 @@ impl IndexDb {
                     e.content.modified.0,
                     e.content.changed.map(|t| t.0),
                     e.is_placeholder,
+                    e.last_used.map(|l| l.at.0),
+                    e.last_used.map(|l| l.source.code()),
                 ])?;
             }
         }
@@ -1146,6 +1153,7 @@ mod tests {
             category: TypeCategory::Images,
             is_screenshot: false,
             origin_url: None,
+            last_used: None,
             media: MediaMeta::default(),
         }
     }
@@ -1341,6 +1349,64 @@ mod tests {
         db.upsert_items(&[item("cloud.png", 4)], Timestamp(4))
             .unwrap();
         assert_eq!(db.apply_enrichment(&[seen], Timestamp(9)).unwrap(), 0);
+    }
+
+    /// (last_used_at in seconds, last_used_source) as stored.
+    fn last_used(db: &IndexDb, id: ItemId) -> (Option<i64>, Option<String>) {
+        db.conn
+            .query_row(
+                "SELECT last_used_at, last_used_source FROM item WHERE id = ?1",
+                [id.0],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<i64>>(0)?.map(|n| n / 1_000_000_000),
+                        r.get(1)?,
+                    ))
+                },
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn enrichment_stores_the_newest_last_used_and_never_an_older_one() {
+        use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
+        let signal = |secs, source| {
+            Some(LastUsedSignal {
+                at: Timestamp::from_secs(secs),
+                source,
+            })
+        };
+        let mut db = db_with(&[item("a.pdf", 1)]);
+        let id = stored(&db, "a.pdf").id.unwrap();
+        let enrich = |db: &mut IndexDb, last_used, at| {
+            let e = Enrichment {
+                last_used,
+                ..enrichment(&stored(db, "a.pdf"))
+            };
+            assert_eq!(db.apply_enrichment(&[e], Timestamp(at)).unwrap(), 1);
+        };
+        enrich(&mut db, None, 1);
+        assert_eq!(
+            last_used(&db, id),
+            (None, None),
+            "no signal, nothing stored"
+        );
+        enrich(&mut db, signal(100, LastUsedSource::Xbel), 2);
+        assert_eq!(last_used(&db, id), (Some(100), Some("xbel".into())));
+        enrich(&mut db, signal(50, LastUsedSource::Spotlight), 3);
+        assert_eq!(
+            last_used(&db, id),
+            (Some(100), Some("xbel".into())),
+            "an older signal doesn't replace a newer one"
+        );
+        enrich(&mut db, None, 4);
+        assert_eq!(
+            last_used(&db, id).0,
+            Some(100),
+            "no signal keeps what is known"
+        );
+        enrich(&mut db, signal(200, LastUsedSource::Kipple), 5);
+        assert_eq!(last_used(&db, id), (Some(200), Some("kipple".into())));
     }
 
     #[test]

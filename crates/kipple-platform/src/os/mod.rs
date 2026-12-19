@@ -11,23 +11,28 @@ mod windows;
 #[cfg(unix)]
 mod unix;
 
+mod recent_files;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod screenshot_names;
+#[cfg(target_os = "macos")]
+mod spotlight;
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    NativeDownloadOrigins, NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeVolumes,
+    NativeDownloadOrigins, NativeLastUsed, NativePlaceholders, NativeScreenshots, NativeSyncRoots,
+    NativeVolumes,
 };
 #[cfg(target_os = "macos")]
 pub use macos::{
-    NativeDownloadOrigins, NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeVolumes,
+    NativeDownloadOrigins, NativeLastUsed, NativePlaceholders, NativeScreenshots, NativeSyncRoots,
+    NativeVolumes,
 };
 #[cfg(unix)]
 pub use unix::NativeDirectories;
 #[cfg(windows)]
 pub use windows::{
-    NativeDirectories, NativeDownloadOrigins, NativePlaceholders, NativeScreenshots,
-    NativeSyncRoots, NativeVolumes,
+    NativeDirectories, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,
+    NativeScreenshots, NativeSyncRoots, NativeVolumes,
 };
 
 /// The most memory this process has had resident at once, in bytes: for benchmarks.

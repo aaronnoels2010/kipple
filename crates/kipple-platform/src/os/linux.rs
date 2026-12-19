@@ -6,12 +6,14 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
 use kipple_core::identity::VolumeId;
 use kipple_core::location::{StorageKind, TrashSupport, VolumeCaps};
+use kipple_core::time::Timestamp;
 
 use crate::{
-    DownloadOrigins, Placeholders, PortError, PortResult, Screenshots, SyncRoot, SyncRoots,
-    VolumeInfo, Volumes,
+    DownloadOrigins, LastUsed, Placeholders, PortError, PortResult, Screenshots, SyncRoot,
+    SyncRoots, VolumeInfo, Volumes,
 };
 
 #[derive(Debug, Clone)]
@@ -263,6 +265,88 @@ impl Screenshots for NativeScreenshots {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .is_some_and(super::screenshot_names::is_screenshot_name))
+    }
+}
+
+/// The recent-files lists of the user's desktop: `recently-used.xbel` (GNOME, Xfce, and every
+/// GTK or Qt app that follows the freedesktop spec) and KDE's `RecentDocuments` shortcuts. A
+/// shortcut's time is its file's modified time: KDE rewrites it on each use.
+#[derive(Debug, Clone)]
+pub struct NativeLastUsed {
+    xbel: PathBuf,
+    kde: PathBuf,
+}
+
+impl NativeLastUsed {
+    pub fn new(home: PathBuf) -> Self {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share"));
+        Self::in_data_dir(&data)
+    }
+
+    /// Reads the lists in `data`, the XDG data folder (`~/.local/share`).
+    pub fn in_data_dir(data: &Path) -> Self {
+        Self {
+            xbel: data.join("recently-used.xbel"),
+            kde: data.join("RecentDocuments"),
+        }
+    }
+}
+
+/// The most read of one list: a list of 500 entries is a few hundred KiB.
+const LIST_LIMIT: u64 = 16 * 1024 * 1024;
+
+fn read_text(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(LIST_LIMIT)
+        .read_to_string(&mut text)
+        .ok()?;
+    Some(text)
+}
+
+impl LastUsed for NativeLastUsed {
+    fn last_used_under(&self, root: &Path) -> PortResult<Vec<(PathBuf, LastUsedSignal)>> {
+        let inside = |path: &Path| kipple_core::paths::is_within(root, path, true);
+        let mut found = Vec::new();
+        // A missing or unreadable list is a desktop that doesn't keep one.
+        if let Some(text) = read_text(&self.xbel) {
+            found.extend(
+                super::recent_files::parse_xbel(&text)
+                    .into_iter()
+                    .filter(|(path, _)| inside(path))
+                    .map(|(path, at)| {
+                        let source = LastUsedSource::Xbel;
+                        (path, LastUsedSignal { at, source })
+                    }),
+            );
+        }
+        for entry in std::fs::read_dir(&self.kde).into_iter().flatten().flatten() {
+            if entry.path().extension().is_none_or(|ext| ext != "desktop") {
+                continue;
+            }
+            let Some(target) = read_text(&entry.path())
+                .and_then(|text| super::recent_files::kde_recent_target(&text))
+                .filter(|target| inside(target))
+            else {
+                continue;
+            };
+            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            found.push((
+                target,
+                LastUsedSignal {
+                    at: Timestamp::from_system_time(modified),
+                    source: LastUsedSource::KdeRecent,
+                },
+            ));
+        }
+        Ok(found)
     }
 }
 

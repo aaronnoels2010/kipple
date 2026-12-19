@@ -6,12 +6,13 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use kipple_core::enrichment::LastUsedSignal;
 use kipple_core::identity::VolumeId;
 use kipple_core::location::{StorageKind, TrashSupport, VolumeCaps};
 
 use crate::{
-    DownloadOrigins, Placeholders, PortResult, Screenshots, SyncProvider, SyncRoot, SyncRoots,
-    VolumeInfo, Volumes,
+    DownloadOrigins, LastUsed, Placeholders, PortResult, Screenshots, SyncProvider, SyncRoot,
+    SyncRoots, VolumeInfo, Volumes,
 };
 
 #[derive(Debug, Default, Clone)]
@@ -275,5 +276,22 @@ impl Screenshots for NativeScreenshots {
             plist::Value::from_reader(io::Cursor::new(value)),
             Ok(plist::Value::Boolean(true))
         ))
+    }
+}
+
+/// Spotlight's `kMDItemLastUsedDate` (see [`super::spotlight`]).
+#[derive(Debug, Default, Clone)]
+pub struct NativeLastUsed;
+
+impl NativeLastUsed {
+    /// `home` is only needed on Linux and Windows; same signature everywhere.
+    pub fn new(_home: PathBuf) -> Self {
+        Self
+    }
+}
+
+impl LastUsed for NativeLastUsed {
+    fn last_used_under(&self, root: &Path) -> PortResult<Vec<(PathBuf, LastUsedSignal)>> {
+        Ok(super::spotlight::last_used_under(root))
     }
 }

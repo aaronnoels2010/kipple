@@ -24,6 +24,62 @@ impl Timestamp {
     }
 }
 
+impl Timestamp {
+    /// A UTC time as `2026-10-21T10:20:30Z` or with a fraction (`…30.123456Z`), the form XBEL
+    /// files use. `None` for anything else: other zones, other shapes, dates that can't be.
+    pub fn from_rfc3339_utc(text: &str) -> Option<Self> {
+        let (date, rest) = text.split_once('T')?;
+        let time = rest.strip_suffix('Z')?;
+        let mut ymd = date.splitn(3, '-');
+        let year: i64 = ymd.next()?.parse().ok()?;
+        let month: u8 = ymd.next()?.parse().ok()?;
+        let day: u8 = ymd.next()?.parse().ok()?;
+        let (hms, fraction) = time.split_once('.').unwrap_or((time, ""));
+        let mut parts = hms.splitn(3, ':');
+        let hour: i64 = parts.next()?.parse().ok()?;
+        let minute: i64 = parts.next()?.parse().ok()?;
+        let second: i64 = parts.next()?.parse().ok()?;
+        if !(1..=12).contains(&month)
+            || !(1..=days_in_month(year, month)).contains(&day)
+            || hour > 23
+            || minute > 59
+            || second > 60
+            || !fraction.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        // Nanoseconds: the first nine digits of the fraction.
+        let nanos: i64 = format!("{fraction:0<9}")[..9].parse().ok()?;
+        let secs = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
+        secs.checked_mul(1_000_000_000)?
+            .checked_add(nanos)
+            .map(Self)
+    }
+}
+
+/// How many days `month` (1–12) of `year` has, in the proleptic Gregorian calendar.
+pub fn days_in_month(year: i64, month: u8) -> u8 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days from 1970-01-01 to a date of the proleptic Gregorian calendar (Howard Hinnant's
+/// `days_from_civil`).
+pub fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
+    let (month, day) = (i64::from(month), i64::from(day));
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year.rem_euclid(400);
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +107,37 @@ mod tests {
         );
         assert_eq!(Timestamp::from_secs(-11_644_473_600), Timestamp(i64::MIN)); // FILETIME 0
         assert_eq!(Timestamp::from_secs(i64::MAX), Timestamp(i64::MAX));
+    }
+
+    #[test]
+    fn rfc3339_utc_times_parse_with_or_without_a_fraction() {
+        let t = Timestamp::from_rfc3339_utc;
+        assert_eq!(t("1970-01-01T00:00:00Z"), Some(Timestamp(0)));
+        assert_eq!(
+            t("2026-05-06T05:08:09Z"),
+            Some(Timestamp::from_secs(1_778_044_089))
+        );
+        assert_eq!(
+            t("2024-02-29T12:00:00.5Z"),
+            Some(Timestamp(1_709_208_000_500_000_000))
+        );
+        assert_eq!(
+            t("2024-02-29T12:00:00.123456789123Z"),
+            Some(Timestamp(1_709_208_000_123_456_789)),
+            "more than nanoseconds are cut"
+        );
+        for bad in [
+            "",
+            "2026-05-06",
+            "2026-05-06T05:08:09",
+            "2026-05-06T05:08:09+02:00",
+            "2026-13-06T05:08:09Z",
+            "2026-02-29T05:08:09Z",
+            "2026-05-06T25:08:09Z",
+            "2026-05-06T05:08:09.xZ",
+            "x-05-06T05:08:09Z",
+        ] {
+            assert_eq!(t(bad), None, "{bad}");
+        }
     }
 }

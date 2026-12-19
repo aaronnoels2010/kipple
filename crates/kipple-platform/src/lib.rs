@@ -12,14 +12,15 @@ mod protected;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use kipple_core::enrichment::LastUsedSignal;
 use kipple_core::identity::{FileId, VolumeId};
 use kipple_core::location::VolumeCaps;
 use kipple_core::time::Timestamp;
 
 pub use os::{
-    NativeDirectories, NativeDownloadOrigins, NativePlaceholders, NativeScreenshots,
-    NativeSyncRoots, NativeVolumes, canonical, never_download_placeholders, peak_memory,
-    system_drive,
+    NativeDirectories, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,
+    NativeScreenshots, NativeSyncRoots, NativeVolumes, canonical, never_download_placeholders,
+    peak_memory, system_drive,
 };
 pub use protected::ProtectedPaths;
 
@@ -127,6 +128,15 @@ pub trait DownloadOrigins: Send + Sync {
 pub trait Screenshots: Send + Sync {
     /// Whether `path` is a screenshot the OS's own tool took. Never reads the content.
     fn is_screenshot(&self, path: &Path) -> PortResult<bool>;
+}
+
+pub trait LastUsed: Send + Sync {
+    /// What the OS says about when files under `root` were last used: Spotlight on macOS, the
+    /// Recent shortcuts on Windows, the recent-files lists on Linux. One call covers a whole
+    /// folder, because asking per file is far slower. A file can come back more than once, from
+    /// several sources: the caller keeps the newest. Best effort: Spotlight off, a folder that
+    /// isn't indexed or a missing list gives fewer files, not an error. Never opens the files.
+    fn last_used_under(&self, root: &Path) -> PortResult<Vec<(PathBuf, LastUsedSignal)>>;
 }
 
 /// Who syncs a folder.

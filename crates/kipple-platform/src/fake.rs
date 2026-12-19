@@ -4,9 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use kipple_core::enrichment::LastUsedSignal;
+
 use crate::{
-    DownloadOrigins, Placeholders, PortError, PortResult, Screenshots, SyncRoot, SyncRoots,
-    VolumeInfo, Volumes,
+    DownloadOrigins, LastUsed, Placeholders, PortError, PortResult, Screenshots, SyncRoot,
+    SyncRoots, VolumeInfo, Volumes,
 };
 
 /// Volumes by mount point: a path belongs to the longest mount point it lies within.
@@ -89,5 +91,22 @@ impl Screenshots for FakeScreenshots {
     fn is_screenshot(&self, path: &Path) -> PortResult<bool> {
         let known = self.screenshots.as_ref().ok_or(PortError::Unsupported)?;
         Ok(known.contains(path))
+    }
+}
+
+/// Last-use signals by path; `None` makes the port `Unsupported`. A path can have several.
+#[derive(Debug, Default, Clone)]
+pub struct FakeLastUsed {
+    pub signals: Option<Vec<(PathBuf, LastUsedSignal)>>,
+}
+
+impl LastUsed for FakeLastUsed {
+    fn last_used_under(&self, root: &Path) -> PortResult<Vec<(PathBuf, LastUsedSignal)>> {
+        let known = self.signals.as_ref().ok_or(PortError::Unsupported)?;
+        Ok(known
+            .iter()
+            .filter(|(path, _)| path.starts_with(root))
+            .cloned()
+            .collect())
     }
 }

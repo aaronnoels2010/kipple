@@ -4,15 +4,17 @@
 
 use std::path::{Path, PathBuf};
 
+use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
 use kipple_core::identity::VolumeId;
 use kipple_core::location::{StorageKind, TrashSupport, VolumeCaps};
 use kipple_platform::fake::{
-    FakeDownloadOrigins, FakePlaceholders, FakeScreenshots, FakeSyncRoots, FakeVolumes,
+    FakeDownloadOrigins, FakeLastUsed, FakePlaceholders, FakeScreenshots, FakeSyncRoots,
+    FakeVolumes,
 };
 use kipple_platform::{
-    DownloadOrigins, NativeDownloadOrigins, NativePlaceholders, NativeScreenshots, NativeSyncRoots,
-    NativeVolumes, Placeholders, PortError, Screenshots, SyncProvider, SyncRoot, SyncRoots,
-    VolumeInfo, Volumes, sync_root_of,
+    DownloadOrigins, LastUsed, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,
+    NativeScreenshots, NativeSyncRoots, NativeVolumes, Placeholders, PortError, Screenshots,
+    SyncProvider, SyncRoot, SyncRoots, VolumeInfo, Volumes, sync_root_of,
 };
 
 fn home() -> PathBuf {
@@ -236,6 +238,67 @@ fn unsupported_fakes_say_so() {
         FakeScreenshots::default().is_screenshot(Path::new("/x")),
         Err(PortError::Unsupported)
     ));
+    assert!(matches!(
+        FakeLastUsed::default().last_used_under(Path::new("/x")),
+        Err(PortError::Unsupported)
+    ));
+}
+
+/// What every `LastUsed` must do for a folder `dir` that holds a file only just written: that
+/// file has no signal, whatever the OS keeps, and every answer lies under the folder asked.
+fn last_used_contract(last_used: &dyn LastUsed, dir: &Path, local_file: &Path) {
+    match last_used.last_used_under(dir) {
+        Ok(found) => {
+            assert!(
+                found.iter().all(|(path, _)| path.starts_with(dir)),
+                "only files under the folder asked"
+            );
+            assert!(
+                found.iter().all(|(path, _)| path != local_file),
+                "a file never opened has no signal"
+            );
+        }
+        Err(PortError::Unsupported) => {}
+        Err(e) => panic!("last_used_under: {e}"),
+    }
+    // A folder nobody knows is no failure either.
+    match last_used.last_used_under(&dir.join("missing")) {
+        Ok(found) => assert!(found.is_empty()),
+        Err(PortError::Unsupported) => {}
+        Err(e) => panic!("last_used_under(missing): {e}"),
+    }
+}
+
+#[test]
+fn native_last_used_meets_the_contract() {
+    let (_keep, dir, file) = temp_with_file();
+    last_used_contract(&NativeLastUsed::new(home()), &dir, &file);
+}
+
+#[test]
+fn fake_last_used_meets_the_contract_and_answers_by_folder() {
+    let (_keep, dir, file) = temp_with_file();
+    let signal = |secs, source| LastUsedSignal {
+        at: kipple_core::time::Timestamp::from_secs(secs),
+        source,
+    };
+    let opened = dir.join("opened.pdf");
+    let elsewhere = PathBuf::from("/somewhere/else.pdf");
+    let fake = FakeLastUsed {
+        signals: Some(vec![
+            (opened.clone(), signal(5, LastUsedSource::Xbel)),
+            (opened.clone(), signal(9, LastUsedSource::KdeRecent)),
+            (elsewhere, signal(7, LastUsedSource::Xbel)),
+        ]),
+    };
+    last_used_contract(&fake, &dir, &file);
+    let found = fake.last_used_under(&dir).unwrap();
+    assert_eq!(
+        found.len(),
+        2,
+        "both signals of the file, none of the other"
+    );
+    assert!(found.iter().all(|(path, _)| *path == opened));
 }
 
 /// What every `DownloadOrigins` must do: a file written locally was downloaded from nowhere.
@@ -510,5 +573,130 @@ fn windows_screenshots_are_what_is_in_the_screenshots_folder() {
         !screenshots
             .is_screenshot(&home().join("Screenshot 2026-10-21 102030.png"))
             .unwrap()
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_spotlight_answers_for_a_folder_with_sane_dates() {
+    // Applications Spotlight knows are the likeliest to have been used. A CI machine may have
+    // used none, or have Spotlight off: then there's nothing to check, and no error either.
+    let found = NativeLastUsed::new(home())
+        .last_used_under(Path::new("/Applications"))
+        .unwrap();
+    let now = kipple_core::time::Timestamp::from_system_time(std::time::SystemTime::now());
+    let since_2000 = kipple_core::time::Timestamp::from_secs(946_684_800);
+    for (path, signal) in &found {
+        assert!(path.starts_with("/Applications"), "{}", path.display());
+        assert_eq!(signal.source, LastUsedSource::Spotlight);
+        assert!(signal.at > since_2000, "{}", path.display());
+        assert!(
+            signal.at.0 <= now.0 + 86_400_000_000_000,
+            "{}",
+            path.display()
+        );
+    }
+    eprintln!("spotlight: {} signals under /Applications", found.len());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_reads_xbel_and_kde_lists() {
+    let (_keep, dir, _file) = temp_with_file();
+    let data = dir.join("data");
+    let docs = dir.join("docs");
+    #[allow(clippy::disallowed_methods)] // test fixture
+    {
+        std::fs::create_dir_all(data.join("RecentDocuments")).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        let uri = |name: &str| format!("file://{}/{}", docs.display(), name.replace(' ', "%20"));
+        std::fs::write(
+            data.join("recently-used.xbel"),
+            format!(
+                r#"<?xml version="1.0"?><xbel version="1.0">
+<bookmark href="{}" modified="2026-10-02T09:00:00Z" visited="2026-10-21T10:20:30Z"/>
+<bookmark href="file:///elsewhere/other.pdf" visited="2026-10-21T10:20:30Z"/>
+</xbel>"#,
+                uri("my report.pdf")
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            data.join("RecentDocuments/report.desktop"),
+            format!("[Desktop Entry]\nName=report\nURL={}\n", uri("kde.txt")),
+        )
+        .unwrap();
+        std::fs::write(data.join("RecentDocuments/notes.txt"), "not a shortcut").unwrap();
+    }
+    let found = NativeLastUsed::in_data_dir(&data)
+        .last_used_under(&docs)
+        .unwrap();
+    let by_source = |source| {
+        found
+            .iter()
+            .filter(|(_, s)| s.source == source)
+            .collect::<Vec<_>>()
+    };
+    let xbel = by_source(LastUsedSource::Xbel);
+    assert_eq!(xbel.len(), 1, "{found:?}");
+    assert_eq!(xbel[0].0, docs.join("my report.pdf"));
+    assert_eq!(
+        xbel[0].1.at,
+        kipple_core::time::Timestamp::from_rfc3339_utc("2026-10-21T10:20:30Z").unwrap()
+    );
+    let kde = by_source(LastUsedSource::KdeRecent);
+    assert_eq!(kde.len(), 1, "{found:?}");
+    assert_eq!(kde[0].0, docs.join("kde.txt"));
+    // The shortcut's own file time: just written.
+    let now = kipple_core::time::Timestamp::from_system_time(std::time::SystemTime::now());
+    assert!((now.0 - kde[0].1.at.0).abs() < 600_000_000_000);
+    // Without the lists, nothing: no error.
+    let none = NativeLastUsed::in_data_dir(&dir.join("no-such-dir"));
+    assert!(none.last_used_under(&docs).unwrap().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_reads_the_target_of_a_recent_shortcut() {
+    let (_keep, dir, file) = temp_with_file();
+    let recent = dir.join("Recent");
+    #[allow(clippy::disallowed_methods)] // test fixture
+    std::fs::create_dir_all(&recent).unwrap();
+    // A shortcut made the way Windows makes them.
+    let lnk = recent.join("a.txt.lnk");
+    let script = format!(
+        "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath = '{}'; $s.Save()",
+        lnk.display(),
+        file.display()
+    );
+    let status = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .status()
+        .expect("powershell");
+    assert!(status.success() && lnk.exists());
+    // Junk named like a shortcut, and a file that isn't one.
+    #[allow(clippy::disallowed_methods)] // test fixture
+    {
+        std::fs::write(recent.join("broken.lnk"), b"not a shortcut").unwrap();
+        std::fs::write(recent.join("notes.txt"), "x").unwrap();
+    }
+    let last_used = NativeLastUsed::in_recent_dir(recent);
+    let found = last_used.last_used_under(&dir).unwrap();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].1.source, LastUsedSource::RecentItems);
+    assert!(
+        found[0]
+            .0
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&file.to_string_lossy()),
+        "{:?} is {}",
+        found[0].0,
+        file.display()
+    );
+    assert!(
+        last_used
+            .last_used_under(&dir.join("sub"))
+            .unwrap()
+            .is_empty()
     );
 }

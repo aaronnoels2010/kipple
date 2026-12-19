@@ -7,6 +7,7 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
 use kipple_core::identity::{FileId, VolumeId};
 use kipple_core::location::{StorageKind, TrashSupport, VolumeCaps};
 use kipple_core::time::Timestamp;
@@ -31,8 +32,8 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOTE, DRIVE_REMOVABLE};
 
 use crate::{
-    DirEntry, Directories, DownloadOrigins, EntryKind, Placeholders, PortResult, Screenshots,
-    SyncRoot, SyncRoots, VolumeInfo, Volumes,
+    DirEntry, Directories, DownloadOrigins, EntryKind, LastUsed, Placeholders, PortResult,
+    Screenshots, SyncRoot, SyncRoots, VolumeInfo, Volumes,
 };
 
 #[derive(Debug, Default, Clone)]
@@ -610,6 +611,79 @@ impl NativeScreenshots {
         Self {
             folder: known_folder(&FOLDERID_Screenshots),
         }
+    }
+}
+
+/// The shortcuts in the user's Recent folder (`%APPDATA%\Microsoft\Windows\Recent`), which
+/// Explorer and most apps add to when a file is opened and Windows touches again on each use.
+/// The time is the shortcut's modified time; its target is read from the file's bytes, not
+/// resolved through the shell, so a shortcut to a sleeping drive or a dead share costs nothing.
+#[derive(Debug, Clone)]
+pub struct NativeLastUsed {
+    recent: Option<PathBuf>,
+}
+
+impl NativeLastUsed {
+    /// Asks the shell for the folder once. `home` is only needed on Linux; same signature
+    /// everywhere.
+    pub fn new(_home: PathBuf) -> Self {
+        use windows_sys::Win32::UI::Shell::FOLDERID_Recent;
+        Self {
+            recent: known_folder(&FOLDERID_Recent),
+        }
+    }
+
+    /// Reads the shortcuts in `recent`.
+    pub fn in_recent_dir(recent: PathBuf) -> Self {
+        Self {
+            recent: Some(recent),
+        }
+    }
+}
+
+/// A shortcut is a few KiB; anything bigger isn't one.
+const LNK_LIMIT: u64 = 1024 * 1024;
+
+impl LastUsed for NativeLastUsed {
+    fn last_used_under(&self, root: &Path) -> PortResult<Vec<(PathBuf, LastUsedSignal)>> {
+        use std::io::Read;
+        let Some(recent) = &self.recent else {
+            return Ok(Vec::new());
+        };
+        let mut found = Vec::new();
+        // A missing folder is a user who never opened anything.
+        for entry in std::fs::read_dir(recent).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_none_or(|ext| !ext.eq_ignore_ascii_case("lnk"))
+            {
+                continue;
+            }
+            let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
+                continue;
+            };
+            let mut bytes = Vec::new();
+            if std::fs::File::open(&path)
+                .and_then(|file| file.take(LNK_LIMIT).read_to_end(&mut bytes))
+                .is_err()
+            {
+                continue;
+            }
+            let Some(target) = super::recent_files::lnk_target(&bytes)
+                .filter(|target| kipple_core::paths::is_within(root, target, false))
+            else {
+                continue;
+            };
+            found.push((
+                target,
+                LastUsedSignal {
+                    at: Timestamp::from_system_time(modified),
+                    source: LastUsedSource::RecentItems,
+                },
+            ));
+        }
+        Ok(found)
     }
 }
 

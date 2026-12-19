@@ -20,7 +20,7 @@ use kipple_core::category::{Sniffed, TypeCategory, needs_sniffing};
 use kipple_core::enrichment::{Enrichment, MediaMeta};
 use kipple_core::item::{Item, ItemId, ItemKind};
 use kipple_core::location::Location;
-use kipple_core::time::Timestamp;
+use kipple_core::time::{Timestamp, days_from_civil, days_in_month};
 use kipple_index::IndexDb;
 use kipple_platform::{DownloadOrigins, Placeholders, Screenshots, Volumes};
 
@@ -211,6 +211,7 @@ impl<'a> Enricher<'a> {
             category,
             is_screenshot,
             origin_url,
+            last_used: None,
             media,
         })
     }
@@ -464,7 +465,7 @@ fn taken_at(exif: &Exif) -> Option<Timestamp> {
 /// 30th) or is out of range.
 fn timestamp_of(time: &exif::DateTime) -> Option<Timestamp> {
     if !(1..=12).contains(&time.month)
-        || !(1..=days_in_month(time.year, time.month)).contains(&time.day)
+        || !(1..=days_in_month(i64::from(time.year), time.month)).contains(&time.day)
         || time.hour > 23
         || time.minute > 59
         || time.second > 60
@@ -481,29 +482,6 @@ fn timestamp_of(time: &exif::DateTime) -> Option<Timestamp> {
         .checked_mul(1_000_000_000)?
         .checked_add(i64::from(time.nanosecond.unwrap_or(0)))?;
     Some(Timestamp(nanos))
-}
-
-/// How many days `month` (1–12) of `year` has, in the proleptic Gregorian calendar.
-fn days_in_month(year: u16, month: u8) -> u8 {
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-/// Days from 1970-01-01 to a date of the proleptic Gregorian calendar (Howard Hinnant's
-/// `days_from_civil`).
-fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
-    let (month, day) = (i64::from(month), i64::from(day));
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year.rem_euclid(400);
-    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
 }
 
 #[cfg(test)]

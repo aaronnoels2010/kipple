@@ -277,6 +277,7 @@ fn the_screenshot_flag_survives_a_change() {
         category: TypeCategory::Screenshots,
         is_screenshot: true,
         origin_url: None,
+        last_used: None,
         media: MediaMeta::default(),
     };
     assert_eq!(
