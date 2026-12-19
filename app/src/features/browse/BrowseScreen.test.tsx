@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { ItemView, ItemsPage, LocationView, ScanView } from "../../bindings";
+import { I18nProvider } from "../../i18n/I18nProvider";
+import { Sidebar } from "../../shell/Sidebar";
+import { BrowseProvider, useBrowseState } from "./BrowseProvider";
+import { BrowseScreen } from "./BrowseScreen";
+
+const downloads: LocationView = {
+  id: 1,
+  kind: "downloads",
+  path: "/Users/zoe/Downloads",
+  enabled: true,
+  online: true,
+  in_sync_root: false,
+  can_trash: true,
+};
+const usb: LocationView = { ...downloads, id: 2, kind: "custom", path: "/Volumes/USB/Photos", online: false };
+
+function item(id: number, name: string, extra: Partial<ItemView> = {}): ItemView {
+  return {
+    id,
+    location_id: 1,
+    path: `/Users/zoe/Downloads/${name}`,
+    name,
+    kind: "file",
+    size: 2_500_000,
+    created: null,
+    modified: Date.UTC(2026, 0, 15),
+    last_used: null,
+    category: "documents",
+    is_hidden: false,
+    is_placeholder: false,
+    is_screenshot: false,
+    offline: false,
+    ...extra,
+  };
+}
+
+type Call = [string, any];
+
+/** A fake backend that records every call. `pages` answers items_query one page after the other. */
+function backend({
+  locations = [downloads],
+  scans = [] as ScanView[],
+  pages = [{ items: [], next: null }] as ItemsPage[],
+  search = { items: [], next: null } as ItemsPage,
+} = {}) {
+  const calls: Call[] = [];
+  mockIPC(
+    (cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === "get_locale") return "en-US";
+      if (cmd === "locations_list") return locations;
+      if (cmd === "scan_status") return scans;
+      if (cmd === "items_search") return search;
+      if (cmd === "items_query") {
+        const cursor = (args as any).page.cursor as string | null;
+        return pages[cursor === null ? 0 : Number(cursor)] ?? { items: [], next: null };
+      }
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
+  return calls;
+}
+
+const called = (calls: Call[], cmd: string) => calls.filter(([c]) => c === cmd).map(([, a]) => a);
+
+function Probe() {
+  const { state } = useBrowseState();
+  return <output data-testid="location">{String(state.location)}</output>;
+}
+
+function renderBrowse(initial?: (update: ReturnType<typeof useBrowseState>["update"]) => void) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  function Seed() {
+    const { update } = useBrowseState();
+    initial?.(update);
+    return null;
+  }
+  return render(
+    <I18nProvider>
+      <QueryClientProvider client={client}>
+        <BrowseProvider>
+          <Seed />
+          <Probe />
+          <Sidebar current="browse" onSelect={() => {}} />
+          <BrowseScreen />
+        </BrowseProvider>
+      </QueryClientProvider>
+    </I18nProvider>,
+  );
+}
+
+const list = () => screen.findByRole("listbox", { name: "Files" });
+const rows = () => within(screen.getByRole("listbox", { name: "Files" })).getAllByRole("option");
+
+describe("Browse", () => {
+  afterEach(() => clearMocks());
+
+  it("lists the Items with their size and date, by name to start with", async () => {
+    const calls = backend({ pages: [{ items: [item(1, "invoice.pdf"), item(2, "notes.txt")], next: null }] });
+    renderBrowse();
+    await list();
+    expect(rows().map((r) => r.textContent)).toEqual([
+      expect.stringContaining("invoice.pdf"),
+      expect.stringContaining("notes.txt"),
+    ]);
+    expect(rows()[0]).toHaveTextContent("2.5 MB");
+    expect(rows()[0]).toHaveTextContent("Jan 15, 2026");
+    const [query] = called(calls, "items_query");
+    expect(query.sort).toEqual({ field: "name", descending: false });
+    expect(query.page.cursor).toBeNull();
+  });
+
+  it("asks for the next page when the end of the loaded Items is near", async () => {
+    const first = Array.from({ length: 30 }, (_, i) => item(i + 1, `file ${i}.txt`));
+    const calls = backend({
+      pages: [
+        { items: first, next: "1" },
+        { items: [item(99, "last.txt")], next: null },
+      ],
+    });
+    renderBrowse();
+    await list();
+    await waitFor(() => expect(called(calls, "items_query")).toHaveLength(2));
+    expect(called(calls, "items_query")[1].page.cursor).toBe("1");
+  });
+
+  it("only renders the rows on screen, not every loaded Item", async () => {
+    const many = Array.from({ length: 300 }, (_, i) => item(i + 1, `file ${i}.txt`));
+    backend({ pages: [{ items: many, next: null }] });
+    renderBrowse();
+    await list();
+    expect(rows().length).toBeGreaterThan(5);
+    expect(rows().length).toBeLessThan(60);
+  });
+
+  it("sorts and filters through the backend, sending IDs and codes, never paths", async () => {
+    const calls = backend({ pages: [{ items: [item(1, "a.pdf")], next: null }] });
+    renderBrowse();
+    await list();
+    fireEvent.change(screen.getByRole("combobox", { name: "Type" }), { target: { value: "pdfs" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Size" }), { target: { value: "large" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Status" }), { target: { value: "placeholder" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Sort by" }), { target: { value: "size" } });
+    fireEvent.click(screen.getByRole("button", { name: /Ascending/ }));
+    await waitFor(() => {
+      const last = called(calls, "items_query").at(-1);
+      expect(last.sort).toEqual({ field: "size", descending: true });
+      expect(last.filter).toMatchObject({
+        categories: ["pdfs"],
+        min_size: 100_000_001,
+        max_size: null,
+        statuses: ["placeholder"],
+      });
+    });
+    expect(JSON.stringify(calls)).not.toContain("/Users/zoe");
+  });
+
+  it("sorts by a column header, and flips the direction on a second click", async () => {
+    const calls = backend({ pages: [{ items: [item(1, "a.pdf")], next: null }] });
+    renderBrowse();
+    await list();
+    fireEvent.click(screen.getByRole("button", { name: /Modified/ }));
+    await waitFor(() => expect(called(calls, "items_query").at(-1).sort).toEqual({ field: "modified", descending: true }));
+    expect(screen.getByRole("button", { name: /Modified/ })).toHaveAttribute("aria-sort", "descending");
+    fireEvent.click(screen.getByRole("button", { name: /Modified/ }));
+    await waitFor(() => expect(called(calls, "items_query").at(-1).sort.descending).toBe(false));
+  });
+
+  it("searches by name with the same filters", async () => {
+    const calls = backend({
+      pages: [{ items: [item(1, "a.pdf")], next: null }],
+      search: { items: [item(5, "holiday.jpg")], next: null },
+    });
+    renderBrowse((update) => queueMicrotask(() => update({ search: "holi", category: "images" })));
+    await screen.findByText("holiday.jpg");
+    const [search] = called(calls, "items_search");
+    expect(search.text).toBe("holi");
+    expect(search.filter.categories).toEqual(["images"]);
+  });
+
+  it("selects with the arrow keys, and leaves Enter and Space alone", async () => {
+    backend({ pages: [{ items: [item(1, "a.txt"), item(2, "b.txt"), item(3, "c.txt")], next: null }] });
+    renderBrowse();
+    const box = await list();
+    box.focus();
+    const selected = () => rows().filter((r) => r.getAttribute("aria-selected") === "true").map((r) => r.textContent);
+    expect(selected()).toEqual([]);
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(selected()).toEqual([expect.stringContaining("a.txt")]);
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(box).toHaveAttribute("aria-activedescendant", "item-2");
+    fireEvent.keyDown(box, { key: "ArrowUp" });
+    expect(box).toHaveAttribute("aria-activedescendant", "item-1");
+    fireEvent.keyDown(box, { key: "End" });
+    expect(box).toHaveAttribute("aria-activedescendant", "item-3");
+    // Enter opens in K-2.10, Space is Quick Look (K-3.4): neither does anything here.
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(fireEvent.keyDown(box, { key: " " })).toBe(false); // default prevented: no page scroll
+    expect(box).toHaveAttribute("aria-activedescendant", "item-3");
+  });
+
+  it("switches to a grid with the same selection keys", async () => {
+    backend({ pages: [{ items: [item(1, "a.txt"), item(2, "b.txt")], next: null }] });
+    renderBrowse();
+    await list();
+    fireEvent.click(screen.getByRole("button", { name: "Grid" }));
+    const box = await list();
+    expect(screen.getByRole("button", { name: "Grid" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(box, { key: "ArrowRight" });
+    fireEvent.keyDown(box, { key: "ArrowRight" });
+    expect(box).toHaveAttribute("aria-activedescendant", "item-2");
+  });
+
+  it("marks cloud-only and offline Items", async () => {
+    backend({
+      pages: [
+        {
+          items: [item(1, "cloud.docx", { is_placeholder: true }), item(2, "usb.txt", { offline: true })],
+          next: null,
+        },
+      ],
+    });
+    renderBrowse();
+    await list();
+    expect(within(rows()[0]!).getByRole("img", { name: "Online only" })).toBeInTheDocument();
+    expect(within(rows()[1]!).getByRole("img", { name: "Offline" })).toBeInTheDocument();
+  });
+
+  it("says why the list is empty: no Locations, nothing scanned yet, or no match", async () => {
+    backend({ locations: [], pages: [{ items: [], next: null }] });
+    const none = renderBrowse();
+    expect(await screen.findByText("No locations yet")).toBeInTheDocument();
+    none.unmount();
+    clearMocks();
+
+    backend({ pages: [{ items: [], next: null }] });
+    const scanning = renderBrowse();
+    expect(await screen.findByText("Nothing in the index yet")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("combobox", { name: "Type" }), { target: { value: "audio" } });
+    expect(await screen.findByText("No matching files")).toBeInTheDocument();
+    scanning.unmount();
+  });
+
+  it("shows a backend error with a way to retry", async () => {
+    mockIPC((cmd) => {
+      if (cmd === "items_query") throw { code: "items_query_failed", params: {} };
+      if (cmd === "locations_list") return [downloads];
+      if (cmd === "scan_status") return [];
+      return "en-US";
+    });
+    renderBrowse();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Kipple couldn't read the file list.");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  describe("scan progress", () => {
+    it("shows what is being scanned, from the first status and from events", async () => {
+      backend({
+        pages: [{ items: [], next: null }],
+        scans: [{ location_id: 1, phase: "running", items: 1234, added: 0, updated: 0, removed: 0, unreadable: 0, failure: null }],
+      });
+      renderBrowse();
+      expect(await screen.findByText("Scanning Downloads: 1,234 items so far")).toBeInTheDocument();
+      await act(async () => {
+        await emit("scan-progress", {
+          scans: [{ location_id: 1, phase: "running", items: 5678, added: 0, updated: 0, removed: 0, unreadable: 0, failure: null }],
+        });
+      });
+      expect(await screen.findByText("Scanning Downloads: 5,678 items so far")).toBeInTheDocument();
+      await act(async () => {
+        await emit("scan-progress", {
+          scans: [{ location_id: 1, phase: "done", items: 5678, added: 0, updated: 0, removed: 0, unreadable: 0, failure: null }],
+        });
+      });
+      await waitFor(() => expect(screen.queryByText(/Scanning Downloads/)).toBeNull());
+    });
+
+    it("shows a failed scan with its reason", async () => {
+      backend({
+        scans: [{ location_id: 1, phase: "failed", items: 0, added: 0, updated: 0, removed: 0, unreadable: 0, failure: "scan_offline" }],
+      });
+      renderBrowse();
+      expect(await screen.findByText("Downloads isn't connected, so it wasn't scanned.")).toBeInTheDocument();
+    });
+
+    it("refetches the list when the index changed, not on every report", async () => {
+      const calls = backend({ pages: [{ items: [item(1, "a.txt")], next: null }] });
+      renderBrowse();
+      await list();
+      const before = called(calls, "items_query").length;
+      await act(async () => {
+        await emit("index-changed", { location_ids: [1] });
+        await emit("index-changed", { location_ids: [1] });
+      });
+      await waitFor(() => expect(called(calls, "items_query").length).toBe(before + 1), { timeout: 4000 });
+    });
+  });
+
+  describe("sidebar Locations", () => {
+    it("shows each Location with an online or offline dot", async () => {
+      backend({ locations: [downloads, usb] });
+      renderBrowse();
+      const group = await screen.findByRole("region", { name: "Locations" });
+      const dot = (name: string) => within(within(group).getByRole("button", { name: new RegExp(name) })).getByRole("img");
+      expect(dot("Downloads")).toHaveAccessibleName("Online");
+      expect(dot("Photos")).toHaveAccessibleName("Offline");
+    });
+
+    it("filters the list to one Location by its ID, and back to all", async () => {
+      const calls = backend({ locations: [downloads, usb] });
+      renderBrowse();
+      const group = await screen.findByRole("region", { name: "Locations" });
+      fireEvent.click(within(group).getByRole("button", { name: /Photos/ }));
+      await waitFor(() => expect(called(calls, "items_query").at(-1).filter.locations).toEqual([2]));
+      expect(screen.getByTestId("location")).toHaveTextContent("2");
+      fireEvent.click(within(group).getByRole("button", { name: "All locations" }));
+      await waitFor(() => expect(called(calls, "items_query").at(-1).filter.locations).toEqual([]));
+    });
+
+    it("updates a dot when the backend says a drive came or went", async () => {
+      let online = false;
+      const calls: Call[] = [];
+      mockIPC(
+        (cmd, args) => {
+          calls.push([cmd, args]);
+          if (cmd === "locations_list") return [{ ...usb, online }];
+          if (cmd === "items_query") return { items: [], next: null };
+          if (cmd === "scan_status") return [];
+          return "en-US";
+        },
+        { shouldMockEvents: true },
+      );
+      renderBrowse();
+      const group = await screen.findByRole("region", { name: "Locations" });
+      expect(within(group).getByRole("img")).toHaveAccessibleName("Offline");
+      online = true;
+      await act(async () => {
+        await emit("location-online-changed", { locations: [{ ...usb, online }] });
+      });
+      await waitFor(() => expect(within(group).getByRole("img")).toHaveAccessibleName("Online"));
+    });
+  });
+});

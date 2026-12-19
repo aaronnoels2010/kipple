@@ -268,6 +268,17 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - Scan progress is shown.
     - A 1M-row index scrolls smoothly.
   - **Notes from K-2.2:** queries under 3 characters use LIKE, which only folds ASCII case and keeps accents (`ça` misses `Ça va.txt`); add a folded name column if that matters. Common words are the slow search case (all matches sorted by name, ~80 ms at 1M); measure cold-cache and on slower machines, and consider a hybrid plan.
+  - **Notes:**
+    - **Result (M-series Mac, release, 1M Items in 2 Locations, warm cache):** every first page and deep page (page 5001) of `items.query` takes at most 14 ms with any filter and sort (most under 1 ms; unfiltered pages about 80 µs). Name search takes at most 165 ms: 10 to 30 ms sorted by size, date or last used, and 90 ms for a common word sorted by name; a two-letter search sorted by name is the slowest (LIKE scan, 165 ms). Run `cargo test -p kipple-index --release --test browse_benchmark -- --ignored --nocapture` (`KIPPLE_BENCH_INDEX=<file>` keeps the 1M-row index between runs). Not measured cold-cache or on slower disks.
+    - Schema version 4: new indexes `(size, id)`, `(modified_at, id)`, `(COALESCE(last_used_at, 0), id)` and partial ones for hidden and placeholder Items. Rows with no last-used time sort as 0 (the old end). The 1M-row index grew by about 80 MB.
+    - The status filter means hidden, online-only (placeholder) and offline. Active, Stale and Cleanup candidate need K-2.8 and the detectors; "show hidden" as a global setting is v1.
+    - No total count: a list knows only what it loaded, and the scroll bar grows as pages load (300 Items a page). Dragging the bar to the far end of a 1M list loads pages in order, so use sort and filters to get there. Memory for a fully scrolled 1M list is about 300 MB in the webview; add `maxPages` to the query if that matters.
+    - Filters are single choices (one type, one size band, one date band, one status) from native selects. Custom size and date ranges, multiple types, folder navigation and the column view are for later; the backend already takes lists and free ranges.
+    - A scan refetches the open list at most every 1.5 s through `index.changed`; the list keeps its loaded pages while it refetches them.
+    - Enter and Space do nothing yet (Enter opens in K-2.10, Space is Quick Look in K-3.4). There is no preview pane, context menu or multi-select yet.
+    - The failure codes `enrich_offline`, `enrich_index_failed` and `enrich_cancelled` are still only logged (enrich has no UI of its own). Scan codes have locale keys.
+    - `items.get` returns the details (extension, MIME type, origin, last-used source, dimensions, `taken_at` in milliseconds, camera); nothing shows them until the preview pane (K-3.x).
+    - Not verified by a click-through in the real app (tests use a mocked IPC and a layout-less DOM), so scroll smoothness is shown by the query timings and by the DOM holding only the rows on screen.
 - [ ] **K-2.10 Open & reveal** · S
   - **Done when:**
     - `items.open` asks for confirmation for executables, installers and scripts, and records an "opened in Kipple" last-used signal.

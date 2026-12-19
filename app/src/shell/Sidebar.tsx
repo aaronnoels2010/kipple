@@ -2,6 +2,7 @@
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { Wordmark } from "../components/Wordmark";
+import { SidebarLocations } from "../features/browse/SidebarLocations";
 import { type Section, section, SECTIONS, type SectionId } from "./sections";
 
 function NavItem({ item, active, onSelect }: { item: Section; active: boolean; onSelect: (id: SectionId) => void }) {
@@ -36,6 +37,7 @@ export function Sidebar({ current, onSelect }: { current: SectionId; onSelect: (
         {SECTIONS.filter((item) => item !== settings).map((item) => (
           <NavItem key={item.id} item={item} active={item.id === current} onSelect={onSelect} />
         ))}
+        <SidebarLocations onBrowse={() => onSelect("browse")} />
         <div className="mt-auto">
           <NavItem item={settings} active={settings.id === current} onSelect={onSelect} />
         </div>

@@ -10,6 +10,7 @@ import { type Coded, commands, type DefaultFolder, type LocationView } from "../
 import { Card } from "../components/Card";
 import { IconButton } from "../components/IconButton";
 import { Switch } from "../components/Switch";
+import { locationName } from "../features/browse/format";
 
 const DEFAULT_FOLDERS = [
   { folder: "desktop", label: "locations.folder.desktop" },
@@ -34,11 +35,6 @@ const ERRORS: Record<string, string> = {
   location_not_found: "locations.error.notFound",
   location_dialog_failed: "locations.error.dialogFailed",
 };
-
-/** The last part of a path, for display: "/Volumes/USB/Photos" → "Photos". */
-function folderName(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
-}
 
 type Result = { status: "ok" } | { status: "error"; error: Coded };
 const UNKNOWN: Coded = { code: "unknown", params: {} };
@@ -127,7 +123,7 @@ export function LocationsCard() {
           );
         })}
         {others.map((location) => {
-          const name = folderName(location.path);
+          const name = locationName(location);
           return (
             <li key={location.id} className="flex min-h-9 items-center justify-between gap-3">
               <span className="grid min-w-0">

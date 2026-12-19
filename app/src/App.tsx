@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FormattedMessage } from "react-intl";
 
 import { EmptyState } from "./components/EmptyState";
+import { BrowseProvider, useBrowseState } from "./features/browse/BrowseProvider";
+import { BrowseScreen } from "./features/browse/BrowseScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { CheatSheet } from "./shell/CheatSheet";
 import { section, type SectionId } from "./shell/sections";
@@ -18,7 +21,22 @@ interface Navigation {
 }
 
 export default function App() {
+  // One cache per app instance (tests render several apps).
+  const [client] = useState(
+    () => new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } }),
+  );
+  return (
+    <QueryClientProvider client={client}>
+      <BrowseProvider>
+        <Shell />
+      </BrowseProvider>
+    </QueryClientProvider>
+  );
+}
+
+function Shell() {
   useAppearance();
+  const { state: browse, update: updateBrowse } = useBrowseState();
   const [nav, setNav] = useState<Navigation>({ section: "overview", focusTitle: false });
   const [helpOpen, setHelpOpen] = useState(false);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -36,12 +54,26 @@ export default function App() {
     paused: helpOpen,
   });
 
+  // Typing in the search box shows the results, wherever the user was.
+  const onSearchChange = useCallback(
+    (search: string) => {
+      updateBrowse({ search });
+      if (search) setNav((n) => (n.section === "browse" ? n : { section: "browse", focusTitle: false }));
+    },
+    [updateBrowse],
+  );
+
   const { label, empty } = section(nav.section);
   return (
     <div className="grid h-screen grid-cols-[228px_1fr] bg-bg text-text">
       <Sidebar current={nav.section} onSelect={(id) => setNav({ section: id, focusTitle: false })} />
       <div className="flex min-h-0 min-w-0 flex-col">
-        <TopBar searchRef={searchRef} onHistory={() => goTo("history")} />
+        <TopBar
+          searchRef={searchRef}
+          search={browse.search}
+          onSearchChange={onSearchChange}
+          onHistory={() => goTo("history")}
+        />
         <main className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-6 py-[22px]">
           {/* Not interactive, so no focus ring: it's only focused to be announced. */}
           <h1
@@ -51,7 +83,9 @@ export default function App() {
           >
             <FormattedMessage id={label} />
           </h1>
-          {empty ? (
+          {nav.section === "browse" ? (
+            <BrowseScreen />
+          ) : empty ? (
             <div className="grid flex-1 place-content-center">
               <EmptyState
                 hen={empty.hen}

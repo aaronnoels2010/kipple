@@ -11,6 +11,10 @@ const BACKEND: Record<string, unknown> = {
   app_info: { version: "1.2.3", os: "macos" },
   get_appearance: { preference: "system", effective: "light" },
   get_locale: "en-US",
+  locations_list: [],
+  scan_status: [],
+  items_query: { items: [], next: null },
+  items_search: { items: [], next: null },
 };
 
 type Handler = (cmd: string, args: unknown) => unknown;
@@ -79,12 +83,13 @@ describe("App shell", () => {
     expect(screen.getByRole("main").querySelector('svg[data-state="happy"]')).not.toBeNull();
   });
 
-  it("gives every screen except Settings a hen empty state", () => {
+  it("gives every screen except Settings a hen empty state", async () => {
     mockBackend();
     renderApp();
     for (const name of ["Overview", "Browse", "Cleanup", "Rename", "Tidy", "History"]) {
       fireEvent.click(within(sidebar()).getByRole("button", { name }));
-      expect(screen.getByRole("main").querySelector("svg[data-state]"), name).not.toBeNull();
+      // Browse asks the backend first.
+      await waitFor(() => expect(screen.getByRole("main").querySelector("svg[data-state]"), name).not.toBeNull());
     }
     fireEvent.click(within(sidebar()).getByRole("button", { name: "Settings" }));
     expect(screen.getByRole("main").querySelector("svg[data-state]")).toBeNull();

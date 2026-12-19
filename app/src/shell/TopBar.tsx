@@ -7,8 +7,18 @@ import { IconButton } from "../components/IconButton";
 import { Kbd } from "../components/Kbd";
 import { shortcutLabel } from "./platform";
 
-/** The 56 px top bar (DESIGN.md §7): search and History. "Scan now" arrives with the scanner. */
-export function TopBar({ searchRef, onHistory }: { searchRef: Ref<HTMLInputElement>; onHistory: () => void }) {
+/** The 56 px top bar (DESIGN.md §7): search (by name, over the Browse list) and History. */
+export function TopBar({
+  searchRef,
+  search,
+  onSearchChange,
+  onHistory,
+}: {
+  searchRef: Ref<HTMLInputElement>;
+  search: string;
+  onSearchChange: (search: string) => void;
+  onHistory: () => void;
+}) {
   const intl = useIntl();
   const placeholder = intl.formatMessage({ id: "search.placeholder" });
   return (
@@ -20,6 +30,8 @@ export function TopBar({ searchRef, onHistory }: { searchRef: Ref<HTMLInputEleme
           type="search"
           aria-label={placeholder}
           placeholder={placeholder}
+          value={search}
+          onChange={(e) => onSearchChange(e.target.value)}
           className="h-[34px] w-full rounded-full border border-transparent bg-surface-2 ps-[34px] pe-[64px] text-text placeholder:text-muted hover:border-border-strong focus:border-focus"
         />
         <Kbd className="pointer-events-none absolute end-2">{shortcutLabel("K")}</Kbd>
