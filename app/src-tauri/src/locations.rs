@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
+use tauri_specta::Event;
 
 use crate::ipc::Coded;
 use crate::locations_store::{self, Stored};
@@ -67,7 +68,7 @@ impl DefaultFolder {
 }
 
 /// A Location as the UI shows it. `kind` is a stable code (`downloads`, `custom`, `external`…).
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 pub struct LocationView {
     pub id: u32,
     pub kind: String,
@@ -91,6 +92,13 @@ impl From<&Location> for LocationView {
             can_trash: l.caps.can_trash(),
         }
     }
+}
+
+/// Sent when a Location's volume was connected or disconnected (found by an online check):
+/// the Locations that changed, as they are now.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct LocationOnlineChanged {
+    pub locations: Vec<LocationView>,
 }
 
 /// What a [`LocationsState`] needs from its surroundings (the app, or a test).
@@ -353,11 +361,34 @@ async fn off_main_thread<T: Send + 'static>(
         .map_err(storage_failed)?
 }
 
+/// Checks every Location's online state; tells the UI which Locations flipped.
+pub fn refresh_and_notify(app: &AppHandle) -> Vec<LocationView> {
+    let state = app.state::<LocationsState>();
+    let before: Vec<(LocationId, bool)> =
+        state.locations().iter().map(|l| (l.id, l.online)).collect();
+    let views = state.refresh_online();
+    let changed: Vec<LocationView> = views
+        .iter()
+        .filter(|v| {
+            before
+                .iter()
+                .any(|(id, online)| id.0 == i64::from(v.id) && *online != v.online)
+        })
+        .cloned()
+        .collect();
+    if !changed.is_empty() {
+        let _ = LocationOnlineChanged { locations: changed }.emit(app);
+    }
+    views
+}
+
 /// Every Location, with its online state checked now.
 #[tauri::command]
 #[specta::specta]
 pub async fn locations_list(app: AppHandle) -> Result<Vec<LocationView>, Coded> {
-    off_main_thread(app, |state| Ok(state.refresh_online())).await
+    tauri::async_runtime::spawn_blocking(move || refresh_and_notify(&app))
+        .await
+        .map_err(storage_failed)
 }
 
 /// Adds one of the default user folders.

@@ -17,4 +17,7 @@ const COMMAND_NAMES: &[&str] = &[
     "scan_resume",
     "scan_cancel",
     "scan_status",
+    "items_query",
+    "items_search",
+    "items_get",
 ];

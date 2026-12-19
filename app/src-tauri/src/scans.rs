@@ -556,7 +556,14 @@ pub fn scan_status(scans: tauri::State<'_, Scans>) -> Vec<ScanView> {
 fn emitter(app: &AppHandle) -> Box<dyn Fn(Vec<ScanView>) + Send> {
     let app = app.clone();
     Box::new(move |scans| {
+        // What a scan wrote shows up in browse lists: tell them which Locations to refetch.
+        let location_ids = scans
+            .iter()
+            .filter(|s| matches!(s.phase, ScanPhase::Running | ScanPhase::Done))
+            .map(|s| s.location_id)
+            .collect();
         let _ = ScanProgress { scans }.emit(&app);
+        let _ = crate::items::IndexChanged { location_ids }.emit(&app);
     })
 }
 

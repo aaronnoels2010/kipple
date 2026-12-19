@@ -4,6 +4,7 @@
 
 mod appearance;
 mod ipc;
+mod items;
 mod locations;
 mod locations_store;
 mod logging;
@@ -79,6 +80,7 @@ pub fn run() {
             }
             let locations = locations::LocationsState::from_app(app.handle())?;
             app.manage(scans::Scans::from_app(app.handle(), &locations)?);
+            app.manage(items::Browse::new(locations.index_path()));
             app.manage(locations);
             let state = app.state::<AppearanceState>();
 
@@ -86,9 +88,7 @@ pub fn run() {
             // Online checks can be slow (a disconnected network share): after the window is up.
             let locations = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                locations
-                    .state::<locations::LocationsState>()
-                    .refresh_online();
+                locations::refresh_and_notify(&locations);
                 // Rescans are quick (S4): bring the index up to date with what happened while
                 // Kipple was closed.
                 scans::start(&locations, None);

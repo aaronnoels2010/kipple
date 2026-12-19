@@ -86,10 +86,15 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::scans::scan_resume,
             crate::scans::scan_cancel,
             crate::scans::scan_status,
+            crate::items::items_query,
+            crate::items::items_search,
+            crate::items::items_get,
         ])
         .events(tauri_specta::collect_events![
             crate::appearance::AppearanceChanged,
-            crate::scans::ScanProgress
+            crate::scans::ScanProgress,
+            crate::items::IndexChanged,
+            crate::locations::LocationOnlineChanged
         ])
         .typ::<Coded>()
 }

@@ -44,11 +44,19 @@ export const commands = {
 	scanCancel: () => __TAURI_INVOKE<void>("scan_cancel"),
 	/**  Every Location's current or last scan. */
 	scanStatus: () => __TAURI_INVOKE<ScanView[]>("scan_status"),
+	/**  A page of Items, filtered and sorted. */
+	itemsQuery: (filter: ItemsFilter, sort: SortSpec, page: PageRequest) => typedError<ItemsPage, Coded>(__TAURI_INVOKE("items_query", { filter, sort, page })),
+	/**  A page of Items whose name contains `text`, with the same filters and sorts. */
+	itemsSearch: (text: string, filter: ItemsFilter, sort: SortSpec, page: PageRequest) => typedError<ItemsPage, Coded>(__TAURI_INVOKE("items_search", { text, filter, sort, page })),
+	/**  One Item with everything known about it. */
+	itemsGet: (id: number) => typedError<ItemDetailView, Coded>(__TAURI_INVOKE("items_get", { id })),
 };
 
 /** Events */
 export const events = {
 	appearanceChanged: makeEvent<AppearanceChanged>("appearance-changed"),
+	indexChanged: makeEvent<IndexChanged>("index-changed"),
+	locationOnlineChanged: makeEvent<LocationOnlineChanged>("location-online-changed"),
 	scanProgress: makeEvent<ScanProgress>("scan-progress"),
 };
 
@@ -82,6 +90,83 @@ export type Coded = {
 /**  The default user folders Kipple offers (FUNCTIONAL_PLAN §1). */
 export type DefaultFolder = "desktop" | "downloads" | "documents" | "pictures" | "music" | "videos";
 
+/**
+ *  Sent when scans changed what the index holds: browse lists refetch (throttled, since a
+ *  scan reports ten times a second).
+ */
+export type IndexChanged = {
+	location_ids: number[],
+};
+
+/**  Everything known about one Item, for the details pane. */
+export type ItemDetailView = {
+	item: ItemView,
+	ext: string | null,
+	mime: string | null,
+	/**  Where the last-used time came from (`spotlight`, `recent_files`…). */
+	last_used_source: string | null,
+	origin_url: string | null,
+	width: number | null,
+	height: number | null,
+	/**  When a photo was taken, milliseconds since the epoch. */
+	taken_at: number | null,
+	camera_make: string | null,
+	camera_model: string | null,
+};
+
+/**
+ *  An Item as a list row. `path` is for display only: the UI never sends it back. Times are
+ *  milliseconds since the epoch.
+ */
+export type ItemView = {
+	id: number,
+	location_id: number,
+	path: string,
+	name: string,
+	/**  `file`, `dir`, `symlink` or `bundle`. */
+	kind: string,
+	size: number | null,
+	created: number | null,
+	modified: number | null,
+	last_used: number | null,
+	/**  A type category code (`images`, `pdfs`…). */
+	category: string,
+	is_hidden: boolean,
+	is_placeholder: boolean,
+	is_screenshot: boolean,
+	/**  Its Location's volume isn't connected. */
+	offline: boolean,
+};
+
+/**
+ *  Which Items to list. Empty lists and missing values don't filter. Times are milliseconds
+ *  since the epoch (what JavaScript dates use), sizes are bytes.
+ */
+export type ItemsFilter = {
+	locations?: number[],
+	/**  Type category codes (`images`, `pdfs`…). */
+	categories?: string[],
+	min_size: number | null,
+	max_size: number | null,
+	modified_from: number | null,
+	modified_to: number | null,
+	statuses?: StatusFilter[],
+};
+
+export type ItemsPage = {
+	items: ItemView[],
+	/**  Pass it back for the next page; `None` on the last. */
+	next: string | null,
+};
+
+/**
+ *  Sent when a Location's volume was connected or disconnected (found by an online check):
+ *  the Locations that changed, as they are now.
+ */
+export type LocationOnlineChanged = {
+	locations: LocationView[],
+};
+
 /**  A Location as the UI shows it. `kind` is a stable code (`downloads`, `custom`, `external`…). */
 export type LocationView = {
 	id: number,
@@ -92,6 +177,12 @@ export type LocationView = {
 	online: boolean,
 	in_sync_root: boolean,
 	can_trash: boolean,
+};
+
+/**  One page of a list: the cursor of the previous page (as the backend gave it), and a size. */
+export type PageRequest = {
+	cursor: string | null,
+	limit: number | null,
 };
 
 /**
@@ -122,6 +213,15 @@ export type ScanView = {
 	/**  Why it failed, as a code (`scan_offline`, `scan_index_failed`…). */
 	failure: string | null,
 };
+
+export type SortField = "name" | "size" | "modified" | "last_used";
+
+export type SortSpec = {
+	field: SortField,
+	descending: boolean,
+};
+
+export type StatusFilter = "hidden" | "placeholder" | "offline";
 
 export type Theme = "light" | "dark";
 

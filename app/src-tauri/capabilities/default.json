@@ -20,6 +20,9 @@
     "allow-scan-resume",
     "allow-scan-cancel",
     "allow-scan-status",
+    "allow-items-query",
+    "allow-items-search",
+    "allow-items-get",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]
