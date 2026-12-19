@@ -20,6 +20,7 @@ const COMMAND_NAMES: &[&str] = &[
     "items_query",
     "items_search",
     "items_get",
+    "items_cache_meta",
     "preview_open",
     "preview_thumbnail",
     "items_open",

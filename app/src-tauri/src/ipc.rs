@@ -85,6 +85,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::items::items_query,
             crate::items::items_search,
             crate::items::items_get,
+            crate::items::items_cache_meta,
             crate::preview::preview_open,
             crate::preview::preview_thumbnail,
             crate::open::items_open,

@@ -42,6 +42,20 @@ function item(id: number, name: string, extra: Partial<ItemView> = {}): ItemView
   };
 }
 
+const baseDetail = {
+  ext: "pdf",
+  mime: "application/pdf",
+  last_used_source: "spotlight",
+  origin_url: "https://example.org/files/invoice.pdf",
+  width: null,
+  height: null,
+  taken_at: null,
+  camera_make: null,
+  camera_model: null,
+  pages: null,
+  duration_seconds: null,
+};
+
 type Call = [string, any];
 
 /** A fake backend that records every call. `pages` answers items_query one page after the other. */
@@ -51,6 +65,10 @@ function backend({
   pages = [{ items: [], next: null }] as ItemsPage[],
   search = { items: [], next: null } as ItemsPage,
   open = (() => ({ opened: true, confirm: null })) as (args: any) => unknown,
+  detail = ((args: any) => ({ ...baseDetail, item: item(args.id, "invoice.pdf") })) as (args: any) => unknown,
+  preview = (() => ({ url: "kipple-preview://localhost/abc", kind: "image", mime: "image/png", size: 10 })) as (
+    args: any,
+  ) => unknown,
 } = {}) {
   const calls: Call[] = [];
   mockIPC(
@@ -62,6 +80,9 @@ function backend({
       if (cmd === "items_search") return search;
       if (cmd === "items_open") return open(args);
       if (cmd === "items_reveal") return null;
+      if (cmd === "items_get") return detail(args);
+      if (cmd === "preview_open") return preview(args);
+      if (cmd === "items_cache_meta") return null;
       if (cmd === "items_query") {
         const cursor = (args as any).page.cursor as string | null;
         return pages[cursor === null ? 0 : Number(cursor)] ?? { items: [], next: null };
@@ -474,6 +495,94 @@ describe("Browse", () => {
         await emit("location-online-changed", { locations: [{ ...usb, online }] });
       });
       await waitFor(() => expect(within(group).getByRole("img")).toHaveAccessibleName("Online"));
+    });
+  });
+
+  describe("quick look", () => {
+    const two = { pages: [{ items: [item(1, "invoice.pdf"), item(2, "notes.txt")], next: null }] };
+
+    it("Space shows the preview and the metadata of the selected Item, and Space or Escape hides them", async () => {
+      const calls = backend({
+        ...two,
+        detail: (args) => ({
+          ...baseDetail,
+          item: item(args.id, "invoice.pdf", { created: Date.UTC(2026, 0, 2), last_used: Date.UTC(2026, 1, 3) }),
+          pages: 12,
+          width: 640,
+          height: 480,
+          camera_make: "Acme",
+          camera_model: "X1",
+          duration_seconds: 93,
+        }),
+      });
+      renderBrowse();
+      const box = await list();
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      expect(screen.queryByRole("complementary", { name: "Quick look" })).toBeNull();
+      fireEvent.keyDown(box, { key: " " });
+      const panel = await screen.findByRole("complementary", { name: "Quick look" });
+      expect(called(calls, "preview_open")).toEqual([{ itemId: 1 }]);
+      const details = await within(panel).findByRole("region", { name: "File details" });
+      expect(details).toHaveTextContent("Size2.5 MB");
+      expect(details).toHaveTextContent("Created" + "Jan 2, 2026");
+      expect(details).toHaveTextContent("Downloaded fromhttps://example.org/files/invoice.pdf");
+      expect(details).toHaveTextContent("Last usedFeb 3, 2026");
+      expect(details).toHaveTextContent("(Spotlight)");
+      expect(details).toHaveTextContent("640 × 480");
+      expect(details).toHaveTextContent("CameraAcme X1");
+      expect(details).toHaveTextContent("Duration1:33");
+      expect(details).toHaveTextContent("Pages12");
+      // The origin is text, never a link the webview could follow.
+      expect(within(details).queryByRole("link")).toBeNull();
+      fireEvent.keyDown(box, { key: "Escape" });
+      expect(screen.queryByRole("complementary", { name: "Quick look" })).toBeNull();
+      fireEvent.keyDown(box, { key: " " });
+      await screen.findByRole("complementary", { name: "Quick look" });
+      fireEvent.keyDown(box, { key: " " });
+      expect(screen.queryByRole("complementary", { name: "Quick look" })).toBeNull();
+    });
+
+    it("follows the arrow keys from Item to Item", async () => {
+      const calls = backend(two);
+      renderBrowse();
+      const box = await list();
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: " " });
+      await screen.findByRole("complementary", { name: "Quick look" });
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      await waitFor(() => expect(called(calls, "preview_open")).toEqual([{ itemId: 1 }, { itemId: 2 }]));
+    });
+
+    it("says why there is no preview for a cloud-only or offline file, and still shows the details", async () => {
+      backend({
+        pages: [{ items: [item(1, "cloud.pdf", { is_placeholder: true, offline: true })], next: null }],
+        detail: (args) => ({ ...baseDetail, item: item(args.id, "cloud.pdf", { is_placeholder: true, offline: true }) }),
+        preview: () => {
+          throw { code: "preview_placeholder", params: {} };
+        },
+      });
+      renderBrowse();
+      const box = await list();
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: " " });
+      const panel = await screen.findByRole("complementary", { name: "Quick look" });
+      expect(await within(panel).findByText(/stored online only. Kipple doesn't download it to show a preview/)).toBeInTheDocument();
+      expect(await within(panel).findByText("The drive of this file isn't connected.")).toBeInTheDocument();
+    });
+
+    it("'Open in default app' goes through the same open flow as Enter", async () => {
+      const calls = backend({
+        ...two,
+        preview: () => {
+          throw { code: "preview_unsupported", params: {} };
+        },
+      });
+      renderBrowse();
+      const box = await list();
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: " " });
+      fireEvent.click(await screen.findByRole("button", { name: "Open in default app" }));
+      await waitFor(() => expect(called(calls, "items_open")).toEqual([{ id: 1, token: null }]));
     });
   });
 });

@@ -50,6 +50,8 @@ export const commands = {
 	itemsSearch: (text: string, filter: ItemsFilter, sort: SortSpec, page: PageRequest) => typedError<ItemsPage, Coded>(__TAURI_INVOKE("items_search", { text, filter, sort, page })),
 	/**  One Item with everything known about it. */
 	itemsGet: (id: number) => typedError<ItemDetailView, Coded>(__TAURI_INVOKE("items_get", { id })),
+	/**  Caches the page count or duration a preview found, in the Item's `meta_json`. */
+	itemsCacheMeta: (id: number, pages: number | null, durationSeconds: number | null) => typedError<null, Coded>(__TAURI_INVOKE("items_cache_meta", { id, pages, durationSeconds })),
 	/**
 	 *  `preview.open`: checks the Item and returns a token URL for it, or why it can't be
 	 *  previewed (a code the UI turns into text: `preview_placeholder`, `preview_offline`…).
@@ -207,6 +209,10 @@ export type ItemDetailView = {
 	taken_at: number | null,
 	camera_make: string | null,
 	camera_model: string | null,
+	/**  Pages of a PDF, cached by the preview (`items_cache_meta`). */
+	pages: number | null,
+	/**  Length of a recording in seconds, cached by the preview. */
+	duration_seconds: number | null,
 };
 
 /**

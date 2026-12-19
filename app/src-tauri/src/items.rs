@@ -121,6 +121,10 @@ pub struct ItemDetailView {
     pub taken_at: Option<f64>,
     pub camera_make: Option<String>,
     pub camera_model: Option<String>,
+    /// Pages of a PDF, cached by the preview (`items_cache_meta`).
+    pub pages: Option<f64>,
+    /// Length of a recording in seconds, cached by the preview.
+    pub duration_seconds: Option<f64>,
 }
 
 /// Sent when scans changed what the index holds: browse lists refetch (throttled, since a
@@ -176,6 +180,8 @@ impl From<ItemDetail> for ItemDetailView {
         let number = |key: &str| meta.get(key).and_then(serde_json::Value::as_f64);
         let text = |key: &str| meta.get(key).and_then(|v| v.as_str()).map(str::to_owned);
         Self {
+            pages: number("pages"),
+            duration_seconds: number("duration_seconds"),
             width: number("width"),
             height: number("height"),
             taken_at: meta
@@ -384,6 +390,23 @@ impl Browse {
     }
 }
 
+impl Browse {
+    /// Caches what a preview learned about an Item next to its other metadata. An unknown Item
+    /// is `item_not_found`; nothing is stored for one.
+    pub fn cache_meta(
+        &self,
+        id: u32,
+        pages: Option<u32>,
+        duration_seconds: Option<u32>,
+    ) -> Result<(), Coded> {
+        let found =
+            self.with(|db| db.merge_preview_meta(ItemId(i64::from(id)), pages, duration_seconds))?;
+        found
+            .then_some(())
+            .ok_or_else(|| Coded::new("item_not_found"))
+    }
+}
+
 /// Logged, never shown: the index is a cache.
 fn failed(error: impl std::fmt::Display) -> Coded {
     tracing::error!(error = %error, "browse query failed");
@@ -430,6 +453,18 @@ pub async fn items_search(
 #[specta::specta]
 pub async fn items_get(app: AppHandle, id: u32) -> Result<ItemDetailView, Coded> {
     off_runtime(app, move |b| b.get(id)).await
+}
+
+/// Caches the page count or duration a preview found, in the Item's `meta_json`.
+#[tauri::command]
+#[specta::specta]
+pub async fn items_cache_meta(
+    app: AppHandle,
+    id: u32,
+    pages: Option<u32>,
+    duration_seconds: Option<u32>,
+) -> Result<(), Coded> {
+    off_runtime(app, move |b| b.cache_meta(id, pages, duration_seconds)).await
 }
 
 #[cfg(test)]
@@ -714,6 +749,28 @@ mod tests {
         assert_eq!(detail.width, Some(4000.0));
         assert_eq!(detail.camera_make.as_deref(), Some("Acme"));
         assert_eq!(detail.ext.as_deref(), Some("jpg"));
+    }
+
+    #[test]
+    fn cached_preview_meta_shows_in_the_detail_and_keeps_the_exif() {
+        let (_dir, browse) = browse_with(&["photo.jpg"]);
+        let id = browse
+            .query(&ItemsFilter::default(), by_name(), &PageRequest::default())
+            .unwrap()
+            .items[0]
+            .id;
+        enrich_with_media(&browse.index, id);
+        browse.cache_meta(id, Some(12), Some(93)).unwrap();
+        let detail = browse.get(id).unwrap();
+        assert_eq!(
+            (detail.pages, detail.duration_seconds),
+            (Some(12.0), Some(93.0))
+        );
+        assert_eq!(detail.camera_make.as_deref(), Some("Acme"));
+        assert_eq!(
+            browse.cache_meta(9999, Some(1), None).unwrap_err().code,
+            "item_not_found"
+        );
     }
 
     /// Stores what an enricher would have found for the only Item (10 bytes, as built above).

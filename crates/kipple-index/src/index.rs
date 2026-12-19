@@ -545,6 +545,32 @@ impl IndexDb {
         Ok(changed > 0)
     }
 
+    /// Caches what a preview learned (page count of a PDF, duration of a recording) in
+    /// `meta_json`, next to what the enrichers wrote: only the keys given are set, the rest of
+    /// the object stays. A new scan or enrichment of the changed file replaces the whole
+    /// object, and the next preview writes these again. Returns whether the Item exists.
+    pub fn merge_preview_meta(
+        &self,
+        id: ItemId,
+        pages: Option<u32>,
+        duration_seconds: Option<u32>,
+    ) -> Result<bool> {
+        let mut found = false;
+        // One statement per key: a key not given is left out, not written as null. `json_set`
+        // makes a missing object; a stored value that isn't JSON is replaced.
+        for (value, path) in [(pages, "$.pages"), (duration_seconds, "$.duration_seconds")] {
+            if let Some(value) = value {
+                found |= self.conn.execute(
+                    "UPDATE item SET meta_json = json_set( \
+                         CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END, ?3, ?2) \
+                     WHERE id = ?1",
+                    params![id.0, value, path],
+                )? > 0;
+            }
+        }
+        Ok(found)
+    }
+
     /// How many Items of `location` have a last-used time: for benchmarks and diagnostics.
     pub fn count_last_used(&self, location: LocationId) -> Result<u64> {
         let count: i64 = self.conn.query_row(
@@ -796,6 +822,37 @@ mod tests {
                     .into_owned()
             })
             .collect()
+    }
+
+    #[test]
+    fn preview_meta_merges_into_what_the_enrichers_wrote() {
+        let db = db_with(&[item("a.pdf", 10)]);
+        let id = db.items_in(LocationId(1), Path::new(ROOT)).unwrap()[0]
+            .id
+            .unwrap();
+        let meta = |db: &IndexDb| -> Option<String> {
+            db.conn
+                .query_row("SELECT meta_json FROM item", [], |r| r.get(0))
+                .unwrap()
+        };
+        // No object yet: one is made.
+        assert!(db.merge_preview_meta(id, Some(7), None).unwrap());
+        assert_eq!(meta(&db).as_deref(), Some(r#"{"pages":7}"#));
+        // What an enricher wrote stays, and a key not given stays.
+        db.conn
+            .execute(
+                r#"UPDATE item SET meta_json = '{"width":640,"pages":7}'"#,
+                [],
+            )
+            .unwrap();
+        db.merge_preview_meta(id, None, Some(93)).unwrap();
+        assert_eq!(
+            meta(&db).as_deref(),
+            Some(r#"{"width":640,"pages":7,"duration_seconds":93}"#)
+        );
+        db.merge_preview_meta(id, Some(8), None).unwrap();
+        assert!(meta(&db).unwrap().contains(r#""pages":8"#));
+        assert!(!db.merge_preview_meta(ItemId(9999), Some(1), None).unwrap());
     }
 
     #[test]

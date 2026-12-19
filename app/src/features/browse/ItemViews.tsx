@@ -27,6 +27,8 @@ interface ViewProps {
   onSelect: (id: number) => void;
   onOpen: (id: number) => void;
   onReveal: (id: number) => void;
+  /** Space: toggle Quick Look for this Item. */
+  onQuickLook?: (id: number) => void;
   /** Whether more Items can be loaded, and how. */
   hasMore: boolean;
   loadMore: () => void;
@@ -60,7 +62,7 @@ function StatusMark({ item }: { item: ItemView }) {
 }
 
 /** The scrolling box with the keyboard handling both views share. */
-function useBrowseView({ items, selectedId, onSelect, onOpen, onReveal, hasMore, loadMore, columns, rowHeight }: ViewProps & { columns: number; rowHeight: number }) {
+function useBrowseView({ items, selectedId, onSelect, onOpen, onReveal, onQuickLook, hasMore, loadMore, columns, rowHeight }: ViewProps & { columns: number; rowHeight: number }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const selected = useMemo(() => items.findIndex((i) => i.id === selectedId), [items, selectedId]);
   const rows = Math.ceil(items.length / columns);
@@ -98,6 +100,10 @@ function useBrowseView({ items, selectedId, onSelect, onOpen, onReveal, hasMore,
     onReveal: (index) => {
       const item = items[index];
       if (item) onReveal(item.id);
+    },
+    onQuickLook: (index) => {
+      const item = items[index];
+      if (item) onQuickLook?.(item.id);
     },
   });
   return { scrollRef, virtualizer, visible, rows, onKeyDown, selected };

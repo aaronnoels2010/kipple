@@ -7,6 +7,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { Kbd } from "../../components/Kbd";
 import { useBrowseState } from "./BrowseProvider";
 import { ConfirmOpenDialog } from "./ConfirmOpenDialog";
+import { QuickLook } from "./QuickLook";
 import { ItemGrid, ItemList } from "./ItemViews";
 import { isFiltered, nextSort } from "./model";
 import { ScanStatus } from "./ScanStatus";
@@ -24,6 +25,7 @@ export function BrowseScreen() {
   const scans = useScans();
   const query = useItems(state);
   const [selectedId, setSelectedId] = useState<number>();
+  const [quickLook, setQuickLook] = useState(false);
   const opener = useOpenItem();
 
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
@@ -38,6 +40,7 @@ export function BrowseScreen() {
     onSelect: setSelectedId,
     onOpen: (id: number) => void opener.open(id),
     onReveal: (id: number) => void opener.reveal(id),
+    onQuickLook: () => setQuickLook((open) => !open),
     hasMore: Boolean(hasNextPage),
     loadMore,
     label: intl.formatMessage({ id: "browse.list" }),
@@ -79,7 +82,12 @@ export function BrowseScreen() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3">
+    <div
+      className="flex min-h-0 flex-1 flex-col gap-3"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && quickLook) setQuickLook(false);
+      }}
+    >
       <Toolbar />
       <ScanStatus scans={scans} locations={locations.data ?? []} />
       {opener.error && (
@@ -90,7 +98,12 @@ export function BrowseScreen() {
           </button>
         </p>
       )}
-      {body}
+      <div className="flex min-h-0 flex-1 gap-3">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">{body}</div>
+        {quickLook && selectedId !== undefined && (
+          <QuickLook itemId={selectedId} onOpenDefault={() => void opener.open(selectedId)} onClose={() => setQuickLook(false)} />
+        )}
+      </div>
       {selectedId !== undefined && (
         <div role="toolbar" aria-label={intl.formatMessage({ id: "open.actions" })} className="flex gap-2">
           <ActionButton icon={ExternalLink} label="open.action.open" keys="Enter" onClick={() => void opener.open(selectedId)} />

@@ -36,7 +36,7 @@ export function moveSelection(
 }
 
 /** Arrow keys (and Home, End, Page Up/Down) move the selection, Enter opens the selected Item and
- * R reveals it (K-2.10). Space is kept free for Quick Look (K-3.4). */
+ * R reveals it (K-2.10), Space toggles Quick Look (K-3.4). */
 export function useListNavigation({
   selected,
   count,
@@ -45,6 +45,7 @@ export function useListNavigation({
   select,
   onOpen,
   onReveal,
+  onQuickLook,
 }: {
   selected: number;
   count: number;
@@ -54,12 +55,15 @@ export function useListNavigation({
   select: (index: number) => void;
   onOpen: (index: number) => void;
   onReveal: (index: number) => void;
+  /** Space, for the selected Item. */
+  onQuickLook?: (index: number) => void;
 }) {
   return useCallback(
     (e: KeyboardEvent) => {
       if (e.altKey || e.ctrlKey || e.metaKey) return;
       if (e.key === " ") {
         e.preventDefault();
+        if (!e.repeat && selected >= 0) onQuickLook?.(selected);
         return;
       }
       if (e.key === "Enter" || e.key.toLowerCase() === "r") {
@@ -73,6 +77,6 @@ export function useListNavigation({
       e.preventDefault();
       select(next);
     },
-    [selected, count, columns, getPageRows, select, onOpen, onReveal],
+    [selected, count, columns, getPageRows, select, onOpen, onReveal, onQuickLook],
   );
 }

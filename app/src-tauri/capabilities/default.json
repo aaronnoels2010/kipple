@@ -23,6 +23,7 @@
     "allow-items-query",
     "allow-items-search",
     "allow-items-get",
+    "allow-items-cache-meta",
     "allow-preview-open",
     "allow-preview-thumbnail",
     "allow-items-open",
