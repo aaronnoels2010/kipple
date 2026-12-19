@@ -123,7 +123,7 @@ mod crate_trash {
             .parent()
             .and_then(|p| std::fs::canonicalize(p).ok())
             .zip(path.file_name())
-            .map(|(parent, name)| parent.join(name));
+            .map(|(parent, name)| kipple_core::paths::child(&parent, name));
         let mut found = trash::os_limited::list()
             .map_err(convert)?
             .into_iter()

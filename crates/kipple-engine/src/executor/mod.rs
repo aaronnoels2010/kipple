@@ -861,7 +861,8 @@ fn temp_name(from: &Path, plan_id: &str, seq: usize) -> PathBuf {
         .filter(char::is_ascii_alphanumeric)
         .take(12)
         .collect();
-    from.with_file_name(format!(".kipple-case-{tag}-{seq}"))
+    let dir = from.parent().unwrap_or(from);
+    kipple_core::paths::child(dir, format!(".kipple-case-{tag}-{seq}").as_ref())
 }
 
 /// Counts by operation while a batch runs.
