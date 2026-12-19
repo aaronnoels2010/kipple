@@ -1,0 +1,106 @@
+# Spike S5 (K-3.5): which video codecs does WebKitGTK play on Linux?
+# Manual only: Actions → "Spike S5 · WebKitGTK codecs" → Run workflow.
+name: Spike S5 · WebKitGTK codecs
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  clips:
+    name: make clips
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Encode the test clips (2 s, 320x240, 30 fps, no audio)
+        run: |
+          mkdir clips
+          src="testsrc2=size=320x240:rate=30:duration=2"
+          ffmpeg -loglevel error -f lavfi -i "$src" -an -c:v libx264 -profile:v main -pix_fmt yuv420p clips/h264.mp4
+          ffmpeg -loglevel error -f lavfi -i "$src" -an -c:v libx265 -tag:v hvc1 -pix_fmt yuv420p clips/hevc.mp4
+          ffmpeg -loglevel error -f lavfi -i "$src" -an -c:v libvpx-vp9 -pix_fmt yuv420p clips/vp9.webm
+          ls -l clips
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s5-clips
+          path: clips
+
+  probe:
+    name: ${{ matrix.image }}
+    needs: clips
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:24.04
+            family: debian
+          - image: fedora:latest
+            family: fedora
+    env:
+      # No kernel sandbox or GPU inside a container: software rendering is enough to decode.
+      WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: "1"
+      WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      # A bare container has no git: install it so checkout fetches the repository.
+      - name: Install git
+        run: |
+          if [ "${{ matrix.family }}" = debian ]; then
+            apt-get update && apt-get install -y git ca-certificates
+          else
+            dnf install -y git
+          fi
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: s5-clips
+          path: clips
+      - name: Install WebKitGTK and the stock GStreamer plugins
+        run: |
+          if [ "${{ matrix.family }}" = debian ]; then
+            apt-get install -y libwebkit2gtk-4.1-0 gir1.2-webkit2-4.1 gir1.2-gtk-3.0 python3-gi \
+              xvfb dbus-x11 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+          else
+            dnf install -y webkit2gtk4.1 gtk3 python3-gobject xorg-x11-server-Xvfb dbus-x11 \
+              gstreamer1-plugins-base gstreamer1-plugins-good
+          fi
+      - name: Probe with the stock plugins
+        run: |
+          xvfb-run -a dbus-run-session -- python3 spikes/s5-webkitgtk-codecs/probe.py clips | tee stock.json
+      - name: Install the extra codec plugins
+        continue-on-error: true
+        run: |
+          if [ "${{ matrix.family }}" = debian ]; then
+            apt-get install -y gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly
+          else
+            dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+            dnf install -y gstreamer1-plugin-libav gstreamer1-plugins-bad-freeworld gstreamer1-plugins-ugly
+          fi
+      - name: Probe with the extra plugins
+        run: |
+          xvfb-run -a dbus-run-session -- python3 spikes/s5-webkitgtk-codecs/probe.py clips | tee extra.json
+      - name: Summary
+        run: |
+          {
+            echo "### ${{ matrix.image }}"
+            echo '```json'
+            echo "stock:"; cat stock.json
+            echo "extra:"; cat extra.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s5-${{ matrix.family }}
+          path: |
+            stock.json
+            extra.json
