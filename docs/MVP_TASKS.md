@@ -347,6 +347,7 @@ The safety foundation. **This slice gets the most thorough tests.**
     - **Plans are re-validated at apply time.**
     - Plans expire.
     - The frontend can only refer to item IDs and tokens.
+  - **Notes from CI on Windows:** the real `Facts::resolve_parent` must put the final name back with `kipple_core::paths::child`, never `Path::join`: on Windows `join("a:b")` is drive `a:`, so the name would leave its folder.
 - [ ] **K-4.5 Executor** · L
   - **Done when:**
     - Batches are **write-ahead**: all entries are pending before the first operation.

@@ -26,22 +26,6 @@ impl Source {
     }
 }
 
-/// `name` in the folder `dir`, appended as text. `Path::join` would let a name with a root or a
-/// drive (`/x`, or `a:b` on Windows) replace `dir`; this way the destination stays in the folder
-/// and the name rules refuse the name.
-fn child(dir: &Path, name: &str) -> PathBuf {
-    let mut path = dir.as_os_str().to_owned();
-    let ends_in_separator = path
-        .as_encoded_bytes()
-        .last()
-        .is_some_and(|&b| std::path::is_separator(char::from(b)));
-    if !ends_in_separator {
-        path.push(std::path::MAIN_SEPARATOR_STR);
-    }
-    path.push(name);
-    path.into()
-}
-
 /// An absolute path in every variant: the plan store turns item IDs and destination tokens into
 /// paths before building a plan (ADR-0007).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,7 +117,10 @@ impl Operation {
     pub fn destination(&self) -> Option<PathBuf> {
         match self {
             Self::Move { to, .. } => Some(to.clone()),
-            Self::Rename { from, new_name } => from.path().parent().map(|dir| child(dir, new_name)),
+            Self::Rename { from, new_name } => from
+                .path()
+                .parent()
+                .map(|dir| crate::paths::child(dir, new_name.as_ref())),
             Self::CreateDir { path } => Some(path.clone()),
             Self::Trash { .. } | Self::RemoveEmptyDir { .. } => None,
         }

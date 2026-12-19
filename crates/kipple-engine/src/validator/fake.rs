@@ -75,7 +75,7 @@ impl Facts for FakeFacts {
             .iter()
             .find_map(|(link, real)| parent.strip_prefix(link).ok().map(|rest| real.join(rest)))
             .unwrap_or_else(|| parent.to_path_buf());
-        Some(real.join(path.file_name()?))
+        Some(kipple_core::paths::child(&real, path.file_name()?))
     }
 
     fn is_protected(&self, path: &Path) -> bool {

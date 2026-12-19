@@ -38,6 +38,22 @@ pub fn from_bytes(bytes: &[u8]) -> PathBuf {
     std::ffi::OsString::from_wide(&units).into()
 }
 
+/// `name` in the folder `dir`, appended as text. `Path::join` lets a name with a root or a drive
+/// (`/x`, or `a:b` on Windows) replace `dir`; this way the result stays in the folder and the
+/// name rules see (and refuse) the name.
+pub fn child(dir: &Path, name: &OsStr) -> PathBuf {
+    let mut path = dir.as_os_str().to_owned();
+    let ends_in_separator = path
+        .as_encoded_bytes()
+        .last()
+        .is_some_and(|&b| std::path::is_separator(char::from(b)));
+    if !ends_in_separator {
+        path.push(std::path::MAIN_SEPARATOR_STR);
+    }
+    path.push(name);
+    path.into()
+}
+
 /// Whether `path` is `root` or lies inside it, compared component by component, ignoring case
 /// when `case_sensitive` is false.
 ///
