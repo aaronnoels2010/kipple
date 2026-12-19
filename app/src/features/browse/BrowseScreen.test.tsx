@@ -253,6 +253,38 @@ describe("Browse", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
+  it("closes the confirmation with Escape and opens nothing", async () => {
+    const calls = backend({
+      pages: [{ items: [item(1, "run.sh")], next: null }],
+      open: () => ({ opened: false, confirm: { token: "t", risk: "script", name: "run.sh", placeholder: false } }),
+    });
+    renderBrowse();
+    const box = await list();
+    box.focus();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(called(calls, "items_open")).toHaveLength(1);
+  });
+
+  it("ignores Enter and R when held down or combined with a modifier", async () => {
+    const calls = backend({ pages: [{ items: [item(1, "a.txt")], next: null }] });
+    renderBrowse();
+    const box = await list();
+    box.focus();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter", repeat: true });
+    fireEvent.keyDown(box, { key: "r", repeat: true });
+    for (const mod of ["ctrlKey", "metaKey", "altKey", "shiftKey"]) {
+      fireEvent.keyDown(box, { key: "Enter", [mod]: true });
+      fireEvent.keyDown(box, { key: "r", [mod]: true });
+    }
+    await new Promise((r) => setTimeout(r, 20));
+    expect(called(calls, "items_open")).toEqual([]);
+    expect(called(calls, "items_reveal")).toEqual([]);
+  });
+
   it("opens nothing when the user cancels", async () => {
     const calls = backend({
       pages: [{ items: [item(1, "run.sh")], next: null }],

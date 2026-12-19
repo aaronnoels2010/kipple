@@ -3,6 +3,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { FormattedMessage } from "react-intl";
 
 import type { OpenConfirmation } from "../../bindings";
+import { Modal } from "../../components/Modal";
 
 const BUTTON = "inline-flex h-[34px] items-center rounded-md border px-3.5 font-semibold shadow-1";
 
@@ -17,13 +18,7 @@ export function ConfirmOpenDialog({
   onCancel: () => void;
 }) {
   return (
-    <Dialog.Root open={request !== undefined} onOpenChange={(open) => !open && onCancel()}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-bg/70 backdrop-blur-sm" />
-        <Dialog.Content
-          aria-describedby="open-confirm-body"
-          className="fixed top-1/2 left-1/2 w-[min(440px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border bg-surface p-[22px] text-text shadow-3"
-        >
+    <Modal open={request !== undefined} onOpenChange={(open) => !open && onCancel()} width={440} aria-describedby="open-confirm-body">
           <Dialog.Title className="font-display text-xl font-semibold font-soft">
             <FormattedMessage id="open.confirm.title" values={{ risk: request?.risk ?? "" }} />
           </Dialog.Title>
@@ -46,8 +41,6 @@ export function ConfirmOpenDialog({
               <FormattedMessage id="open.confirm.open" />
             </button>
           </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    </Modal>
   );
 }

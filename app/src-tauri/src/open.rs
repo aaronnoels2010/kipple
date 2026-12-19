@@ -21,7 +21,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
-use kipple_core::item::{ItemId, ItemKind};
+use kipple_core::item::ItemId;
 use kipple_core::location::Location;
 use kipple_core::open_risk::open_risk;
 use kipple_core::time::Timestamp;
@@ -73,7 +73,29 @@ impl Launcher for OsLauncher {
     }
 }
 
+/// What identifies the file a confirmation was given for: replacing it changes this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fingerprint {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    inode: u64,
+}
+
+fn fingerprint(path: &Path) -> Option<Fingerprint> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some(Fingerprint {
+        len: meta.len(),
+        modified: meta.modified().ok(),
+        inode,
+    })
+}
+
 struct Pending {
+    file: Option<Fingerprint>,
     token: String,
     item: u32,
     issued: Instant,
@@ -86,23 +108,28 @@ pub struct OpenState {
 }
 
 impl OpenState {
-    fn issue(&self, item: u32) -> String {
+    fn issue(&self, item: u32, file: Option<Fingerprint>) -> String {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("the OS random source is available");
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = Some(Pending {
             token: token.clone(),
             item,
+            file,
             issued: Instant::now(),
         });
         token
     }
 
-    /// Spends the token if it is the pending one, for this Item and still fresh.
-    fn redeem(&self, item: u32, token: &str) -> bool {
+    /// Spends the token if it is the pending one, for this Item and this unchanged file, and still
+    /// fresh.
+    fn redeem(&self, item: u32, file: Option<Fingerprint>, token: &str) -> bool {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let valid = pending.as_ref().is_some_and(|p| {
-            p.item == item && p.token == token && p.issued.elapsed() < TOKEN_LIFETIME
+            p.item == item
+                && p.file == file
+                && p.token == token
+                && p.issued.elapsed() < TOKEN_LIFETIME
         });
         if valid {
             *pending = None;
@@ -142,6 +169,20 @@ fn resolve(browse: &Browse, locations: &[Location], id: u32) -> Result<Target, C
     })
 }
 
+/// The first bytes of the file, to tell a program or a script whatever its name. A cloud-only
+/// placeholder is not read: that would download it.
+fn read_head(path: &Path, placeholder: bool) -> Vec<u8> {
+    use std::io::Read;
+    if placeholder {
+        return Vec::new();
+    }
+    let mut head = Vec::new();
+    if let Ok(file) = std::fs::File::open(path) {
+        let _ = file.take(512).read_to_end(&mut head);
+    }
+    head
+}
+
 #[cfg(unix)]
 fn has_execute_bit(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
@@ -175,15 +216,17 @@ pub fn open_item(
         &item.name,
         item.category,
         target.mime.as_deref(),
-        item.kind != ItemKind::Dir && has_execute_bit(&item.path),
+        || read_head(&item.path, item.is_placeholder),
+        || has_execute_bit(&item.path),
     );
+    let file = fingerprint(&item.path);
     if let Some(risk) = risk
-        && !token.is_some_and(|t| state.redeem(id, t))
+        && !token.is_some_and(|t| state.redeem(id, file, t))
     {
         return Ok(OpenOutcome {
             opened: false,
             confirm: Some(OpenConfirmation {
-                token: state.issue(id),
+                token: state.issue(id, file),
                 risk: risk.code().to_string(),
                 name: item.name.clone(),
                 placeholder: item.is_placeholder,
@@ -262,7 +305,7 @@ mod tests {
 
     use kipple_core::category::TypeCategory;
     use kipple_core::identity::{ContentStamp, Identity, VolumeId};
-    use kipple_core::item::Item;
+    use kipple_core::item::{Item, ItemKind};
     use kipple_core::location::{
         LocationId, LocationKind, StorageKind, TrashSupport, UserFolder, VolumeCaps,
     };
@@ -479,13 +522,52 @@ mod tests {
     }
 
     #[test]
+    fn a_file_replaced_after_the_question_asks_again() {
+        let f = fixture(&["Setup.exe"]);
+        let (state, launcher) = (OpenState::default(), Recorder::default());
+        let id = id_of(&f, "Setup.exe");
+        let request = open(&f, &state, &launcher, id, None)
+            .unwrap()
+            .confirm
+            .unwrap();
+        std::fs::write(f.root.join("Setup.exe"), b"something else entirely").unwrap();
+        let again = open(&f, &state, &launcher, id, Some(&request.token)).unwrap();
+        assert!(!again.opened, "the confirmed file is not the one on disk");
+        assert_eq!(launcher.count(), 0);
+        let fresh = again.confirm.unwrap();
+        assert!(
+            open(&f, &state, &launcher, id, Some(&fresh.token))
+                .unwrap()
+                .opened
+        );
+    }
+
+    #[test]
+    fn the_first_bytes_are_read_at_open_time() {
+        let f = fixture(&["notes.txt", "photo.jpg"]);
+        let (state, launcher) = (OpenState::default(), Recorder::default());
+        let (txt, jpg) = (id_of(&f, "notes.txt"), id_of(&f, "photo.jpg"));
+        std::fs::write(f.root.join("notes.txt"), b"#!/bin/sh\nrm -rf x\n").unwrap();
+        std::fs::write(f.root.join("photo.jpg"), b"MZ\x90\x00").unwrap();
+        let risk = |id| {
+            open(&f, &state, &launcher, id, None)
+                .unwrap()
+                .confirm
+                .map(|c| c.risk)
+        };
+        assert_eq!(risk(txt).as_deref(), Some("script"));
+        assert_eq!(risk(jpg).as_deref(), Some("executable"));
+        assert_eq!(launcher.count(), 0);
+    }
+
+    #[test]
     fn a_token_expires() {
         let state = OpenState::default();
-        let token = state.issue(7);
+        let token = state.issue(7, None);
         state.pending.lock().unwrap().as_mut().unwrap().issued = Instant::now()
             .checked_sub(TOKEN_LIFETIME + Duration::from_secs(1))
             .unwrap();
-        assert!(!state.redeem(7, &token));
+        assert!(!state.redeem(7, None, &token));
     }
 
     #[test]

@@ -504,7 +504,6 @@ impl IndexDb {
         Ok(applied)
     }
 
-    /// How many Items of `location` have a last-used time: for benchmarks and diagnostics.
     /// Records one use of an Item (K-2.10: "opened in Kipple") with the same rule as enrichment:
     /// only a newer time replaces what is stored. Returns whether the Item changed.
     pub fn record_last_used(&self, id: ItemId, signal: LastUsedSignal) -> Result<bool> {
@@ -516,6 +515,7 @@ impl IndexDb {
         Ok(changed > 0)
     }
 
+    /// How many Items of `location` have a last-used time: for benchmarks and diagnostics.
     pub fn count_last_used(&self, location: LocationId) -> Result<u64> {
         let count: i64 = self.conn.query_row(
             "SELECT count(*) FROM item WHERE location_id = ?1 AND last_used_at IS NOT NULL",

@@ -3,6 +3,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import { FormattedMessage, useIntl } from "react-intl";
 
+import { Modal } from "../components/Modal";
 import { IconButton } from "../components/IconButton";
 import { Kbd } from "../components/Kbd";
 import { currentOs, shortcutLabel } from "./platform";
@@ -31,13 +32,7 @@ export function CheatSheet({ open, onOpenChange }: { open: boolean; onOpenChange
   ];
 
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-bg/70 backdrop-blur-sm" />
-        <Dialog.Content
-          aria-describedby={undefined}
-          className="fixed top-1/2 left-1/2 max-h-[85vh] w-[min(440px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-auto rounded-xl border border-border bg-surface p-[22px] text-text shadow-3"
-        >
+    <Modal open={open} onOpenChange={onOpenChange} width={440} aria-describedby={undefined}>
           <div className="mb-4 flex items-start justify-between gap-4">
             <Dialog.Title className="font-display text-xl font-semibold font-soft">
               <FormattedMessage id="shortcuts.title" />
@@ -58,8 +53,6 @@ export function CheatSheet({ open, onOpenChange }: { open: boolean; onOpenChange
               </div>
             ))}
           </dl>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    </Modal>
   );
 }
