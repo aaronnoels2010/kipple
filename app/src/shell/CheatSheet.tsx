@@ -16,7 +16,9 @@ export function CheatSheet({ open, onOpenChange }: { open: boolean; onOpenChange
   const rows: [keys: string[], action: string][] = [
     [[shortcutLabel("K")], t("shortcuts.search")],
     [[t("key.space")], t("shortcuts.quickLook")],
-    [["Enter", "F2"], t("shortcuts.rename")],
+    [["Enter"], t("shortcuts.open")],
+    [["R"], t("shortcuts.reveal", { os })],
+    [["F2"], t("shortcuts.rename")],
     [[shortcutLabel("A")], t("shortcuts.selectAll")],
     [[os === "macos" ? "⌫" : t("key.delete")], t("shortcuts.trash", { os })],
     [["K"], t("shortcuts.keep")],

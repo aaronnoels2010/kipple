@@ -50,6 +50,7 @@ function backend({
   scans = [] as ScanView[],
   pages = [{ items: [], next: null }] as ItemsPage[],
   search = { items: [], next: null } as ItemsPage,
+  open = (() => ({ opened: true, confirm: null })) as (args: any) => unknown,
 } = {}) {
   const calls: Call[] = [];
   mockIPC(
@@ -59,6 +60,8 @@ function backend({
       if (cmd === "locations_list") return locations;
       if (cmd === "scan_status") return scans;
       if (cmd === "items_search") return search;
+      if (cmd === "items_open") return open(args);
+      if (cmd === "items_reveal") return null;
       if (cmd === "items_query") {
         const cursor = (args as any).page.cursor as string | null;
         return pages[cursor === null ? 0 : Number(cursor)] ?? { items: [], next: null };
@@ -187,7 +190,7 @@ describe("Browse", () => {
     expect(search.filter.categories).toEqual(["images"]);
   });
 
-  it("selects with the arrow keys, and leaves Enter and Space alone", async () => {
+  it("selects with the arrow keys, and leaves Space alone", async () => {
     backend({ pages: [{ items: [item(1, "a.txt"), item(2, "b.txt"), item(3, "c.txt")], next: null }] });
     renderBrowse();
     const box = await list();
@@ -202,10 +205,83 @@ describe("Browse", () => {
     expect(box).toHaveAttribute("aria-activedescendant", "item-1");
     fireEvent.keyDown(box, { key: "End" });
     expect(box).toHaveAttribute("aria-activedescendant", "item-3");
-    // Enter opens in K-2.10, Space is Quick Look (K-3.4): neither does anything here.
-    fireEvent.keyDown(box, { key: "Enter" });
+    // Space is Quick Look (K-3.4): nothing yet.
     expect(fireEvent.keyDown(box, { key: " " })).toBe(false); // default prevented: no page scroll
     expect(box).toHaveAttribute("aria-activedescendant", "item-3");
+  });
+
+  it("opens the selected Item with Enter, sending only its ID, and reveals it with R", async () => {
+    const calls = backend({ pages: [{ items: [item(1, "a.txt"), item(2, "b.txt")], next: null }] });
+    renderBrowse();
+    const box = await list();
+    box.focus();
+    fireEvent.keyDown(box, { key: "Enter" }); // nothing selected yet
+    expect(called(calls, "items_open")).toEqual([]);
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    await waitFor(() => expect(called(calls, "items_open")).toEqual([{ id: 2, token: null }]));
+    fireEvent.keyDown(box, { key: "r" });
+    await waitFor(() => expect(called(calls, "items_reveal")).toEqual([{ id: 2 }]));
+    fireEvent.doubleClick(rows()[0]!);
+    await waitFor(() => expect(called(calls, "items_open")).toHaveLength(2));
+    fireEvent.click(screen.getByRole("button", { name: /Show in folder/ }));
+    await waitFor(() => expect(called(calls, "items_reveal")).toHaveLength(2));
+  });
+
+  it("asks before opening what the backend flags, and confirms with its token", async () => {
+    const answers = [
+      { opened: false, confirm: { token: "t-1", risk: "installer", name: "Setup.exe", placeholder: true } },
+      { opened: true, confirm: null },
+    ];
+    const calls = backend({
+      pages: [{ items: [item(1, "Setup.exe", { category: "installers" })], next: null }],
+      open: () => answers.shift(),
+    });
+    renderBrowse();
+    const box = await list();
+    box.focus();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    const dialog = await screen.findByRole("dialog", { name: "Open this installer?" });
+    expect(dialog).toHaveTextContent("Setup.exe is an installer");
+    expect(dialog).toHaveTextContent("downloads it first");
+    expect(called(calls, "items_open")).toHaveLength(1);
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open anyway" }));
+    await waitFor(() => expect(called(calls, "items_open")[1]).toEqual({ id: 1, token: "t-1" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("opens nothing when the user cancels", async () => {
+    const calls = backend({
+      pages: [{ items: [item(1, "run.sh")], next: null }],
+      open: () => ({ opened: false, confirm: { token: "t", risk: "script", name: "run.sh", placeholder: false } }),
+    });
+    renderBrowse();
+    const box = await list();
+    box.focus();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(called(calls, "items_open")).toHaveLength(1);
+  });
+
+  it("says why an Item could not be opened", async () => {
+    backend({
+      pages: [{ items: [item(1, "a.txt")], next: null }],
+      open: () => {
+        throw { code: "item_missing", params: {} };
+      },
+    });
+    renderBrowse();
+    const box = await list();
+    box.focus();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("alert")).toHaveTextContent("This file is gone");
   });
 
   it("switches to a grid with the same selection keys", async () => {

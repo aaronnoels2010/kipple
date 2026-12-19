@@ -91,6 +91,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::items::items_get,
             crate::preview::preview_open,
             crate::preview::preview_thumbnail,
+            crate::open::items_open,
+            crate::open::items_reveal,
         ])
         .events(tauri_specta::collect_events![
             crate::appearance::AppearanceChanged,

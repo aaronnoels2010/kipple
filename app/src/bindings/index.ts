@@ -68,6 +68,9 @@ export const commands = {
 	/**  In bytes (`f64`: specta has no 64-bit integers). */
 	size: number | null,
 } | null, Coded>(__TAURI_INVOKE("preview_thumbnail", { itemId, size })),
+	/**  `Some(token)` confirms a request an earlier call returned. */
+	itemsOpen: (id: number, token: string | null) => typedError<OpenOutcome, Coded>(__TAURI_INVOKE("items_open", { id, token })),
+	itemsReveal: (id: number) => typedError<null, Coded>(__TAURI_INVOKE("items_reveal", { id })),
 };
 
 /** Events */
@@ -195,6 +198,23 @@ export type LocationView = {
 	online: boolean,
 	in_sync_root: boolean,
 	can_trash: boolean,
+};
+
+/**  What the UI asks the user before a risky open. */
+export type OpenConfirmation = {
+	/**  Send this back with `items_open` to confirm. Valid once, for this Item only. */
+	token: string,
+	/**  `executable`, `installer` or `script`. */
+	risk: string,
+	name: string,
+	/**  Opening it first downloads it from the cloud. */
+	placeholder: boolean,
+};
+
+export type OpenOutcome = {
+	opened: boolean,
+	/**  Set when nothing was opened because the user has to confirm first. */
+	confirm: OpenConfirmation | null,
 };
 
 /**  One page of a list: the cursor of the previous page (as the backend gave it), and a size. */

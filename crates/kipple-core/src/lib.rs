@@ -11,6 +11,7 @@ pub mod item;
 pub mod journal;
 pub mod location;
 pub mod names;
+pub mod open_risk;
 pub mod path_serde;
 pub mod paths;
 pub mod plan;

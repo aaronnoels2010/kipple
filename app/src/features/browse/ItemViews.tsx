@@ -24,6 +24,8 @@ interface ViewProps {
   items: ItemView[];
   selectedId: number | undefined;
   onSelect: (id: number) => void;
+  onOpen: (id: number) => void;
+  onReveal: (id: number) => void;
   /** Whether more Items can be loaded, and how. */
   hasMore: boolean;
   loadMore: () => void;
@@ -52,7 +54,7 @@ function StatusMark({ item }: { item: ItemView }) {
 }
 
 /** The scrolling box with the keyboard handling both views share. */
-function useBrowseView({ items, selectedId, onSelect, hasMore, loadMore, columns, rowHeight }: ViewProps & { columns: number; rowHeight: number }) {
+function useBrowseView({ items, selectedId, onSelect, onOpen, onReveal, hasMore, loadMore, columns, rowHeight }: ViewProps & { columns: number; rowHeight: number }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const selected = useMemo(() => items.findIndex((i) => i.id === selectedId), [items, selectedId]);
   const rows = Math.ceil(items.length / columns);
@@ -82,6 +84,14 @@ function useBrowseView({ items, selectedId, onSelect, hasMore, loadMore, columns
     select: (index) => {
       const item = items[index];
       if (item) onSelect(item.id);
+    },
+    onOpen: (index) => {
+      const item = items[index];
+      if (item) onOpen(item.id);
+    },
+    onReveal: (index) => {
+      const item = items[index];
+      if (item) onReveal(item.id);
     },
   });
   return { scrollRef, virtualizer, visible, rows, onKeyDown, selected };
@@ -141,7 +151,7 @@ function SortHeader({ field, label, sort, onSort, className = "" }: { field: Sor
 export function ItemList(props: ViewProps & { sort: SortSpec; onSort: (field: SortField) => void }) {
   const intl = useIntl();
   const { scrollRef, virtualizer, visible, onKeyDown, selected } = useBrowseView({ ...props, columns: 1, rowHeight: ROW_HEIGHT });
-  const { items, selectedId, onSelect, sort, onSort, label } = props;
+  const { items, selectedId, onSelect, onOpen, sort, onSort, label } = props;
   const headers = SORT_FIELDS;
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1.5">
@@ -168,6 +178,7 @@ export function ItemList(props: ViewProps & { sort: SortSpec; onSort: (field: So
               role="option"
               aria-selected={active}
               onClick={() => onSelect(item.id)}
+              onDoubleClick={() => onOpen(item.id)}
               title={item.path}
               className={`absolute inset-x-0 grid ${COLUMNS} items-center gap-3 border-b border-border px-3 ${
                 active ? "bg-yolk-soft" : "hover:bg-surface-2"
@@ -196,7 +207,7 @@ export function ItemGrid(props: ViewProps) {
   const width = useElementWidth(widthRef);
   const columns = Math.max(1, Math.floor((width - 2) / TILE_WIDTH));
   const { scrollRef, virtualizer, visible, onKeyDown, selected } = useBrowseView({ ...props, columns, rowHeight: TILE_HEIGHT });
-  const { items, selectedId, onSelect, label } = props;
+  const { items, selectedId, onSelect, onOpen, label } = props;
   return (
     <div ref={widthRef} className="flex min-h-0 flex-1 flex-col">
       <Scroller
@@ -222,6 +233,7 @@ export function ItemGrid(props: ViewProps) {
                   role="option"
                   aria-selected={active}
                   onClick={() => onSelect(item.id)}
+              onDoubleClick={() => onOpen(item.id)}
                   title={item.path}
                   className={`m-1 flex w-[140px] flex-col items-center justify-center gap-1.5 rounded-md border px-2 py-2 text-center ${
                     active ? "border-yolk bg-yolk-soft" : "border-transparent hover:bg-surface-2"

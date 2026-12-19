@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use kipple_core::category::{TypeCategory, extension_of};
-use kipple_core::enrichment::{Enrichment, MediaMeta};
+use kipple_core::enrichment::{Enrichment, LastUsedSignal, MediaMeta};
 use kipple_core::identity::{ContentHash, ContentStamp, FileId, Identity, VolumeId};
 use kipple_core::item::{Item, ItemId, ItemKind};
 use kipple_core::location::{
@@ -505,6 +505,17 @@ impl IndexDb {
     }
 
     /// How many Items of `location` have a last-used time: for benchmarks and diagnostics.
+    /// Records one use of an Item (K-2.10: "opened in Kipple") with the same rule as enrichment:
+    /// only a newer time replaces what is stored. Returns whether the Item changed.
+    pub fn record_last_used(&self, id: ItemId, signal: LastUsedSignal) -> Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE item SET last_used_at = ?1, last_used_source = ?2 \
+             WHERE id = ?3 AND ?1 > coalesce(last_used_at, ?1 - 1)",
+            params![signal.at.0, signal.source.code(), id.0],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn count_last_used(&self, location: LocationId) -> Result<u64> {
         let count: i64 = self.conn.query_row(
             "SELECT count(*) FROM item WHERE location_id = ?1 AND last_used_at IS NOT NULL",
@@ -1413,6 +1424,36 @@ mod tests {
         );
         enrich(&mut db, signal(200, LastUsedSource::Kipple), 5);
         assert_eq!(last_used(&db, id), (Some(200), Some("kipple".into())));
+    }
+
+    #[test]
+    fn recording_a_use_follows_the_newest_wins_rule() {
+        use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
+        let signal = |secs, source| LastUsedSignal {
+            at: Timestamp::from_secs(secs),
+            source,
+        };
+        let db = db_with(&[item("a.pdf", 1)]);
+        let id = stored(&db, "a.pdf").id.unwrap();
+        assert!(
+            db.record_last_used(id, signal(100, LastUsedSource::Kipple))
+                .unwrap()
+        );
+        assert_eq!(last_used(&db, id), (Some(100), Some("kipple".into())));
+        assert!(
+            !db.record_last_used(id, signal(50, LastUsedSource::Kipple))
+                .unwrap()
+        );
+        assert_eq!(last_used(&db, id), (Some(100), Some("kipple".into())));
+        assert!(
+            db.record_last_used(id, signal(300, LastUsedSource::Kipple))
+                .unwrap()
+        );
+        assert_eq!(last_used(&db, id).0, Some(300));
+        assert!(
+            !db.record_last_used(ItemId(999), signal(1, LastUsedSource::Kipple))
+                .unwrap()
+        );
     }
 
     #[test]

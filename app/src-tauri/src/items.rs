@@ -277,7 +277,7 @@ impl Browse {
         }
     }
 
-    fn with<T>(
+    pub(crate) fn with<T>(
         &self,
         work: impl FnOnce(&IndexDb) -> Result<T, kipple_index::Error>,
     ) -> Result<T, Coded> {

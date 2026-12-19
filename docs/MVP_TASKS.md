@@ -283,6 +283,14 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
   - **Done when:**
     - `items.open` asks for confirmation for executables, installers and scripts, and records an "opened in Kipple" last-used signal.
     - `items.reveal` works on all three OSes.
+  - **Notes:**
+    - `items_open(id, token)` and `items_reveal(id)` take an Item ID only. Rust re-checks that the Item's Location is enabled and online, that the path is still inside it and that it exists (`item_offline`, `item_outside_location`, `item_missing`), then calls `tauri-plugin-opener` (`open_path`, `reveal_item_in_dir`) from Rust; the webview has no opener permission.
+    - **Confirmation is decided in Rust** (`kipple_core::open_risk`): installers (category), scripts (`.sh .ps1 .bat .cmd .py`…), programs (`.app` bundles, `.com .scr .jar .lnk .desktop`, sniffed PE/ELF/Mach-O) and, on Unix, files of no known type with the execute bit (FAT/exFAT mark every file executable, so the bit counts only for category Other). The first call returns `{ opened: false, confirm: { token, risk, name, placeholder } }`; only a second call with that single-use token (bound to the Item, valid 120 s) opens it. A fully compromised webview can still read the token and send it back; the check stops blind calls and mix-ups, not that. A stronger design (a native Rust dialog) would need localised text in Rust, against ADR-0004.
+    - Opening a cloud placeholder is allowed (the user asked; the OS downloads it). A confirmation for one says so. The placeholder flag is the indexed one, not a fresh check.
+    - A symlink is classified by its name and by its target's execute bit; its target is not checked to lie inside the Location.
+    - A successful open writes `last_used_at` with source `kipple` through `IndexDb::record_last_used` (newest wins, the same rule as enrichment). Failing to record is only logged. A rescan does not undo it.
+    - UI: Enter or double-click opens, `R` reveals (both in the cheat sheet), and a small Open / Show in folder bar appears under the list when an Item is selected. Enter no longer shows as Rename in the cheat sheet (F2 only). There is no context menu yet.
+    - Not verified: Reveal on Windows and Linux (the opener plugin supports them; nothing here ran there), real clicks and a real launch in the app, the Windows execute rules (`.lnk`, `.com`).
 - [x] **K-2.11 CLI harness** · S
   - **Done when:** `kipple-cli scan <dir>`, `kipple-cli bench` and `kipple-cli gen-tree` work and are used by the integration tests.
 

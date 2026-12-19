@@ -22,4 +22,6 @@ const COMMAND_NAMES: &[&str] = &[
     "items_get",
     "preview_open",
     "preview_thumbnail",
+    "items_open",
+    "items_reveal",
 ];

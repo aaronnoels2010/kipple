@@ -158,5 +158,22 @@
   "preview.text.label": "File contents, read only",
   "preview.text.truncated": "Showing the first {kb, number} KB of this file.",
   "preview.csv.label": "Table preview",
-  "preview.csv.truncated": "Showing the first {rows, number} rows."
+  "preview.csv.truncated": "Showing the first {rows, number} rows.",
+  "shortcuts.open": "Open the selected file",
+  "shortcuts.reveal": "{os, select, macos {Show in Finder} windows {Show in File Explorer} other {Show in the file manager}}",
+  "open.actions": "Selected file",
+  "open.action.open": "Open",
+  "open.action.reveal": "Show in folder",
+  "open.dismiss": "Dismiss",
+  "open.confirm.title": "{risk, select, executable {Open this program?} installer {Open this installer?} script {Open this script?} other {Open this file?}}",
+  "open.confirm.body": "{name} is {risk, select, executable {a program} installer {an installer} script {a script} other {a file}}. Opening it can run code on your computer. Continue only if you trust where it came from.",
+  "open.confirm.placeholder": "It is stored online only. Opening it downloads it first.",
+  "open.confirm.cancel": "Cancel",
+  "open.confirm.open": "Open anyway",
+  "open.error.itemNotFound": "Kipple no longer knows this file.",
+  "open.error.itemOffline": "This file is on a location that is offline or switched off.",
+  "open.error.itemOutsideLocation": "This file is no longer inside one of your locations.",
+  "open.error.itemMissing": "This file is gone. It moved or was deleted.",
+  "open.error.openFailed": "Your system couldn't open this file.",
+  "open.error.unknown": "Something went wrong while opening the file."
 }

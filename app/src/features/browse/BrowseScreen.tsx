@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useCallback, useMemo, useState } from "react";
+import { FolderSearch, ExternalLink } from "lucide-react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { EmptyState } from "../../components/EmptyState";
+import { Kbd } from "../../components/Kbd";
 import { useBrowseState } from "./BrowseProvider";
+import { ConfirmOpenDialog } from "./ConfirmOpenDialog";
 import { ItemGrid, ItemList } from "./ItemViews";
 import { isFiltered, nextSort } from "./model";
 import { ScanStatus } from "./ScanStatus";
 import { Toolbar } from "./Toolbar";
 import { BackendError, useItems } from "./useItems";
 import { useLocations } from "./useLocations";
+import { useOpenItem } from "./useOpenItem";
 import { useScans } from "./useScans";
 
 /** Browse (K-2.9): every Item in the index, filtered, sorted and searched, as a list or a grid. */
@@ -20,6 +24,7 @@ export function BrowseScreen() {
   const scans = useScans();
   const query = useItems(state);
   const [selectedId, setSelectedId] = useState<number>();
+  const opener = useOpenItem();
 
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
@@ -31,6 +36,8 @@ export function BrowseScreen() {
     items,
     selectedId,
     onSelect: setSelectedId,
+    onOpen: (id: number) => void opener.open(id),
+    onReveal: (id: number) => void opener.reveal(id),
     hasMore: Boolean(hasNextPage),
     loadMore,
     label: intl.formatMessage({ id: "browse.list" }),
@@ -71,7 +78,36 @@ export function BrowseScreen() {
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <Toolbar />
       <ScanStatus scans={scans} locations={locations.data ?? []} />
+      {opener.error && (
+        <p role="alert" className="flex items-center justify-between gap-3 rounded-md bg-comb-soft px-3 py-2 text-comb">
+          <FormattedMessage id={opener.error} />
+          <button type="button" onClick={opener.dismissError} className="rounded-sm font-semibold underline">
+            <FormattedMessage id="open.dismiss" />
+          </button>
+        </p>
+      )}
       {body}
+      {selectedId !== undefined && (
+        <div role="toolbar" aria-label={intl.formatMessage({ id: "open.actions" })} className="flex gap-2">
+          <ActionButton icon={ExternalLink} label="open.action.open" keys="Enter" onClick={() => void opener.open(selectedId)} />
+          <ActionButton icon={FolderSearch} label="open.action.reveal" keys="R" onClick={() => void opener.reveal(selectedId)} />
+        </div>
+      )}
+      <ConfirmOpenDialog request={opener.pending} onConfirm={opener.confirm} onCancel={opener.cancel} />
     </div>
+  );
+}
+
+function ActionButton({ icon: Icon, label, keys, onClick }: { icon: typeof ExternalLink; label: string; keys: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="inline-flex h-[34px] items-center gap-2 rounded-md border border-border bg-surface px-3 font-semibold shadow-1 hover:bg-surface-2"
+    >
+      <Icon size={16} strokeWidth={1.9} aria-hidden="true" />
+      <FormattedMessage id={label} />
+      <Kbd>{keys}</Kbd>
+    </button>
   );
 }

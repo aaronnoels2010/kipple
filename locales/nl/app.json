@@ -158,5 +158,22 @@
   "preview.text.label": "Inhoud van het bestand, alleen lezen",
   "preview.text.truncated": "De eerste {kb, number} KB van dit bestand worden getoond.",
   "preview.csv.label": "Tabelvoorbeeld",
-  "preview.csv.truncated": "De eerste {rows, number} rijen worden getoond."
+  "preview.csv.truncated": "De eerste {rows, number} rijen worden getoond.",
+  "shortcuts.open": "Geselecteerd bestand openen",
+  "shortcuts.reveal": "{os, select, macos {Tonen in Finder} windows {Tonen in Verkenner} other {Tonen in bestandsbeheer}}",
+  "open.actions": "Geselecteerd bestand",
+  "open.action.open": "Openen",
+  "open.action.reveal": "Tonen in map",
+  "open.dismiss": "Sluiten",
+  "open.confirm.title": "{risk, select, executable {Dit programma openen?} installer {Dit installatiebestand openen?} script {Dit script openen?} other {Dit bestand openen?}}",
+  "open.confirm.body": "{name} is {risk, select, executable {een programma} installer {een installatiebestand} script {een script} other {een bestand}}. Openen kan code op je computer uitvoeren. Ga alleen verder als je de bron vertrouwt.",
+  "open.confirm.placeholder": "Het staat alleen online. Openen downloadt het eerst.",
+  "open.confirm.cancel": "Annuleren",
+  "open.confirm.open": "Toch openen",
+  "open.error.itemNotFound": "Kipple kent dit bestand niet meer.",
+  "open.error.itemOffline": "Dit bestand staat op een locatie die offline of uitgeschakeld is.",
+  "open.error.itemOutsideLocation": "Dit bestand staat niet meer in een van je locaties.",
+  "open.error.itemMissing": "Dit bestand is weg. Het is verplaatst of verwijderd.",
+  "open.error.openFailed": "Je systeem kon dit bestand niet openen.",
+  "open.error.unknown": "Er ging iets mis bij het openen van het bestand."
 }
