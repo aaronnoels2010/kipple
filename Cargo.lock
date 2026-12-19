@@ -2236,6 +2236,14 @@ dependencies = [
 [[package]]
 name = "kipple-cli"
 version = "0.0.1-2"
+dependencies = [
+ "kipple-core",
+ "kipple-engine",
+ "kipple-index",
+ "kipple-platform",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "kipple-core"

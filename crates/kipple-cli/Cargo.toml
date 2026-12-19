@@ -9,6 +9,13 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+kipple-core = { path = "../kipple-core" }
+kipple-engine = { path = "../kipple-engine" }
+kipple-index = { path = "../kipple-index" }
+kipple-platform = { path = "../kipple-platform" }
+# A throwaway index for `scan` without `--index`, and the tree `bench` generates.
+tempfile = "=3.27.0"
+thiserror = "=2.0.21"
 
 [lints]
 workspace = true

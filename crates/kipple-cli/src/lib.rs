@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Headless harness for tests and benchmarks: generate a tree, scan a folder, benchmark the scan.
+//! The binary (`main.rs`) only parses arguments and prints; the work lives here so integration
+//! tests and benchmarks share it.
+
+#![forbid(unsafe_code)]
+
+pub mod args;
+pub mod bench;
+pub mod scan;
+pub mod tree;
+
+use kipple_engine::locations::AddError;
+use kipple_engine::scan::ScanError;
+
+/// Why a command failed. Each has a stable code, printed instead of a message (no paths).
+#[derive(Debug, thiserror::Error)]
+pub enum CliError {
+    #[error("the folder isn't empty")]
+    FolderNotEmpty,
+    #[error("no home folder")]
+    NoHome,
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Index(#[from] kipple_index::Error),
+    #[error(transparent)]
+    Port(#[from] kipple_platform::PortError),
+    #[error(transparent)]
+    Location(#[from] AddError),
+    #[error(transparent)]
+    Scan(#[from] ScanError),
+}
+
+impl CliError {
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::FolderNotEmpty => "cli_folder_not_empty",
+            Self::NoHome => "cli_no_home",
+            Self::Io(_) => "cli_io_failed",
+            Self::Index(_) => "cli_index_failed",
+            Self::Port(_) => "cli_port_failed",
+            Self::Location(e) => e.code(),
+            Self::Scan(e) => e.code(),
+        }
+    }
+}
