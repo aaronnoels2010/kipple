@@ -12,6 +12,7 @@ publish = false
 kipple-core = { path = "../kipple-core" }
 # Bundled SQLite: the same version, with FTS5 (trigram), on every OS.
 rusqlite = { version = "=0.41.0", features = ["bundled"] }
+thiserror = "=2.0.21"
 
 [dev-dependencies]
 tempfile = "=3.27.0"
