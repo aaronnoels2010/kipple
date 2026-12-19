@@ -39,6 +39,7 @@
     "allow-plans-get",
     "allow-plans-discard",
     "allow-plans-apply",
+    "allow-plans-tidy",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

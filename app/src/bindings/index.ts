@@ -102,6 +102,11 @@ export const commands = {
 	/**  The N of "delete N permanently" for volumes without a Trash. */
 	delete_permanently: number | null,
 } | null) => typedError<BatchReportView, Coded>(__TAURI_INVOKE("plans_apply", { planId, resolutions, consent })),
+	/**
+	 *  Plans a tidy preset for a Location and returns what it would do. The plan waits in the plan
+	 *  store: apply it with `plans_apply`, or discard it with `plans_discard`.
+	 */
+	plansTidy: (locationId: number, preset: string, folders: CategoryFolder[], utcOffsetMinutes: number) => typedError<TidyPreview, Coded>(__TAURI_INVOKE("plans_tidy", { locationId, preset, folders, utcOffsetMinutes })),
 };
 
 /** Events */
@@ -158,6 +163,15 @@ export type BatchReportView = {
 };
 
 export type CaseStyleView = "lower" | "upper" | "title" | "kebab" | "snake";
+
+/**
+ *  The folder name of one type category, in the user's language (`tidy.folder.<code>` in
+ *  `locales/`): text on disk, so it can't be a code. The planner checks it like any name.
+ */
+export type CategoryFolder = {
+	category: string,
+	name: string,
+};
 
 /**
  *  Something the UI should show, as a stable code plus parameters. The frontend turns it into
@@ -493,6 +507,37 @@ export type Thresholds = {
 	large_file_mb?: number,
 	/**  A large file not used for this many months is suggested. */
 	large_old_months?: number,
+};
+
+/**  One folder of the result, in tree order (a folder comes before what is in it). */
+export type TidyFolderView = {
+	depth: number,
+	name: string,
+	/**  The plan creates it. */
+	is_new: boolean,
+	/**  Files that move into it and below it. */
+	total: number,
+	/**  File names that move straight into it (the first ones only). */
+	files: string[],
+	/**  How many more than `files` there are. */
+	files_more: number,
+};
+
+export type TidyPreview = {
+	/**  `None` when nothing would move. */
+	plan: PlanView | null,
+	folders: TidyFolderView[],
+	/**  Files that would move. */
+	moves: number,
+	skipped: TidySkipView[],
+};
+
+/**  Items left out for one reason (`tidy.skip.<code>` in `locales/`). */
+export type TidySkipView = {
+	code: string,
+	count: number,
+	/**  Some of their names. */
+	names: string[],
 };
 
 /* Tauri Specta runtime */

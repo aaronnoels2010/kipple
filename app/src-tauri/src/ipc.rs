@@ -93,6 +93,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::plans::plans_get,
             crate::plans::plans_discard,
             crate::plans::plans_apply,
+            crate::tidy::plans_tidy,
         ])
         .events(tauri_specta::collect_events![
             crate::appearance::AppearanceChanged,

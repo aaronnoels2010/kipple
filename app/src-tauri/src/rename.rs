@@ -301,7 +301,7 @@ fn failed(error: &Error) -> Coded {
 }
 
 /// When a photo was taken, from the enrichers' JSON (nanoseconds).
-fn taken_from(meta_json: Option<&str>) -> Option<Timestamp> {
+pub(crate) fn taken_from(meta_json: Option<&str>) -> Option<Timestamp> {
     let meta: serde_json::Value = serde_json::from_str(meta_json?).ok()?;
     meta.get("taken_at")?.as_i64().map(Timestamp)
 }

@@ -36,4 +36,5 @@ const COMMAND_NAMES: &[&str] = &[
     "plans_get",
     "plans_discard",
     "plans_apply",
+    "plans_tidy",
 ];

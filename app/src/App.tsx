@@ -6,6 +6,7 @@ import { FormattedMessage } from "react-intl";
 import { EmptyState } from "./components/EmptyState";
 import { BrowseProvider, useBrowseState } from "./features/browse/BrowseProvider";
 import { BrowseScreen } from "./features/browse/BrowseScreen";
+import { TidyScreen } from "./features/tidy/TidyScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { CheatSheet } from "./shell/CheatSheet";
 import { section, type SectionId } from "./shell/sections";
@@ -85,6 +86,8 @@ function Shell() {
           </h1>
           {nav.section === "browse" ? (
             <BrowseScreen />
+          ) : nav.section === "tidy" ? (
+            <TidyScreen />
           ) : empty ? (
             <div className="grid flex-1 place-content-center">
               <EmptyState

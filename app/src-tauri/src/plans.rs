@@ -353,6 +353,19 @@ impl PlansState {
         )
     }
 
+    /// What the volume under `path` demands of names (tidy builds folder names with it).
+    pub fn volume_view(&self, path: &Path) -> kipple_engine::validator::VolumeView {
+        self.machine.volumes.volume_of(path).map_or_else(
+            |_| kipple_engine::validator::VolumeView::unknown(),
+            |v| kipple_engine::validator::VolumeView::from_volume(&v, self.machine.os),
+        )
+    }
+
+    /// Whether Kipple never changes `path` (system folders, app internals).
+    pub fn is_protected(&self, path: &Path) -> bool {
+        self.machine.protected.is_protected(path)
+    }
+
     /// Makes, validates and stores a plan of `operations`: what every planner calls.
     pub fn build(
         &self,
@@ -521,7 +534,7 @@ fn rescan_touched(app: &AppHandle, locations: &[Location], plan: &Plan) {
     app.state::<crate::scans::Scans>().start(&touched);
 }
 
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Coded> + Send + 'static,
 ) -> Result<T, Coded> {
     tauri::async_runtime::spawn_blocking(work)

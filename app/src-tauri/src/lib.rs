@@ -22,6 +22,7 @@ mod redact;
 mod rename;
 mod scans;
 mod settings;
+mod tidy;
 
 use appearance::AppearanceState;
 use navigation::{Decision, Platform};
