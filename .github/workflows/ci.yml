@@ -98,7 +98,8 @@ jobs:
       - name: Clippy (incl. forbidden file mutation / core I/O)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Tests
-        run: cargo test --workspace --locked
+        # --no-fail-fast: one run shows every failing test binary, not only the first one.
+        run: cargo test --workspace --locked --no-fail-fast
 
   # K-4.6: the Trash and the no-overwrite move on real macOS volumes (APFS, Mac OS Extended,
   # ExFAT, FAT32 disk images, like spike S1). Needs hdiutil, so macOS only; the image tests are
