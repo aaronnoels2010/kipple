@@ -78,6 +78,19 @@ impl Thresholds {
     /// The smallest and largest value any threshold may have.
     pub const LIMITS: (u32, u32) = (1, 100_000);
 
+    /// The detectors' thresholds: these settings, and the detectors' own defaults for what
+    /// Settings doesn't expose. A month counts 30 days; "large" is decimal megabytes.
+    pub fn for_detectors(self) -> kipple_core::detect::Thresholds {
+        let t = self.clamped();
+        kipple_core::detect::Thresholds {
+            installer_age_days: t.installer_age_days,
+            screenshot_age_days: t.screenshot_age_days,
+            large_bytes: u64::from(t.large_file_mb) * 1_000_000,
+            large_age_days: t.large_old_months.saturating_mul(30),
+            ..kipple_core::detect::Thresholds::default()
+        }
+    }
+
     /// Every value kept within [`Thresholds::LIMITS`].
     pub fn clamped(self) -> Self {
         let c = |n: u32| n.clamp(Self::LIMITS.0, Self::LIMITS.1);
@@ -186,6 +199,31 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_settings_map_onto_the_detector_thresholds() {
+        let d = super::Thresholds {
+            stale_months: 12,
+            installer_age_days: 10,
+            screenshot_age_days: 5,
+            large_file_mb: 200,
+            large_old_months: 6,
+        }
+        .for_detectors();
+        assert_eq!(
+            (
+                d.installer_age_days,
+                d.screenshot_age_days,
+                d.large_bytes,
+                d.large_age_days
+            ),
+            (10, 5, 200_000_000, 180)
+        );
+        assert_eq!(
+            d.empty_age_days,
+            kipple_core::detect::Thresholds::default().empty_age_days
+        );
+    }
+
     use super::*;
 
     fn dir() -> tempfile::TempDir {
