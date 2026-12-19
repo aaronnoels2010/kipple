@@ -625,6 +625,7 @@ mod tests {
             category: TypeCategory::Images,
             is_screenshot: false,
             origin_url: None,
+            last_used: None,
             media: MediaMeta {
                 width: Some(4000),
                 height: Some(3000),
