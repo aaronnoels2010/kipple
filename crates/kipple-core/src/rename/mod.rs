@@ -13,7 +13,7 @@
 //! changes it. Folders and bundles have no extension.
 
 mod conflicts;
-mod date;
+pub(crate) mod date;
 mod steps;
 
 use std::ffi::OsString;

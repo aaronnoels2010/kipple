@@ -25,7 +25,7 @@ pub(super) fn valid_format(format: &str) -> bool {
 
 /// `at` as local time (`offset_secs` from UTC) written with `format` (checked by
 /// [`valid_format`]).
-pub(super) fn format(at: Timestamp, offset_secs: i32, format: &str) -> String {
+pub(crate) fn format(at: Timestamp, offset_secs: i32, format: &str) -> String {
     let secs = at.0.div_euclid(NANOS_PER_SEC) + i64::from(offset_secs);
     let days = secs.div_euclid(SECS_PER_DAY);
     let of_day = secs.rem_euclid(SECS_PER_DAY);

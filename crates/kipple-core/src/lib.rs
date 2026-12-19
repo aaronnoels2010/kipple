@@ -16,4 +16,5 @@ pub mod path_serde;
 pub mod paths;
 pub mod plan;
 pub mod rename;
+pub mod tidy;
 pub mod time;
