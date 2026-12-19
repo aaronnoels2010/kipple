@@ -5,6 +5,7 @@
 
 mod conn;
 mod index;
+mod journal;
 mod path_bytes;
 mod query;
 mod schema;
@@ -12,6 +13,9 @@ mod state;
 mod state_schema;
 
 pub use index::{Cursor, IndexDb, Page};
+pub use journal::{
+    BatchEnd, BatchId, BatchRow, EntryId, EntryRow, EntryUpdate, NewBatch, NewEntry,
+};
 pub use query::{
     BrowseItem, BrowsePage, ItemDetail, ItemFilter, ItemStatus, QueryCursor, QueryKey, Sort,
     SortKey,

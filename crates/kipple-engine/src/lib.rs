@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod enrich;
+pub mod executor;
 pub mod jobs;
 pub mod locations;
 pub mod scan;

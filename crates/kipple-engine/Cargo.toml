@@ -19,6 +19,9 @@ globset = { version = "=0.4.20", default-features = false }
 image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
 infer = "=0.22.0"
 kamadak-exif = "=0.6.1"
+# The journal's JSON columns (identity, content stamp, undo info, error parameters).
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
 thiserror = "=2.0.21"
 
 [target.'cfg(unix)'.dependencies]

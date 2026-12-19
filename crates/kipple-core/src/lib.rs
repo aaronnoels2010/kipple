@@ -8,6 +8,7 @@ pub mod enrichment;
 pub mod facet;
 pub mod identity;
 pub mod item;
+pub mod journal;
 pub mod location;
 pub mod names;
 pub mod path_serde;
