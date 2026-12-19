@@ -66,6 +66,33 @@ fn run(command: Command) -> Result<Vec<(&'static str, u64)>, CliError> {
                 ("last_used_signals", r.last_used.signals),
                 ("last_used_items", r.last_used.items),
             ];
+            let d = &r.detect;
+            lines.extend([
+                ("detect_filled", d.filled),
+                ("detect_rescan_ms", ms(d.rescan.took)),
+                ("hash_ms", ms(d.hash.took)),
+                ("hash_sizes", d.hash.summary.sizes),
+                ("hash_quick", d.hash.summary.quick),
+                ("hash_full", d.hash.summary.full),
+                ("hash_mb", d.hash.summary.bytes / 1_048_576),
+                ("detect_ms", ms(d.detect.took)),
+                ("detect_candidates", d.detect.summary.candidates),
+                ("detect_duplicates", d.detect.summary.duplicates),
+                ("detect_duplicate_groups", d.detect.summary.groups),
+                ("detect_empty_files", d.detect.summary.empty_files),
+                ("detect_empty_dirs", d.detect.summary.empty_dirs),
+            ]);
+            for (id, (took, found)) in kipple_core::detect::DetectorId::ALL
+                .iter()
+                .zip(d.detect.summary.per_detector)
+            {
+                let (ms_key, found_key) = detector_keys(*id);
+                lines.push((ms_key, ms(took)));
+                lines.push((found_key, found));
+            }
+            if let Some(bytes) = d.detect.summary.peak_before {
+                lines.push(("peak_before_detect_mb", bytes / 1_048_576));
+            }
             if let Some((took, signals)) = r.last_used.folder {
                 lines.push(("last_used_dir_ms", ms(took)));
                 lines.push(("last_used_dir_signals", signals));
@@ -96,4 +123,28 @@ fn written(t: &Timed) -> u64 {
 
 fn ms(d: Duration) -> u64 {
     u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
+/// The output keys of a detector's time and candidates (`key=value` lines have static keys).
+fn detector_keys(id: kipple_core::detect::DetectorId) -> (&'static str, &'static str) {
+    use kipple_core::detect::DetectorId::*;
+    match id {
+        Duplicate => ("detector_duplicate_ms", "detector_duplicate_found"),
+        InstallerOld => ("detector_installer_old_ms", "detector_installer_old_found"),
+        ArchiveExtracted => (
+            "detector_archive_extracted_ms",
+            "detector_archive_extracted_found",
+        ),
+        DownloadIncomplete => (
+            "detector_download_incomplete_ms",
+            "detector_download_incomplete_found",
+        ),
+        EmptyFile => ("detector_empty_file_ms", "detector_empty_file_found"),
+        EmptyDir => ("detector_empty_dir_ms", "detector_empty_dir_found"),
+        LargeOld => ("detector_large_old_ms", "detector_large_old_found"),
+        ScreenshotOld => (
+            "detector_screenshot_old_ms",
+            "detector_screenshot_old_found",
+        ),
+    }
 }

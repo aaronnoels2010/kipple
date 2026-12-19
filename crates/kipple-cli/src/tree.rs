@@ -117,3 +117,39 @@ pub fn touch_some(root: &Path, every: u64) -> Result<u64, CliError> {
     }
     Ok(changed)
 }
+
+/// Gives about one file in `every` under `root` some content (2 KiB and more, `variants`
+/// different ones, so groups of identical files form for the duplicate detector), and returns
+/// how many got some. Only regular files; opaque folders (`.git`) are left alone.
+pub fn fill_some(root: &Path, every: u64, variants: u64) -> Result<u64, CliError> {
+    let mut seen = 0u64;
+    let mut filled = 0u64;
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(dir) = folders.pop() {
+        let mut entries = fs::read_dir(&dir)?.collect::<Result<Vec<_>, _>>()?;
+        entries.sort_by_key(fs::DirEntry::file_name);
+        for entry in entries {
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                if entry.file_name() != ".git" {
+                    folders.push(entry.path());
+                }
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            seen += 1;
+            if seen.is_multiple_of(every) {
+                let variant = filled % variants;
+                let len = 2048 + usize::try_from(variant).unwrap_or(0) * 16;
+                fs::write(
+                    entry.path(),
+                    vec![u8::try_from(variant % 251).unwrap_or(0); len],
+                )?;
+                filled += 1;
+            }
+        }
+    }
+    Ok(filled)
+}

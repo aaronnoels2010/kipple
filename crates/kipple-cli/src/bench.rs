@@ -8,22 +8,26 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use kipple_core::detect::DetectorId;
 use kipple_core::enrichment::LastUsedSignal;
 use kipple_core::location::{
     Location, LocationId, LocationKind, StorageKind, TrashSupport, VolumeCaps,
 };
 use kipple_core::time::Timestamp;
+use kipple_engine::detect::{DetectConfig, DetectPorts, detect};
 use kipple_engine::enrich::{EnrichPorts, EnrichSummary, PassSignals, enrich_in_pass};
+use kipple_engine::hash::{HashPorts, HashSummary, hash_slice, readable_scope};
 use kipple_engine::scan::ScanSummary;
-use kipple_index::IndexDb;
+use kipple_index::{IndexDb, StateDb};
 use kipple_platform::{
-    LastUsed, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders, NativeScreenshots,
-    NativeVolumes, Os, PortResult, ProtectedPaths, Volumes, canonical,
+    LastUsed, NativeDirectories, NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed,
+    NativePlaceholders, NativeScreenshots, NativeVolumes, Os, PortResult, ProtectedPaths, Volumes,
+    canonical,
 };
 
 use crate::CliError;
 use crate::scan::run_scan;
-use crate::tree::{ensure_missing_or_empty, gen_tree, touch_some};
+use crate::tree::{ensure_missing_or_empty, fill_some, gen_tree, touch_some};
 
 /// One timed pass.
 #[derive(Debug, Clone, Copy)]
@@ -47,6 +51,33 @@ pub struct LastUsedReport {
     pub folder: Option<(Duration, u64)>,
 }
 
+/// The hash and detect phase (K-5.2, K-5.1): some files get content (duplicates of each other),
+/// the tree is scanned again, hashed lazily, and every detector runs over the 1M-row index with
+/// "now" far enough ahead that everything counts as old.
+#[derive(Debug, Clone, Copy)]
+pub struct DetectReport {
+    /// Files that were given content.
+    pub filled: u64,
+    pub rescan: Timed,
+    pub hash: Timed<HashSummary>,
+    pub detect: Timed<DetectTotals>,
+}
+
+/// What the detectors stored.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DetectTotals {
+    pub candidates: u64,
+    pub duplicates: u64,
+    pub empty_files: u64,
+    pub empty_dirs: u64,
+    pub groups: u64,
+    /// Time and candidates of each detector, in `DetectorId::ALL` order.
+    pub per_detector: [(Duration, u64); DetectorId::ALL.len()],
+    /// The process's peak memory just before the detectors ran: the difference to the final
+    /// peak is what hashing and detecting cost.
+    pub peak_before: Option<u64>,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Report {
     pub files: u64,
@@ -59,6 +90,7 @@ pub struct Report {
     /// The enrich pass over the whole tree, the signals included.
     pub enrich: Timed<EnrichSummary>,
     pub last_used: LastUsedReport,
+    pub detect: DetectReport,
     /// The most memory the process has had resident at once, in bytes. It's the process's
     /// peak so far: a run after a bigger one in the same process reports the bigger one's.
     pub peak_memory: Option<u64>,
@@ -91,6 +123,7 @@ pub fn bench(
     setup.index.search("invoice", None, 100)?;
     let search = started.elapsed();
     let (enrich, last_used) = setup.enrich(last_used_in)?;
+    let detect = setup.detect(&root)?;
 
     Ok(Report {
         files,
@@ -101,6 +134,7 @@ pub fn bench(
         search,
         enrich,
         last_used,
+        detect,
         peak_memory: kipple_platform::peak_memory(),
     })
 }
@@ -208,6 +242,101 @@ impl Setup {
             },
             report,
         ))
+    }
+
+    /// Gives one file in 100 content, scans again, hashes lazily and runs every detector with
+    /// "now" a few years ahead, each phase timed.
+    fn detect(&mut self, root: &Path) -> Result<DetectReport, CliError> {
+        let filled = fill_some(root, 100, 50)?;
+        let rescan = self.scan()?;
+
+        let ports = HashPorts {
+            volumes: &self.volumes,
+            placeholders: &NativePlaceholders,
+        };
+        let scope = readable_scope(&self.index, &self.volumes)?;
+        let started = Instant::now();
+        let mut total = HashSummary::default();
+        let mut from = None;
+        loop {
+            let slice = hash_slice(
+                &scope,
+                1024,
+                from,
+                &mut self.index,
+                &ports,
+                &(),
+                Timestamp(3),
+            )
+            .map_err(|_| CliError::NoHome)?;
+            total.sizes += slice.sizes;
+            total.quick += slice.quick;
+            total.full += slice.full;
+            total.bytes += slice.bytes;
+            from = slice.next;
+            if from.is_none() {
+                break;
+            }
+        }
+        let hash = Timed {
+            summary: total,
+            took: started.elapsed(),
+        };
+
+        let home = std::env::home_dir().ok_or(CliError::NoHome)?;
+        let installed = NativeInstalledApps::new(home);
+        let detect_ports = DetectPorts {
+            volumes: &self.volumes,
+            directories: &NativeDirectories,
+            installed: &installed,
+        };
+        let config = DetectConfig::new(Os::current());
+        let mut state = StateDb::open_in_memory()?;
+        // Three years ahead: every file is old enough for every detector.
+        let now = Timestamp::from_system_time(
+            std::time::SystemTime::now() + Duration::from_secs(3 * 365 * 86_400),
+        );
+        let peak_before = kipple_platform::peak_memory();
+        let started = Instant::now();
+        let mut per_detector = [(Duration::ZERO, 0u64); DetectorId::ALL.len()];
+        for (slot, id) in per_detector.iter_mut().zip(DetectorId::ALL) {
+            let one = Instant::now();
+            let summary = detect(
+                &mut self.index,
+                &mut state,
+                &detect_ports,
+                &config,
+                &[id],
+                &(),
+                now,
+            )?;
+            *slot = (
+                one.elapsed(),
+                summary.candidates.iter().map(|(_, n)| n).sum(),
+            );
+        }
+        let took = started.elapsed();
+        let count = |id: DetectorId| {
+            per_detector[DetectorId::ALL.iter().position(|d| *d == id).unwrap_or(0)].1
+        };
+        let totals = DetectTotals {
+            candidates: per_detector.iter().map(|(_, n)| n).sum(),
+            duplicates: count(DetectorId::Duplicate),
+            empty_files: count(DetectorId::EmptyFile),
+            empty_dirs: count(DetectorId::EmptyDir),
+            groups: self.index.duplicate_groups(None, usize::MAX >> 1)?.len() as u64,
+            per_detector,
+            peak_before,
+        };
+        Ok(DetectReport {
+            filled,
+            rescan,
+            hash,
+            detect: Timed {
+                summary: totals,
+                took,
+            },
+        })
     }
 
     /// Times the scan only: generating and changing files happen outside it.

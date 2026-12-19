@@ -10,7 +10,9 @@ pub mod bench;
 pub mod scan;
 pub mod tree;
 
+use kipple_engine::detect::DetectError;
 use kipple_engine::enrich::EnrichError;
+use kipple_engine::hash::HashError;
 use kipple_engine::locations::AddError;
 use kipple_engine::scan::ScanError;
 
@@ -26,6 +28,8 @@ pub enum CliError {
     #[error(transparent)]
     Index(#[from] kipple_index::Error),
     #[error(transparent)]
+    State(#[from] kipple_index::StateError),
+    #[error(transparent)]
     Port(#[from] kipple_platform::PortError),
     #[error(transparent)]
     Location(#[from] AddError),
@@ -33,6 +37,10 @@ pub enum CliError {
     Scan(#[from] ScanError),
     #[error(transparent)]
     Enrich(#[from] EnrichError),
+    #[error(transparent)]
+    Hash(#[from] HashError),
+    #[error(transparent)]
+    Detect(#[from] DetectError),
 }
 
 impl CliError {
@@ -42,10 +50,13 @@ impl CliError {
             Self::NoHome => "cli_no_home",
             Self::Io(_) => "cli_io_failed",
             Self::Index(_) => "cli_index_failed",
+            Self::State(_) => "cli_state_failed",
             Self::Port(_) => "cli_port_failed",
             Self::Location(e) => e.code(),
             Self::Scan(e) => e.code(),
             Self::Enrich(e) => e.code(),
+            Self::Hash(e) => e.code(),
+            Self::Detect(e) => e.code(),
         }
     }
 }
