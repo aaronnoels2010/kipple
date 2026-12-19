@@ -20,11 +20,12 @@
 //!   server's or the download's time; "created" is the copy time on many volumes). Photos use
 //!   the date taken (EXIF). A photo with no date taken is skipped, never filed by its modified
 //!   date: a wrong month is worse than a photo left where it is. Dates are local time
-//!   ([`TidyContext::utc_offset_secs`]); a year that isn't four digits (not reachable with a [`Timestamp`], which spans 1677 to 2262) counts as no date. The
+//!   ([`TidyContext::utc_offset_secs`]); a year is always four digits: a [`Timestamp`] spans 1677 to 2262. The
 //!   archive has no age limit: it files every loose file.
 //! * **Skipped, with a reason code each** ([`SkipReason`]): not a file, hidden, online-only
-//!   placeholder, OS metadata, protected path, in use, not directly in the root, another volume,
-//!   not of the preset's type, no date, no usable folder name, and a destination that is taken.
+//!   placeholder, OS metadata, protected path (the item, or the folder it would go to), in use, not directly in the root, another volume,
+//!   not of the preset's type, no date, no usable folder name, a destination that is taken, a
+//!   folder on the way that is a link or a mount point, and a path that is too long.
 //! * **Name conflicts are never solved by renaming.** If the destination (or a folder on the way)
 //!   is already there as something else, the item stays and is reported. Nothing is
 //!   overwritten.
@@ -105,6 +106,23 @@ pub struct TidyItem {
 pub struct Existing {
     pub path: PathBuf,
     pub is_dir: bool,
+    /// A symbolic link, junction or alias (from `lstat`, not `stat`): a folder that is one leads
+    /// somewhere else, so nothing is put into it.
+    pub is_link: bool,
+    /// The volume it is on, when it isn't the Location's (a mount point below the root).
+    pub volume: Option<VolumeId>,
+}
+
+impl Existing {
+    /// A plain file or folder on the Location's volume.
+    pub fn plain(path: PathBuf, is_dir: bool) -> Self {
+        Self {
+            path,
+            is_dir,
+            is_link: false,
+            volume: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -116,16 +134,23 @@ pub struct TidyContext {
     pub case_sensitive: bool,
     /// The volume treats names that differ only in Unicode form as one (APFS, HFS+).
     pub normalises: bool,
-    /// What the date folders add to UTC to get local time.
+    /// What the date folders add to UTC to get local time. One offset for all dates, so a date
+    /// across a daylight-saving change can be an hour off (the rename engine has the same
+    /// limit).
     pub utc_offset_secs: i32,
-    /// Paths Kipple never changes: an item in or at one of them stays.
-    pub protected: Vec<PathBuf>,
     /// Every entry up to three levels below `root` (a type folder, a year, a month, and the
     /// files in them). Without an entry the planner can't see a collision; the Validator still
     /// catches it.
     pub existing: Vec<Existing>,
     /// The folder name for each category, from the locale. [`Preset::SortByType`] needs it.
     pub category_folders: BTreeMap<TypeCategory, String>,
+}
+
+impl TidyContext {
+    /// What two paths must have in common to be one entry on this volume.
+    fn key(&self, path: &Path) -> Key {
+        path_key(path, self.case_sensitive, self.normalises)
+    }
 }
 
 /// Why an item stays where it is. The code is what the UI words (ADR-0004).
@@ -149,9 +174,31 @@ pub enum SkipReason {
     NoFolderName,
     /// Something else is already at the destination (or in a folder's place): never overwritten.
     DestinationTaken,
+    /// A folder on the way is a link or another volume's mount point: nothing goes there.
+    DestinationRedirected,
+    /// The destination path is longer than the volume allows.
+    PathTooLong,
 }
 
 impl SkipReason {
+    /// In the order a UI lists them.
+    pub const ALL: [SkipReason; 14] = [
+        Self::NotAFile,
+        Self::Hidden,
+        Self::Placeholder,
+        Self::OsMetadata,
+        Self::Protected,
+        Self::InUse,
+        Self::NotInRoot,
+        Self::OtherVolume,
+        Self::WrongType,
+        Self::MissingDate,
+        Self::NoFolderName,
+        Self::DestinationTaken,
+        Self::DestinationRedirected,
+        Self::PathTooLong,
+    ];
+
     pub const fn code(self) -> &'static str {
         match self {
             Self::NotAFile => "not_a_file",
@@ -166,6 +213,8 @@ impl SkipReason {
             Self::MissingDate => "missing_date",
             Self::NoFolderName => "no_folder_name",
             Self::DestinationTaken => "destination_taken",
+            Self::DestinationRedirected => "destination_redirected",
+            Self::PathTooLong => "path_too_long",
         }
     }
 }
@@ -189,12 +238,33 @@ pub struct TidyPlan {
 
 type Key = Vec<OsString>;
 
-/// Plans `preset` over `items`.
-pub fn plan(preset: Preset, items: &[TidyItem], ctx: &TidyContext) -> TidyPlan {
-    let key = |path: &Path| path_key(path, ctx.case_sensitive, ctx.normalises);
+/// Plans `preset` over `items`. `is_protected` says whether Kipple never changes a path (system
+/// folders, app internals): such an item stays, and nothing is put into such a folder.
+pub fn plan(
+    preset: Preset,
+    items: &[TidyItem],
+    ctx: &TidyContext,
+    is_protected: &dyn Fn(&Path) -> bool,
+) -> TidyPlan {
     let existing: HashMap<Key, &Existing> =
-        ctx.existing.iter().map(|e| (key(&e.path), e)).collect();
-    let root_key = key(&ctx.root);
+        ctx.existing.iter().map(|e| (ctx.key(&e.path), e)).collect();
+    let root_key = ctx.key(&ctx.root);
+    // Checked once per category, not once per item.
+    let type_folders: BTreeMap<TypeCategory, Result<String, SkipReason>> = ctx
+        .category_folders
+        .iter()
+        .map(|(category, name)| (*category, folder_name(name, ctx)))
+        .collect();
+    let mut walk = Walk {
+        preset,
+        ctx,
+        is_protected,
+        root_key: &root_key,
+        existing: &existing,
+        type_folders: &type_folders,
+        planned: HashMap::new(),
+        taken: HashSet::new(),
+    };
 
     // By path, so the result doesn't depend on how the caller listed the items.
     let mut order: Vec<usize> = (0..items.len()).collect();
@@ -202,22 +272,19 @@ pub fn plan(preset: Preset, items: &[TidyItem], ctx: &TidyContext) -> TidyPlan {
 
     let mut skipped = Vec::new();
     let mut created: Vec<PathBuf> = Vec::new();
-    let mut created_keys: HashSet<Key> = HashSet::new();
-    let mut taken: HashSet<Key> = HashSet::new();
     let mut moves: Vec<(usize, Placed)> = Vec::new();
     for index in order {
-        match place(preset, &items[index], ctx, &root_key, &existing, &taken) {
+        match walk.place(&items[index]) {
             Err(reason) => skipped.push(Skipped {
                 item: index,
                 reason,
             }),
             Ok(placed) => {
-                for dir in &placed.new_dirs {
-                    if created_keys.insert(key(dir)) {
-                        created.push(dir.clone());
-                    }
+                for dir in placed.chain.iter().filter(|d| d.origin == Origin::New) {
+                    walk.planned.insert(ctx.key(&dir.path), dir.path.clone());
+                    created.push(dir.path.clone());
                 }
-                taken.insert(key(&placed.to));
+                walk.taken.insert(ctx.key(&placed.to));
                 moves.push((index, placed));
             }
         }
@@ -226,16 +293,14 @@ pub fn plan(preset: Preset, items: &[TidyItem], ctx: &TidyContext) -> TidyPlan {
 
     // A parent before its child: fewer components first, then by path.
     created.sort_by(|a, b| (a.components().count(), a).cmp(&(b.components().count(), b)));
-    let preview = tree::build(moves.iter().map(|(index, placed)| {
+    let preview = tree::build(moves.iter().map(|(_, placed)| {
         tree::Placement {
-            name: items[*index]
-                .source
-                .path()
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
-            chain: &placed.chain,
+            name: placed.name.clone(),
+            chain: placed
+                .chain
+                .iter()
+                .map(|d| (d.name.clone(), d.origin != Origin::Existing))
+                .collect(),
         }
     }));
     let operations = created
@@ -253,118 +318,162 @@ pub fn plan(preset: Preset, items: &[TidyItem], ctx: &TidyContext) -> TidyPlan {
     }
 }
 
+/// A folder name as it will be written (NFC), or why it can't be.
+fn folder_name(name: &str, ctx: &TidyContext) -> Result<String, SkipReason> {
+    let name: String = name.nfc().collect();
+    ctx.rules
+        .check_name(name.as_ref())
+        .map(|()| name)
+        .map_err(|_| SkipReason::NoFolderName)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// Already on disk.
+    Existing,
+    /// An earlier item of this plan makes it.
+    Planned,
+    /// This item makes it.
+    New,
+}
+
+struct Dir {
+    name: String,
+    path: PathBuf,
+    origin: Origin,
+}
+
 struct Placed {
+    /// The file's name, as it is now and as it stays.
+    name: String,
     to: PathBuf,
-    /// Folders on the way that don't exist yet, outermost first.
-    new_dirs: Vec<PathBuf>,
-    /// The folders below the root the file ends up in, and whether each is new.
-    chain: Vec<(String, bool)>,
+    /// The folders below the root the file ends up in, outermost first.
+    chain: Vec<Dir>,
 }
 
-fn place(
+/// What `plan` knows while it places items one by one.
+struct Walk<'a> {
     preset: Preset,
-    item: &TidyItem,
-    ctx: &TidyContext,
-    root_key: &[OsString],
-    existing: &HashMap<Key, &Existing>,
-    taken: &HashSet<Key>,
-) -> Result<Placed, SkipReason> {
-    let path = item.source.path();
-    let key = |p: &Path| path_key(p, ctx.case_sensitive, ctx.normalises);
-    if item.source.kind != ItemKind::File {
-        return Err(SkipReason::NotAFile);
-    }
-    if item.is_hidden {
-        return Err(SkipReason::Hidden);
-    }
-    if item.is_placeholder {
-        return Err(SkipReason::Placeholder);
-    }
-    if item.is_os_metadata {
-        return Err(SkipReason::OsMetadata);
-    }
-    if ctx
-        .protected
-        .iter()
-        .any(|p| paths::is_within(p, path, ctx.case_sensitive))
-    {
-        return Err(SkipReason::Protected);
-    }
-    if item.in_use {
-        return Err(SkipReason::InUse);
-    }
-    if item.source.identity.volume != ctx.volume {
-        return Err(SkipReason::OtherVolume);
-    }
-    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-        return Err(SkipReason::NotInRoot);
-    };
-    if key(parent) != root_key {
-        return Err(SkipReason::NotInRoot);
-    }
-    let folders = match preset {
-        Preset::SortByType => {
-            let folder = ctx
-                .category_folders
-                .get(&item.category)
-                .ok_or(SkipReason::NoFolderName)?;
-            vec![folder.nfc().collect::<String>()]
-        }
-        Preset::ArchiveByDate => year_month(item.source.content.modified, ctx.utc_offset_secs)?,
-        Preset::PhotosByDateTaken => {
-            if item.category != TypeCategory::Images {
-                return Err(SkipReason::WrongType);
-            }
-            let taken = item.taken.ok_or(SkipReason::MissingDate)?;
-            year_month(taken, ctx.utc_offset_secs)?
-        }
-    };
-
-    // Walk down: a folder that exists is used as it is spelled there, a missing one is made.
-    let mut dir = ctx.root.clone();
-    let mut new_dirs = Vec::new();
-    let mut chain = Vec::new();
-    for folder in folders {
-        if ctx.rules.check_name(folder.as_ref()).is_err() {
-            return Err(SkipReason::NoFolderName);
-        }
-        let next = paths::child(&dir, folder.as_ref());
-        match existing.get(&key(&next)) {
-            Some(entry) if entry.is_dir => {
-                let spelled = entry.path.file_name().unwrap_or_default();
-                chain.push((spelled.to_string_lossy().into_owned(), false));
-                dir = entry.path.clone();
-            }
-            Some(_) => return Err(SkipReason::DestinationTaken),
-            None => {
-                new_dirs.push(next.clone());
-                chain.push((folder, true));
-                dir = next;
-            }
-        }
-    }
-    let to = paths::child(&dir, name);
-    if ctx.rules.check_path(&to).is_err() {
-        return Err(SkipReason::NoFolderName);
-    }
-    let to_key = key(&to);
-    if existing.contains_key(&to_key) || taken.contains(&to_key) {
-        return Err(SkipReason::DestinationTaken);
-    }
-    Ok(Placed {
-        to,
-        new_dirs,
-        chain,
-    })
+    ctx: &'a TidyContext,
+    is_protected: &'a dyn Fn(&Path) -> bool,
+    root_key: &'a [OsString],
+    existing: &'a HashMap<Key, &'a Existing>,
+    type_folders: &'a BTreeMap<TypeCategory, Result<String, SkipReason>>,
+    /// Folders an earlier item makes, by key: the spelling of the first one wins, so a
+    /// case-blind volume gets one folder, not two spellings of it.
+    planned: HashMap<Key, PathBuf>,
+    taken: HashSet<Key>,
 }
 
-/// `["2026", "03"]` for `at` in local time; a year that isn't four digits is no date.
-fn year_month(at: Timestamp, offset_secs: i32) -> Result<Vec<String>, SkipReason> {
-    let year = date::format(at, offset_secs, "%Y");
-    if year.len() != 4 || !year.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(SkipReason::MissingDate);
+impl Walk<'_> {
+    fn place(&self, item: &TidyItem) -> Result<Placed, SkipReason> {
+        let ctx = self.ctx;
+        let path = item.source.path();
+        if item.source.kind != ItemKind::File {
+            return Err(SkipReason::NotAFile);
+        }
+        if item.is_hidden {
+            return Err(SkipReason::Hidden);
+        }
+        if item.is_placeholder {
+            return Err(SkipReason::Placeholder);
+        }
+        if item.is_os_metadata {
+            return Err(SkipReason::OsMetadata);
+        }
+        if (self.is_protected)(path) {
+            return Err(SkipReason::Protected);
+        }
+        if item.in_use {
+            return Err(SkipReason::InUse);
+        }
+        if item.source.identity.volume != ctx.volume {
+            return Err(SkipReason::OtherVolume);
+        }
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(SkipReason::NotInRoot);
+        };
+        if ctx.key(parent) != self.root_key {
+            return Err(SkipReason::NotInRoot);
+        }
+        let folders = match self.preset {
+            Preset::SortByType => {
+                let folder = self
+                    .type_folders
+                    .get(&item.category)
+                    .ok_or(SkipReason::NoFolderName)?;
+                vec![folder.clone()?]
+            }
+            Preset::ArchiveByDate => year_month(item.source.content.modified, ctx.utc_offset_secs),
+            Preset::PhotosByDateTaken => {
+                if item.category != TypeCategory::Images {
+                    return Err(SkipReason::WrongType);
+                }
+                let taken = item.taken.ok_or(SkipReason::MissingDate)?;
+                year_month(taken, ctx.utc_offset_secs)
+            }
+        };
+
+        // Walk down: a folder that exists is used as it is spelled there, one an earlier item
+        // makes as that item spelled it, and a missing one is made.
+        let mut dir = ctx.root.clone();
+        let mut chain = Vec::with_capacity(folders.len());
+        for folder in folders {
+            let next = paths::child(&dir, folder.as_ref());
+            let next_key = ctx.key(&next);
+            let (path, origin) = match self.existing.get(&next_key) {
+                Some(entry) if entry.is_dir => {
+                    if entry.is_link || entry.volume.as_ref().is_some_and(|v| *v != ctx.volume) {
+                        return Err(SkipReason::DestinationRedirected);
+                    }
+                    (entry.path.clone(), Origin::Existing)
+                }
+                Some(_) => return Err(SkipReason::DestinationTaken),
+                None => match self.planned.get(&next_key) {
+                    Some(path) => (path.clone(), Origin::Planned),
+                    None => (next, Origin::New),
+                },
+            };
+            if (self.is_protected)(&path) {
+                return Err(SkipReason::Protected);
+            }
+            chain.push(Dir {
+                name: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+                path: path.clone(),
+                origin,
+            });
+            dir = path;
+        }
+        let to = paths::child(&dir, name);
+        if ctx.rules.check_path(&to).is_err() {
+            return Err(SkipReason::PathTooLong);
+        }
+        let to_key = ctx.key(&to);
+        if self.existing.contains_key(&to_key) || self.taken.contains(&to_key) {
+            return Err(SkipReason::DestinationTaken);
+        }
+        if (self.is_protected)(&to) {
+            return Err(SkipReason::Protected);
+        }
+        Ok(Placed {
+            name: name.to_string_lossy().into_owned(),
+            to,
+            chain,
+        })
     }
-    Ok(vec![year, date::format(at, offset_secs, "%m")])
+}
+
+/// `["2026", "03"]` for `at` in local time (a year is always four digits: a [`Timestamp`] spans
+/// 1677 to 2262).
+fn year_month(at: Timestamp, offset_secs: i32) -> Vec<String> {
+    vec![
+        date::format(at, offset_secs, "%Y"),
+        date::format(at, offset_secs, "%m"),
+    ]
 }
 
 #[cfg(test)]

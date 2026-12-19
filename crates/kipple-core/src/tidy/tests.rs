@@ -62,7 +62,6 @@ fn context() -> TidyContext {
         case_sensitive: true,
         normalises: false,
         utc_offset_secs: 0,
-        protected: Vec::new(),
         existing: Vec::new(),
         // Not English on purpose: core must take whatever the locale says.
         category_folders: TypeCategory::ALL
@@ -70,6 +69,10 @@ fn context() -> TidyContext {
             .map(|c| (c, format!("map-{}", c.code())))
             .collect(),
     }
+}
+
+fn plan(preset: Preset, items: &[TidyItem], ctx: &TidyContext) -> TidyPlan {
+    super::plan(preset, items, ctx, &|_| false)
 }
 
 fn moves(plan: &TidyPlan) -> Vec<(String, PathBuf)> {
@@ -235,10 +238,9 @@ fn skips_what_is_not_tidied() {
     away.source.identity.volume = VolumeId("other".into());
     let mut kept = file("kept", TypeCategory::Other, 0);
     kept.source.identity.path = at(&["kept"]);
-    let mut ctx = context();
-    ctx.protected = vec![at(&["kept"])];
     let items = [folder, hidden, cloud, meta, busy, deep, away, kept];
-    let plan = plan(Preset::SortByType, &items, &ctx);
+    let kept_path = at(&["kept"]);
+    let plan = super::plan(Preset::SortByType, &items, &context(), &|p| p == kept_path);
     assert!(plan.operations.is_empty());
     assert_eq!(
         reasons(&plan),
@@ -259,18 +261,9 @@ fn skips_what_is_not_tidied() {
 fn uses_an_existing_folder_and_never_overwrites() {
     let mut ctx = context();
     ctx.existing = vec![
-        Existing {
-            path: at(&["map-pdfs"]),
-            is_dir: true,
-        },
-        Existing {
-            path: at(&["map-pdfs", "b.pdf"]),
-            is_dir: false,
-        },
-        Existing {
-            path: at(&["map-images"]),
-            is_dir: false,
-        },
+        Existing::plain(at(&["map-pdfs"]), true),
+        Existing::plain(at(&["map-pdfs", "b.pdf"]), false),
+        Existing::plain(at(&["map-images"]), false),
     ];
     let items = [
         file("a.pdf", TypeCategory::Pdfs, 0),
@@ -288,10 +281,7 @@ fn uses_an_existing_folder_and_never_overwrites() {
 fn an_existing_folder_keeps_its_spelling_on_a_case_blind_volume() {
     let mut ctx = context();
     ctx.case_sensitive = false;
-    ctx.existing = vec![Existing {
-        path: at(&["MAP-PDFS"]),
-        is_dir: true,
-    }];
+    ctx.existing = vec![Existing::plain(at(&["MAP-PDFS"]), true)];
     let plan = plan(
         Preset::SortByType,
         &[file("a.pdf", TypeCategory::Pdfs, 0)],
@@ -307,6 +297,93 @@ fn preset_codes_round_trip() {
         assert_eq!(Preset::from_code(preset.code()), Some(preset));
     }
     assert_eq!(Preset::from_code("nope"), None);
+}
+
+#[test]
+fn nothing_goes_into_a_protected_folder() {
+    let mut ctx = context();
+    ctx.existing = vec![Existing::plain(at(&["map-pdfs"]), true)];
+    let items = [
+        file("a.pdf", TypeCategory::Pdfs, 0),
+        file("b.png", TypeCategory::Images, 0),
+    ];
+    let guarded = at(&["map-pdfs"]);
+    let plan = super::plan(Preset::SortByType, &items, &ctx, &|p| {
+        p.starts_with(&guarded)
+    });
+    assert_eq!(reasons(&plan), ["protected"]);
+    assert_eq!(moves(&plan).len(), 1);
+    // A folder the plan would make, inside a protected place.
+    let year = at(&["2024"]);
+    let items = [file("x.zip", TypeCategory::Archives, NOV_2024)];
+    let plan = super::plan(Preset::ArchiveByDate, &items, &context(), &|p| p == year);
+    assert!(plan.operations.is_empty());
+    assert_eq!(reasons(&plan), ["protected"]);
+}
+
+#[test]
+fn a_link_or_a_mount_point_is_not_a_destination() {
+    let mut ctx = context();
+    let mut link = Existing::plain(at(&["map-pdfs"]), true);
+    link.is_link = true;
+    let mut mount = Existing::plain(at(&["map-images"]), true);
+    mount.volume = Some(VolumeId("other".into()));
+    ctx.existing = vec![link, mount];
+    let items = [
+        file("a.pdf", TypeCategory::Pdfs, 0),
+        file("b.png", TypeCategory::Images, 0),
+    ];
+    let plan = plan(Preset::SortByType, &items, &ctx);
+    assert!(plan.operations.is_empty());
+    assert_eq!(
+        reasons(&plan),
+        ["destination_redirected", "destination_redirected"]
+    );
+}
+
+#[test]
+fn a_case_blind_volume_moves_one_of_a_and_a() {
+    let mut ctx = context();
+    ctx.case_sensitive = false;
+    // Two names of one entry can't be in a real folder, but a stale index can say so.
+    let items = [
+        file("a.JPG", TypeCategory::Images, 0),
+        file("a.jpg", TypeCategory::Images, 0),
+    ];
+    let plan = plan(Preset::SortByType, &items, &ctx);
+    assert_eq!(moves(&plan).len(), 1);
+    assert_eq!(reasons(&plan), ["destination_taken"]);
+}
+
+#[test]
+fn two_spellings_of_a_folder_on_a_case_blind_volume_make_one() {
+    let mut ctx = context();
+    ctx.case_sensitive = false;
+    ctx.category_folders
+        .insert(TypeCategory::Documents, "Docs".into());
+    ctx.category_folders
+        .insert(TypeCategory::Spreadsheets, "docs".into());
+    let items = [
+        file("a.txt", TypeCategory::Documents, 0),
+        file("b.csv", TypeCategory::Spreadsheets, 0),
+    ];
+    let plan = plan(Preset::SortByType, &items, &ctx);
+    assert_eq!(dirs(&plan), [at(&["Docs"])]);
+    assert_eq!(moves(&plan)[1].1, at(&["Docs", "b.csv"]));
+    assert_eq!(plan.preview.folders.len(), 1);
+}
+
+#[test]
+fn a_path_that_is_too_long_is_its_own_reason() {
+    let mut ctx = context();
+    ctx.rules = NameRules::Windows;
+    ctx.category_folders
+        .insert(TypeCategory::Pdfs, "p".repeat(250));
+    let items = [file("a.pdf", TypeCategory::Pdfs, 0)];
+    assert_eq!(
+        reasons(&plan(Preset::SortByType, &items, &ctx)),
+        ["path_too_long"]
+    );
 }
 
 // --- properties ---
@@ -346,20 +423,36 @@ fn arb_existing() -> impl Strategy<Value = Vec<Existing>> {
         Just("map-images".to_string()),
         Just("2024".to_string()),
         Just("2026".to_string()),
+        Just("MAP-PDFS".to_string()),
         "[a-c]{1,2}",
     ];
     proptest::collection::vec((proptest::collection::vec(part, 1..4), any::<bool>()), 0..6)
         .prop_map(|entries| {
             entries
                 .into_iter()
-                .map(|(parts, is_dir)| Existing {
-                    path: parts
-                        .iter()
-                        .fold(root(), |dir, part| paths::child(&dir, part.as_ref())),
-                    is_dir,
+                .map(|(parts, is_dir)| {
+                    Existing::plain(
+                        parts
+                            .iter()
+                            .fold(root(), |dir, part| paths::child(&dir, part.as_ref())),
+                        is_dir,
+                    )
                 })
                 .collect()
         })
+}
+
+/// Case-blind and normalising volumes too, not only a plain Linux one.
+fn arb_context() -> impl Strategy<Value = TidyContext> {
+    (any::<bool>(), any::<bool>(), arb_existing()).prop_map(
+        |(case_sensitive, normalises, existing)| {
+            let mut ctx = context();
+            ctx.case_sensitive = case_sensitive;
+            ctx.normalises = normalises;
+            ctx.existing = existing;
+            ctx
+        },
+    )
 }
 
 fn arb_preset() -> impl Strategy<Value = Preset> {
@@ -373,10 +466,8 @@ fn arb_preset() -> impl Strategy<Value = Preset> {
 proptest! {
     #[test]
     fn deterministic_and_independent_of_the_input_order(
-        preset in arb_preset(), items in arb_items(), existing in arb_existing(),
+        preset in arb_preset(), items in arb_items(), ctx in arb_context(),
     ) {
-        let mut ctx = context();
-        ctx.existing = existing;
         let first = plan(preset, &items, &ctx);
         prop_assert_eq!(&first, &plan(preset, &items, &ctx));
         let mut reversed = items.clone();
@@ -387,12 +478,10 @@ proptest! {
 
     #[test]
     fn never_two_items_to_one_place_nor_onto_something_there(
-        preset in arb_preset(), items in arb_items(), existing in arb_existing(),
+        preset in arb_preset(), items in arb_items(), ctx in arb_context(),
     ) {
-        let mut ctx = context();
-        ctx.existing = existing;
         let plan = plan(preset, &items, &ctx);
-        let key = |p: &Path| path_key(p, true, false);
+        let key = |p: &Path| path_key(p, ctx.case_sensitive, ctx.normalises);
         let mut places = HashSet::new();
         for op in &plan.operations {
             let to = op.destination().unwrap();
@@ -406,10 +495,8 @@ proptest! {
 
     #[test]
     fn stays_inside_the_location_and_moves_only_its_loose_files(
-        preset in arb_preset(), items in arb_items(), existing in arb_existing(),
+        preset in arb_preset(), items in arb_items(), ctx in arb_context(),
     ) {
-        let mut ctx = context();
-        ctx.existing = existing;
         let plan = plan(preset, &items, &ctx);
         for op in &plan.operations {
             let to = op.destination().unwrap();
@@ -448,10 +535,9 @@ proptest! {
 
     #[test]
     fn running_it_on_its_own_result_plans_nothing(
-        preset in arb_preset(), items in arb_items(), existing in arb_existing(),
+        preset in arb_preset(), items in arb_items(), ctx in arb_context(),
     ) {
-        let mut ctx = context();
-        ctx.existing = existing;
+        let mut ctx = ctx;
         let first = plan(preset, &items, &ctx);
         // Apply it to the model: moved files leave the root, folders and files appear.
         let moved: HashSet<PathBuf> = first
@@ -462,10 +548,10 @@ proptest! {
         for op in &first.operations {
             match op {
                 Operation::CreateDir { path } => {
-                    ctx.existing.push(Existing { path: path.clone(), is_dir: true });
+                    ctx.existing.push(Existing::plain(path.clone(), true));
                 }
                 Operation::Move { to, .. } => {
-                    ctx.existing.push(Existing { path: to.clone(), is_dir: false });
+                    ctx.existing.push(Existing::plain(to.clone(), false));
                 }
                 _ => {}
             }
