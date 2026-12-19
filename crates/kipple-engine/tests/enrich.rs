@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use kipple_core::category::TypeCategory;
+use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
 use kipple_core::identity::VolumeId;
 use kipple_core::item::{Item, ItemId, ItemKind};
 use kipple_core::location::{
@@ -21,7 +22,9 @@ use kipple_engine::enrich::{BATCH, EnrichError, EnrichPorts, EnrichSummary, SLIC
 use kipple_engine::jobs::JobError;
 use kipple_engine::scan::{Control, ScanOptions, ScanPorts, scan};
 use kipple_index::IndexDb;
-use kipple_platform::fake::{FakeDownloadOrigins, FakePlaceholders, FakeScreenshots, FakeVolumes};
+use kipple_platform::fake::{
+    FakeDownloadOrigins, FakeLastUsed, FakePlaceholders, FakeScreenshots, FakeVolumes,
+};
 use kipple_platform::{
     DirEntry, Directories, DownloadOrigins, NativeDirectories, Os, PortResult, ProtectedPaths,
 };
@@ -46,6 +49,7 @@ struct World {
     placeholders: FakePlaceholders,
     origins: FakeDownloadOrigins,
     screenshots: FakeScreenshots,
+    last_used: FakeLastUsed,
 }
 
 fn world() -> World {
@@ -78,6 +82,9 @@ fn world() -> World {
         },
         screenshots: FakeScreenshots {
             screenshots: Some(BTreeSet::new()),
+        },
+        last_used: FakeLastUsed {
+            signals: Some(Vec::new()),
         },
         root,
         db,
@@ -138,6 +145,7 @@ impl World {
             placeholders: &self.placeholders,
             origins,
             screenshots: &self.screenshots,
+            last_used: &self.last_used,
         };
         enrich(
             &self.location,
@@ -166,6 +174,38 @@ impl World {
     fn screenshot(&mut self, rel: &str) {
         let path = self.root.join(rel);
         self.screenshots.screenshots.as_mut().unwrap().insert(path);
+    }
+
+    /// An OS signal that `rel` was used at `secs` seconds since the epoch.
+    fn used(&mut self, rel: &str, secs: i64, source: LastUsedSource) {
+        let signal = LastUsedSignal {
+            at: Timestamp::from_secs(secs),
+            source,
+        };
+        let path = self.root.join(rel);
+        self.last_used
+            .signals
+            .as_mut()
+            .unwrap()
+            .push((path, signal));
+    }
+
+    /// (last_used_at in seconds, last_used_source) as stored.
+    fn last_used(&self, rel: &str) -> (Option<i64>, Option<String>) {
+        let id = self.item(rel).id.unwrap();
+        rusqlite::Connection::open(&self.db)
+            .unwrap()
+            .query_row(
+                "SELECT last_used_at, last_used_source FROM item WHERE id = ?1",
+                [id.0],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<i64>>(0)?.map(|n| n / 1_000_000_000),
+                        r.get(1)?,
+                    ))
+                },
+            )
+            .unwrap()
     }
 
     fn item(&self, rel: &str) -> Item {
@@ -1009,5 +1049,118 @@ fn a_file_swapped_for_a_fifo_or_a_link_since_the_scan_is_not_opened() {
         w.to_enrich(),
         ["link.png", "pipe.png"],
         "the next scan sees what they are"
+    );
+}
+
+#[test]
+fn last_used_is_stored_with_its_source_and_the_newest_signal_wins() {
+    let mut w = world();
+    w.file("report.pdf", "%PDF-1.7");
+    w.file("notes.txt", "x");
+    w.file("never.txt", "y");
+    w.file("sub/deep.txt", "z");
+    w.used("report.pdf", 1_000, LastUsedSource::Xbel);
+    w.used("report.pdf", 3_000, LastUsedSource::KdeRecent);
+    w.used("report.pdf", 2_000, LastUsedSource::Xbel);
+    w.used("notes.txt", 500, LastUsedSource::Spotlight);
+    w.used("sub/deep.txt", 700, LastUsedSource::RecentItems);
+    // Another folder's file: not this Location's.
+    w.last_used.signals.as_mut().unwrap().push((
+        PathBuf::from("/elsewhere/report.pdf"),
+        LastUsedSignal {
+            at: Timestamp::from_secs(9_999),
+            source: LastUsedSource::Xbel,
+        },
+    ));
+    w.scan();
+    w.enrich();
+    assert_eq!(
+        w.last_used("report.pdf"),
+        (Some(3_000), Some("kde_recent".into()))
+    );
+    assert_eq!(
+        w.last_used("notes.txt"),
+        (Some(500), Some("spotlight".into()))
+    );
+    assert_eq!(
+        w.last_used("sub/deep.txt"),
+        (Some(700), Some("recent_items".into()))
+    );
+    assert_eq!(w.last_used("never.txt"), (None, None));
+}
+
+#[test]
+fn a_port_that_cannot_answer_leaves_last_used_empty() {
+    let mut w = world();
+    w.file("report.pdf", "%PDF-1.7");
+    w.scan();
+    w.last_used.signals = None; // Unsupported
+    assert_eq!(w.enrich().stored, 1);
+    assert_eq!(w.last_used("report.pdf"), (None, None));
+}
+
+#[test]
+fn a_rescan_and_a_second_enrichment_keep_what_is_known_about_last_used() {
+    let mut w = world();
+    w.file("report.pdf", "%PDF-1.7");
+    w.used("report.pdf", 3_000, LastUsedSource::Spotlight);
+    w.scan();
+    w.enrich();
+    // Edited in place, and the OS now knows less (Spotlight off, the list rotated out).
+    w.last_used.signals = Some(Vec::new());
+    w.file("report.pdf", "%PDF-1.7 edited");
+    w.scan();
+    assert_eq!(w.to_enrich(), ["report.pdf"], "changed: enriched again");
+    assert_eq!(
+        w.last_used("report.pdf"),
+        (Some(3_000), Some("spotlight".into()))
+    );
+    w.enrich();
+    assert_eq!(
+        w.last_used("report.pdf"),
+        (Some(3_000), Some("spotlight".into()))
+    );
+    // An older signal doesn't move it back; a newer one does.
+    w.used("report.pdf", 100, LastUsedSource::Xbel);
+    w.file("report.pdf", "%PDF-1.7 edited again");
+    w.scan();
+    w.enrich();
+    assert_eq!(w.last_used("report.pdf").0, Some(3_000));
+    w.used("report.pdf", 4_000, LastUsedSource::Xbel);
+    w.file("report.pdf", "%PDF-1.7 edited once more");
+    w.scan();
+    w.enrich();
+    assert_eq!(
+        w.last_used("report.pdf"),
+        (Some(4_000), Some("xbel".into()))
+    );
+}
+
+#[test]
+fn a_placeholder_gets_its_last_used_without_being_opened() {
+    let mut w = world();
+    w.file("cloud.pdf", "%PDF-1.7");
+    w.used("cloud.pdf", 800, LastUsedSource::Spotlight);
+    let cloud = w.root.join("cloud.pdf");
+    w.scan_with(&CloudFolder(vec![cloud.clone()]));
+    w.placeholders.placeholders = Some([(cloud, true)].into());
+    w.enrich();
+    assert_eq!(
+        w.last_used("cloud.pdf"),
+        (Some(800), Some("spotlight".into()))
+    );
+}
+
+#[test]
+fn on_a_case_insensitive_volume_a_signal_matches_whatever_the_case() {
+    let mut w = world();
+    w.location.caps.case_sensitive = false;
+    w.file("Report.pdf", "%PDF-1.7");
+    w.used("REPORT.PDF", 800, LastUsedSource::RecentItems);
+    w.scan();
+    w.enrich();
+    assert_eq!(
+        w.last_used("Report.pdf"),
+        (Some(800), Some("recent_items".into()))
     );
 }

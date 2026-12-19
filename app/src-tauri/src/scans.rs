@@ -19,8 +19,9 @@ use kipple_engine::jobs::{
 use kipple_engine::scan::{ScanError, ScanOptions, ScanPorts, ScanSummary, scan, walker_threads};
 use kipple_index::IndexDb;
 use kipple_platform::{
-    Directories, DownloadOrigins, NativeDirectories, NativeDownloadOrigins, NativePlaceholders,
-    NativeScreenshots, NativeVolumes, Placeholders, ProtectedPaths, Screenshots, Volumes,
+    Directories, DownloadOrigins, LastUsed, NativeDirectories, NativeDownloadOrigins,
+    NativeLastUsed, NativePlaceholders, NativeScreenshots, NativeVolumes, Placeholders,
+    ProtectedPaths, Screenshots, Volumes,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -229,6 +230,7 @@ struct Shared {
     placeholders: Arc<dyn Placeholders>,
     origins: Arc<dyn DownloadOrigins>,
     screenshots: Arc<dyn Screenshots>,
+    last_used: Arc<dyn LastUsed>,
     book: Mutex<Book>,
     /// For the event sink, which queues enrich runs: a `Weak`, since the scheduler owns the
     /// jobs, which hold this. Set once the scheduler exists.
@@ -285,6 +287,7 @@ impl Shared {
             placeholders: self.placeholders.as_ref(),
             origins: self.origins.as_ref(),
             screenshots: self.screenshots.as_ref(),
+            last_used: self.last_used.as_ref(),
         };
         match enrich(location, from, &mut index, &ports, ctx, now()) {
             Ok(summary) => {
@@ -340,6 +343,7 @@ pub struct Setup {
     pub placeholders: Arc<dyn Placeholders>,
     pub origins: Arc<dyn DownloadOrigins>,
     pub screenshots: Arc<dyn Screenshots>,
+    pub last_used: Arc<dyn LastUsed>,
     /// Called with the scans that changed, on the scheduler's event thread.
     pub emit: Box<dyn Fn(Vec<ScanView>) + Send>,
 }
@@ -358,7 +362,8 @@ impl Scans {
             directories: Arc::new(NativeDirectories),
             placeholders: Arc::new(NativePlaceholders),
             origins: Arc::new(NativeDownloadOrigins),
-            screenshots: Arc::new(NativeScreenshots::new(home)),
+            screenshots: Arc::new(NativeScreenshots::new(home.clone())),
+            last_used: Arc::new(NativeLastUsed::new(home)),
             emit: emitter(app),
         })?)
     }
@@ -372,6 +377,7 @@ impl Scans {
             placeholders: setup.placeholders,
             origins: setup.origins,
             screenshots: setup.screenshots,
+            last_used: setup.last_used,
             book: Mutex::default(),
             scheduler: OnceLock::new(),
         });
@@ -532,7 +538,7 @@ mod tests {
     use kipple_core::location::{LocationKind, StorageKind, TrashSupport, VolumeCaps};
     use kipple_engine::enrich::{BATCH, SLICE};
     use kipple_platform::fake::{
-        FakeDownloadOrigins, FakePlaceholders, FakeScreenshots, FakeVolumes,
+        FakeDownloadOrigins, FakeLastUsed, FakePlaceholders, FakeScreenshots, FakeVolumes,
     };
     use kipple_platform::{Os, PortResult};
 
@@ -606,6 +612,7 @@ mod tests {
             placeholders: Arc::new(FakePlaceholders::default()),
             origins,
             screenshots: Arc::new(FakeScreenshots::default()),
+            last_used: Arc::new(FakeLastUsed::default()),
             emit: Box::new(move |views| sink.lock().unwrap().extend(views)),
         })
         .unwrap();

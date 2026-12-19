@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Enriching a Location's Items (ARCHITECTURE §7.1 steps 4–5): the download origin and the
-//! screenshot flag of every file and bundle, the type sniffed from the first bytes where the
+//! Enriching a Location's Items (ARCHITECTURE §7.1 steps 4–5): the download origin, the
+//! screenshot flag and the OS's last-used time of every file and bundle, the type sniffed from the first bytes where the
 //! name can't tell, and EXIF and dimensions of images. A placeholder is never opened: reading
 //! it would download it.
 //!
@@ -11,18 +11,20 @@
 //! starts: a running job is never interrupted, so this is how a scan queued meanwhile gets its
 //! turn (ARCHITECTURE §7.1).
 
+use std::cell::OnceCell;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use exif::{Exif, In, Tag, Value};
 use kipple_core::category::{Sniffed, TypeCategory, needs_sniffing};
-use kipple_core::enrichment::{Enrichment, MediaMeta};
+use kipple_core::enrichment::{Enrichment, LastUsedSignal, MediaMeta};
 use kipple_core::item::{Item, ItemId, ItemKind};
 use kipple_core::location::Location;
 use kipple_core::time::{Timestamp, days_from_civil, days_in_month};
 use kipple_index::IndexDb;
-use kipple_platform::{DownloadOrigins, Placeholders, Screenshots, Volumes};
+use kipple_platform::{DownloadOrigins, LastUsed, Placeholders, Screenshots, Volumes};
 
 use crate::jobs::JobError;
 use crate::locations::is_online;
@@ -35,6 +37,8 @@ pub struct EnrichPorts<'a> {
     pub placeholders: &'a dyn Placeholders,
     pub origins: &'a dyn DownloadOrigins,
     pub screenshots: &'a dyn Screenshots,
+    /// Asked once per slice, for the whole Location.
+    pub last_used: &'a dyn LastUsed,
 }
 
 impl std::fmt::Debug for EnrichPorts<'_> {
@@ -119,7 +123,7 @@ pub fn enrich(
     control: &dyn Control,
     now: Timestamp,
 ) -> Result<EnrichSummary, EnrichError> {
-    let enricher = Enricher::new(ports);
+    let enricher = Enricher::new(ports, location);
     let mut summary = EnrichSummary::default();
     let mut after = from;
     for _ in 0..SLICE / BATCH {
@@ -146,17 +150,65 @@ pub fn enrich(
     Ok(summary)
 }
 
+/// The OS's last-used signals for one Location, by path. Paths are compared folded to lower case
+/// where the volume ignores case: signals come from apps and lists that may spell a path
+/// differently than the directory does.
+struct Signals {
+    fold: bool,
+    newest: HashMap<PathBuf, LastUsedSignal>,
+}
+
+impl Signals {
+    /// What the OS knows about files under `location`, keeping the newest signal per file. A
+    /// port that can't answer, or fails, knows nothing: the signals are a bonus, so they never
+    /// stop an enrichment.
+    fn load(location: &Location, port: &dyn LastUsed) -> Self {
+        let mut signals = Self {
+            fold: !location.caps.case_sensitive,
+            newest: HashMap::new(),
+        };
+        for (path, signal) in port.last_used_under(&location.path).unwrap_or_default() {
+            signals
+                .newest
+                .entry(signals.key(&path))
+                .and_modify(|known| *known = known.newest(signal))
+                .or_insert(signal);
+        }
+        signals
+    }
+
+    fn key(&self, path: &Path) -> PathBuf {
+        if self.fold {
+            PathBuf::from(path.to_string_lossy().to_lowercase())
+        } else {
+            path.to_path_buf()
+        }
+    }
+
+    fn get(&self, path: &Path) -> Option<LastUsedSignal> {
+        self.newest.get(&self.key(path)).copied()
+    }
+}
+
 struct Enricher<'a> {
     ports: &'a EnrichPorts<'a>,
+    location: &'a Location,
+    /// Asked at the first Item, so a slice with nothing to do costs nothing.
+    signals: OnceCell<Signals>,
     sniffer: infer::Infer,
 }
 
 impl<'a> Enricher<'a> {
-    fn new(ports: &'a EnrichPorts<'a>) -> Self {
+    fn new(ports: &'a EnrichPorts<'a>, location: &'a Location) -> Self {
         let mut sniffer = infer::Infer::new();
         // `infer` has no matcher for these (`.ts` video).
         sniffer.add("video/mp2t", "ts", is_transport_stream);
-        Self { ports, sniffer }
+        Self {
+            ports,
+            location,
+            signals: OnceCell::new(),
+            sniffer,
+        }
     }
 
     /// What can be learned about `item`. `None` when it has to wait: gone since the scan (the
@@ -185,6 +237,11 @@ impl<'a> Enricher<'a> {
             .flatten()
             .map(without_blob);
         let is_screenshot = self.ports.screenshots.is_screenshot(path).unwrap_or(false);
+        // Metadata the OS keeps: no file is opened, so a placeholder gets one too.
+        let last_used = self
+            .signals
+            .get_or_init(|| Signals::load(self.location, self.ports.last_used))
+            .get(path);
         // Bundles are folders: their origin and flag only.
         let readable = item.kind == ItemKind::File && !item.is_placeholder;
         let sniffed = if readable && needs_sniffing(item.kind, &name) {
@@ -211,7 +268,7 @@ impl<'a> Enricher<'a> {
             category,
             is_screenshot,
             origin_url,
-            last_used: None,
+            last_used,
             media,
         })
     }
