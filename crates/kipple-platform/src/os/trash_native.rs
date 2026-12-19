@@ -60,9 +60,14 @@ impl TrashBackend for NativeBackend {
         super::macos_trash::has_trash_folder(&volume.mount_point)
     }
 
-    fn trash_item(&self, path: &Path) -> Result<Option<TrashLocation>, TrashError> {
+    fn trash_item(
+        &self,
+        path: &Path,
+        _volume: &VolumeInfo,
+    ) -> Result<Option<TrashLocation>, TrashError> {
+        // `None`: it is in the Trash but the system didn't say where. That is not a failure.
         let location = super::macos_trash::trash_item(path)?;
-        Ok(Some(TrashLocation::Path { path: location }))
+        Ok(location.map(|path| TrashLocation::Path { path }))
     }
 
     fn restore_item(&self, item: &TrashLocation, to: &Path) -> Result<(), TrashError> {
@@ -99,12 +104,22 @@ fn restore_error(error: std::io::Error, item: &Path) -> TrashError {
 /// listed before and after and the new entry for the path is the item.
 #[cfg(not(target_os = "macos"))]
 mod crate_trash {
+    #[cfg(windows)]
     use std::collections::HashSet;
+    #[cfg(windows)]
     use std::ffi::OsString;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use super::TrashError;
 
+    /// Where the `trash` crate reports `path` to have been: its folder canonicalised and without
+    /// `\\?\` on Windows (so not `std::fs::canonicalize`, whose result never matches there).
+    pub(super) fn wanted(path: &Path) -> Option<PathBuf> {
+        let parent = crate::os::canonical(path.parent()?).ok()?;
+        Some(kipple_core::paths::child(&parent, path.file_name()?))
+    }
+
+    #[cfg(windows)]
     pub(super) fn ids() -> Result<HashSet<OsString>, TrashError> {
         Ok(trash::os_limited::list()
             .map_err(convert)?
@@ -113,37 +128,26 @@ mod crate_trash {
             .collect())
     }
 
-    /// The item that appeared for `path` since `before`, if exactly one did.
-    pub(super) fn find_new(
-        before: &HashSet<OsString>,
-        path: &Path,
-    ) -> Result<Option<trash::TrashItem>, TrashError> {
-        // The crate canonicalises the folder, so compare against that.
-        let wanted = path
-            .parent()
-            .and_then(|p| std::fs::canonicalize(p).ok())
-            .zip(path.file_name())
-            .map(|(parent, name)| kipple_core::paths::child(&parent, name));
+    /// The item that appeared for `path` since `before`, if exactly one did. `None` also when the
+    /// Trash can't be listed or the item can't be told apart: the file is in the Trash by then
+    /// and "unknown where" is the truthful answer, not a failure.
+    #[cfg(windows)]
+    pub(super) fn find_new(before: &HashSet<OsString>, path: &Path) -> Option<trash::TrashItem> {
+        let wanted = wanted(path)?;
         let mut found = trash::os_limited::list()
-            .map_err(convert)?
+            .ok()?
             .into_iter()
             .filter(|item| !before.contains(&item.id))
-            .filter(|item| {
-                wanted
-                    .as_deref()
-                    .is_some_and(|w| same_path(&item.original_path(), w))
-            });
+            .filter(|item| same_path(&item.original_path(), &wanted));
         let first = found.next();
         // Two candidates: can't tell which is ours, so say nothing rather than guess.
-        Ok(if found.next().is_some() { None } else { first })
+        if found.next().is_some() { None } else { first }
     }
 
+    /// Windows paths compare without regard to case.
+    #[cfg(windows)]
     fn same_path(a: &Path, b: &Path) -> bool {
-        if cfg!(windows) {
-            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-        } else {
-            a == b
-        }
+        a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
     }
 
     pub(super) fn convert(error: trash::Error) -> TrashError {
@@ -168,15 +172,38 @@ impl TrashBackend for NativeBackend {
         volume.caps.trash == TrashSupport::Yes || topdir_trash_possible(&volume.mount_point)
     }
 
-    fn trash_item(&self, path: &Path) -> Result<Option<TrashLocation>, TrashError> {
-        let before = crate_trash::ids()?;
+    fn trash_item(
+        &self,
+        path: &Path,
+        _volume: &VolumeInfo,
+    ) -> Result<Option<TrashLocation>, TrashError> {
+        // Only the names of the entries are listed before, and only the new ones are read after:
+        // the crate's own listing would parse every `.trashinfo` in the Trash, twice.
+        let before: std::collections::HashSet<PathBuf> =
+            info_files()?.into_iter().map(|(info, _)| info).collect();
         trash::delete(path).map_err(crate_trash::convert)?;
-        Ok(
-            crate_trash::find_new(&before, path)?.map(|item| TrashLocation::Path {
-                // `id` is the item's `.trashinfo` file.
-                path: PathBuf::from(item.id),
-            }),
-        )
+        // The file is in the Trash now: not finding the entry is "unknown", not a failure.
+        let Some(wanted) = crate_trash::wanted(path) else {
+            return Ok(None);
+        };
+        let Ok(after) = info_files() else {
+            return Ok(None);
+        };
+        let mut ours = after
+            .into_iter()
+            .filter(|(info, _)| !before.contains(info))
+            .filter(|(info, topdir)| {
+                std::fs::read_to_string(info)
+                    .ok()
+                    .and_then(|text| super::trashinfo::original_path(&text, topdir))
+                    .is_some_and(|original| original == wanted)
+            });
+        let first = ours.next();
+        // Two candidates: can't tell which is ours, so say nothing rather than guess.
+        Ok(match (first, ours.next()) {
+            (Some((info, _)), None) => Some(TrashLocation::Path { path: info }),
+            _ => None,
+        })
     }
 
     fn restore_item(&self, item: &TrashLocation, to: &Path) -> Result<(), TrashError> {
@@ -187,11 +214,10 @@ impl TrashBackend for NativeBackend {
         // The crate's own restore checks that the target is free and then renames: another
         // process could slip in between. The no-overwrite rename has no such gap.
         crate::fsops::rename_no_replace(&file, to).map_err(|e| restore_error(e, &file))?;
-        match std::fs::remove_file(info) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
-        }
+        // The file is back. A record that can't be removed must not turn that into an error:
+        // the caller would think nothing was restored. (There is no logging yet: K-8.)
+        let _ = std::fs::remove_file(info);
+        Ok(())
     }
 
     fn usage(&self) -> PortResult<TrashUsage> {
@@ -204,6 +230,29 @@ impl TrashBackend for NativeBackend {
         }
         Ok(TrashUsage::Available { bytes, items })
     }
+}
+
+/// Every `.trashinfo` in every Trash, with the top directory its relative paths are under.
+#[cfg(target_os = "linux")]
+fn info_files() -> Result<Vec<(PathBuf, PathBuf)>, TrashError> {
+    let folders = trash::os_limited::trash_folders().map_err(crate_trash::convert)?;
+    let mut files = Vec::new();
+    for folder in folders {
+        // `<topdir>/.Trash-<uid>` or `<topdir>/.Trash/<uid>`; the home Trash has absolute paths.
+        let topdir = folder
+            .ancestors()
+            .skip(1)
+            .find(|a| {
+                a.file_name()
+                    .is_none_or(|n| !n.to_string_lossy().starts_with(".Trash"))
+            })
+            .unwrap_or(Path::new("/"))
+            .to_owned();
+        if let Ok(entries) = std::fs::read_dir(folder.join("info")) {
+            files.extend(entries.flatten().map(|e| (e.path(), topdir.clone())));
+        }
+    }
+    Ok(files)
 }
 
 /// `<trash>/info/<name>.trashinfo` → `<trash>/files/<name>`, if that exists.
@@ -249,21 +298,34 @@ impl TrashBackend for NativeBackend {
             .collect();
         // SAFETY: `root` is NUL-terminated.
         let fixed = unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_FIXED;
-        // S9: a fixed drive (NTFS, FAT32 and exFAT alike) whose Recycle Bin answers.
+        // S9: a fixed drive (NTFS, FAT32 and exFAT alike) whose Recycle Bin answers...
         let mut info = SHQUERYRBINFO {
             cbSize: size_of::<SHQUERYRBINFO>() as u32,
             i64Size: 0,
             i64NumItems: 0,
         };
         // SAFETY: `root` is NUL-terminated and `info` is a correctly sized, initialised struct.
-        fixed && unsafe { SHQueryRecycleBinW(root.as_ptr(), &mut info) } == 0
+        let answers = unsafe { SHQueryRecycleBinW(root.as_ptr(), &mut info) } == 0;
+        // ...and that isn't set to "remove files immediately": then the Shell deletes for good
+        // and reports success. A drive without a volume GUID can't be asked: no Trash.
+        fixed && answers && bin_policy(volume).is_some_and(|policy| !policy.nuke)
     }
 
-    fn trash_item(&self, path: &Path) -> Result<Option<TrashLocation>, TrashError> {
+    fn trash_item(
+        &self,
+        path: &Path,
+        volume: &VolumeInfo,
+    ) -> Result<Option<TrashLocation>, TrashError> {
+        // An item over the bin's size limit is deleted for good, too.
+        let policy = bin_policy(volume).ok_or(TrashError::NoTrash)?;
+        if !policy.keeps(crate::trash::tree_size(path)) {
+            return Err(TrashError::NoTrash);
+        }
         let before = crate_trash::ids()?;
         trash::delete(path).map_err(crate_trash::convert)?;
+        // In the Recycle Bin now: not finding the entry is "unknown", not a failure.
         Ok(
-            crate_trash::find_new(&before, path)?.map(|item| TrashLocation::Id {
+            crate_trash::find_new(&before, path).map(|item| TrashLocation::Id {
                 id: item.id.to_string_lossy().into_owned(),
             }),
         )
@@ -273,20 +335,10 @@ impl TrashBackend for NativeBackend {
         let TrashLocation::Id { id } = item else {
             return Err(TrashError::Unsupported);
         };
-        let wanted = std::ffi::OsString::from(id);
-        let found = trash::os_limited::list()
-            .map_err(crate_trash::convert)?
-            .into_iter()
-            .find(|candidate| candidate.id == wanted)
-            .ok_or(TrashError::GoneFromTrash)?;
-        // The Recycle Bin restores to the original place only. The crate checks that nothing is
-        // there and the Shell's restore never replaces (FOF_NO_UI), but a Restore to another
-        // place isn't possible: report it instead of putting the file somewhere unexpected.
-        let lower = |p: &Path| p.to_string_lossy().to_lowercase();
-        if lower(&found.original_path()) != lower(to) {
-            return Err(TrashError::Unsupported);
-        }
-        trash::os_limited::restore_all([found]).map_err(crate_trash::convert)
+        // Not `trash::os_limited::restore_all`: it checks that the target is free and then lets
+        // the Shell move, which replaces a file that appeared in between (ADR-0002 §9). The ID
+        // is the item's `$R` file; moving that with MoveFileExW (no replace) is atomic.
+        super::recycle_bin::restore(Path::new(id), to)
     }
 
     fn usage(&self) -> PortResult<TrashUsage> {
@@ -307,4 +359,10 @@ impl TrashBackend for NativeBackend {
             items: u64::try_from(info.i64NumItems).unwrap_or(0),
         })
     }
+}
+
+/// What the Recycle Bin of `volume` does with an item, from the registry.
+#[cfg(windows)]
+fn bin_policy(volume: &VolumeInfo) -> Option<super::recycle_bin::BinPolicy> {
+    super::recycle_bin::guid_of(&volume.id.0).map(super::recycle_bin::read_policy)
 }

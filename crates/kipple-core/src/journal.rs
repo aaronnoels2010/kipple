@@ -112,7 +112,6 @@ pub enum ErrorCode {
     NotEmpty,
     /// A path outside the online Locations or a protected one (Validator).
     Protected,
-    Placeholder,
     /// The Trash took the item but couldn't say where: it can't be restored by Kipple.
     TrashLocationUnknown,
     /// An earlier step of the same operation failed.
@@ -137,7 +136,6 @@ impl ErrorCode {
         Self::Conflict,
         Self::NotEmpty,
         Self::Protected,
-        Self::Placeholder,
         Self::TrashLocationUnknown,
         Self::PreviousStepFailed,
         Self::Io,
@@ -159,7 +157,6 @@ impl ErrorCode {
             Self::Conflict => "conflict",
             Self::NotEmpty => "not_empty",
             Self::Protected => "protected",
-            Self::Placeholder => "placeholder",
             Self::TrashLocationUnknown => "trash_location_unknown",
             Self::PreviousStepFailed => "previous_step_failed",
             Self::Io => "io",

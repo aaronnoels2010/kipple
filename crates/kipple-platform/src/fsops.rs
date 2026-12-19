@@ -35,8 +35,17 @@ pub trait FileOps: Send + Sync {
     /// Removes a folder if it is empty; fails (and changes nothing) if it is not.
     fn remove_empty_dir(&self, path: &Path) -> io::Result<()>;
     /// Deletes for good, without the Trash. Only for the user's explicit, per-batch consent
-    /// when the volume has no Trash (ADR-0002 §5).
+    /// when the volume has no Trash (ADR-0002 §5). A folder only if it is empty.
     fn remove_permanently(&self, path: &Path) -> io::Result<()>;
+    /// Makes the changes to the entries of the folder `dir` durable (a rename, create or remove
+    /// is a change to a folder, and the file system may hold it in memory for a while). The
+    /// Executor calls it for the folders an operation changed, before the operation counts as
+    /// done in the journal: after a power loss the journal must not say done for a rename the
+    /// disk lost. Nothing to do on Windows: NTFS journals its metadata, and a folder handle
+    /// can't be flushed (`FlushFileBuffers` needs write access to a file).
+    fn sync_dir(&self, _dir: &Path) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, Clone)]
@@ -59,10 +68,27 @@ impl FileOps for NativeFileOps {
         std::fs::remove_dir(path)
     }
 
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            // std's `sync_all` is `F_FULLFSYNC` on macOS (the drive's cache, too) and `fsync`
+            // elsewhere.
+            std::fs::File::open(dir)?.sync_all()
+        }
+        #[cfg(windows)]
+        {
+            let _ = dir;
+            Ok(())
+        }
+    }
+
     fn remove_permanently(&self, path: &Path) -> io::Result<()> {
-        // Doesn't follow a link: removing one removes the link, not what it points to.
+        // Doesn't follow a link: removing one removes the link, not what it points to. A folder
+        // goes only if it is empty: what the user reviewed was the folder as it was then, and a
+        // recursive delete would also take what was put in it since (and what the plan never
+        // listed). A folder with files is a Trash or an explicit per-file plan, never this.
         if std::fs::symlink_metadata(path)?.is_dir() {
-            std::fs::remove_dir_all(path)
+            std::fs::remove_dir(path)
         } else {
             std::fs::remove_file(path)
         }
@@ -103,13 +129,17 @@ fn stat(path: &Path) -> io::Result<DirEntry> {
     })
 }
 
-/// Windows has no cheap by-path call that gives the 128-bit file ID the listing code already
-/// reads, so one entry is the listing of its folder, filtered. Right, and fast enough for the
-/// few thousand entries of a batch.
+/// One handle and three queries (see `os::stat_path`). If the filesystem refuses them (some
+/// network redirectors), the listing of the folder is the fallback: slower, same facts.
 #[cfg(windows)]
 fn stat(path: &Path) -> io::Result<DirEntry> {
     use crate::{Directories, NativeDirectories, PortError};
 
+    match crate::os::stat_path(path) {
+        Ok(entry) => return Ok(entry),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
+        Err(_) => {}
+    }
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::Error::from(io::ErrorKind::NotFound));
     };

@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# The in-memory Trash (`FakeTrash`) for other crates' tests.
+fakes = []
+
 [dependencies]
 kipple-core = { path = "../kipple-core" }
 # A trash location is stored as JSON in state.db (the journal's undo info).

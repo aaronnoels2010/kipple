@@ -11,10 +11,13 @@
 //! The adapter for each OS is a [`TrashBackend`] inside a [`GuardedTrash`]; the fake is one too,
 //! so the guard is the same code in tests and in the app.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
+use kipple_core::identity::VolumeId;
 use kipple_core::location::{StorageKind, TrashSupport};
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +104,12 @@ pub trait TrashBackend: Send + Sync {
     /// Whether the volume has a Trash that [`TrashBackend::trash_item`] will use. The caller has
     /// ruled out read-only and network volumes already.
     fn volume_has_trash(&self, volume: &VolumeInfo) -> bool;
-    fn trash_item(&self, path: &Path) -> Result<Option<TrashLocation>, TrashError>;
+    /// `volume` is the one `path` is on, already known to have a Trash.
+    fn trash_item(
+        &self,
+        path: &Path,
+        volume: &VolumeInfo,
+    ) -> Result<Option<TrashLocation>, TrashError>;
     fn restore_item(&self, item: &TrashLocation, to: &Path) -> Result<(), TrashError>;
     fn usage(&self) -> PortResult<TrashUsage>;
 }
@@ -110,8 +118,10 @@ pub trait TrashBackend: Send + Sync {
 /// path. Judged from the text, so it holds on any host and doesn't need the volume to be told.
 pub fn is_windows_network_path(path: &Path) -> bool {
     let text = path.to_string_lossy();
+    // Bytes, not `text[..n]`: that panics when a multi-byte character straddles `n`.
     let has = |prefix: &str| {
-        text.len() >= prefix.len() && text[..prefix.len()].eq_ignore_ascii_case(prefix)
+        let bytes = text.as_bytes();
+        bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
     };
     // `\\?\C:\…` is a plain local drive written the long way; the rest of `\\…` is not.
     if has(r"\\?\UNC\") {
@@ -126,10 +136,18 @@ pub fn is_windows_network_path(path: &Path) -> bool {
     has(r"\\") || has("//")
 }
 
+/// How long an answer of [`TrashBackend::volume_has_trash`] is reused: a batch asks about the
+/// same volume for every file, and the probe touches the OS. Short, so a drive that was
+/// unmounted or whose Recycle Bin was switched off is noticed.
+const SUPPORT_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+type SupportCache = Mutex<HashMap<(VolumeId, PathBuf, TrashSupport), (Instant, bool)>>;
+
 pub struct GuardedTrash<B> {
     backend: B,
     volumes: Arc<dyn Volumes>,
     os: Os,
+    support: SupportCache,
 }
 
 impl<B: std::fmt::Debug> std::fmt::Debug for GuardedTrash<B> {
@@ -148,7 +166,25 @@ impl<B: TrashBackend> GuardedTrash<B> {
             backend,
             volumes,
             os,
+            support: Mutex::default(),
         }
+    }
+
+    fn backend_has_trash(&self, volume: &VolumeInfo) -> bool {
+        let key = (
+            volume.id.clone(),
+            volume.mount_point.clone(),
+            volume.caps.trash,
+        );
+        let mut cache = self.support.lock().expect("support cache");
+        if let Some((at, answer)) = cache.get(&key)
+            && at.elapsed() < SUPPORT_TTL
+        {
+            return *answer;
+        }
+        let answer = self.backend.volume_has_trash(volume);
+        cache.insert(key, (Instant::now(), answer));
+        answer
     }
 
     pub fn backend(&self) -> &B {
@@ -164,7 +200,7 @@ impl<B: TrashBackend> Trash for GuardedTrash<B> {
             && !volume.read_only
             && volume.caps.storage != StorageKind::Network
             && !(self.os == Os::Windows && is_windows_network_path(&volume.mount_point))
-            && self.backend.volume_has_trash(volume)
+            && self.backend_has_trash(volume)
     }
 
     fn trash(&self, path: &Path) -> Result<Option<TrashLocation>, TrashError> {
@@ -178,7 +214,7 @@ impl<B: TrashBackend> Trash for GuardedTrash<B> {
         if !self.supports(&volume) {
             return Err(TrashError::NoTrash);
         }
-        self.backend.trash_item(path)
+        self.backend.trash_item(path, &volume)
     }
 
     fn restore(&self, item: &TrashLocation, to: &Path) -> Result<(), TrashError> {
@@ -190,83 +226,10 @@ impl<B: TrashBackend> Trash for GuardedTrash<B> {
     }
 }
 
-/// A Trash for tests: a folder on the real disk. Trashing moves the file into it under a unique
-/// name (which keeps its file ID, like the real ones) and restoring moves it back with the same
-/// no-overwrite primitive. It reads the volumes' `caps.trash` like the real adapters do:
-/// `Yes` has a Trash, anything else doesn't.
-#[derive(Debug)]
-pub struct FakeBackend {
-    dir: PathBuf,
-    state: Mutex<FakeState>,
-}
-
-#[derive(Debug, Default)]
-struct FakeState {
-    next: u64,
-    /// Every path `trash_item` was called with, in order: tests assert on what reached the OS.
-    trashed: Vec<PathBuf>,
-    /// Make the next `trash_item` report success but leave the location unknown.
-    forget_location: bool,
-}
-
-impl FakeBackend {
-    pub fn new(dir: PathBuf) -> Self {
-        Self {
-            dir,
-            state: Mutex::new(FakeState::default()),
-        }
-    }
-
-    /// The paths that reached the "OS" for trashing.
-    pub fn trashed(&self) -> Vec<PathBuf> {
-        self.state.lock().expect("fake trash").trashed.clone()
-    }
-
-    /// The next `trash_item` moves the file but can't say where (`Ok(None)`).
-    pub fn forget_next_location(&self) {
-        self.state.lock().expect("fake trash").forget_location = true;
-    }
-}
-
-#[allow(clippy::disallowed_methods)] // the fake's "Trash" is a real folder in a temp dir
-impl TrashBackend for FakeBackend {
-    fn volume_has_trash(&self, volume: &VolumeInfo) -> bool {
-        volume.caps.trash == TrashSupport::Yes
-    }
-
-    fn trash_item(&self, path: &Path) -> Result<Option<TrashLocation>, TrashError> {
-        let (number, forget) = {
-            let mut state = self.state.lock().expect("fake trash");
-            state.trashed.push(path.to_owned());
-            state.next += 1;
-            (state.next, std::mem::take(&mut state.forget_location))
-        };
-        std::fs::create_dir_all(&self.dir)?;
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let target = self.dir.join(format!("{number}-{name}"));
-        crate::fsops::rename_no_replace(path, &target)?;
-        Ok((!forget).then_some(TrashLocation::Path { path: target }))
-    }
-
-    fn restore_item(&self, item: &TrashLocation, to: &Path) -> Result<(), TrashError> {
-        let TrashLocation::Path { path } = item else {
-            return Err(TrashError::Unsupported);
-        };
-        crate::fsops::rename_no_replace(path, to).map_err(|error| {
-            // The source is gone: the user emptied the Trash. A missing target folder is the
-            // same error kind, so tell them apart by the source.
-            if error.kind() == io::ErrorKind::NotFound && !path.exists() {
-                TrashError::GoneFromTrash
-            } else {
-                error.into()
-            }
-        })
-    }
-
-    fn usage(&self) -> PortResult<TrashUsage> {
-        Ok(folder_usage(&self.dir).into())
-    }
-}
+#[cfg(any(test, feature = "fakes"))]
+mod fake;
+#[cfg(any(test, feature = "fakes"))]
+pub use fake::{FakeBackend, FakeTrash};
 
 /// The size of a file, or of everything under a folder. Links count as themselves.
 pub(crate) fn tree_size(path: &Path) -> u64 {
@@ -282,6 +245,7 @@ pub(crate) fn tree_size(path: &Path) -> u64 {
 }
 
 /// (bytes, items) of what is directly in `dir`: each file or folder counts as one item.
+#[cfg_attr(windows, allow(dead_code))] // the Windows usage comes from the Shell
 pub(crate) fn folder_usage(dir: &Path) -> (u64, u64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return (0, 0);
@@ -294,16 +258,6 @@ pub(crate) fn folder_usage(dir: &Path) -> (u64, u64) {
 impl From<(u64, u64)> for TrashUsage {
     fn from((bytes, items): (u64, u64)) -> Self {
         Self::Available { bytes, items }
-    }
-}
-
-/// A [`GuardedTrash`] over the [`FakeBackend`].
-pub type FakeTrash = GuardedTrash<FakeBackend>;
-
-impl FakeTrash {
-    /// A fake Trash in `dir`, for files on `volumes`, following `os`'s rules.
-    pub fn in_dir(dir: PathBuf, volumes: Arc<dyn Volumes>, os: Os) -> Self {
-        Self::new(FakeBackend::new(dir), volumes, os)
     }
 }
 

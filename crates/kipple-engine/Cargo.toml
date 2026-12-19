@@ -31,6 +31,8 @@ thiserror = "=2.0.21"
 libc = "=0.2.191"
 
 [dev-dependencies]
+# The in-memory Trash.
+kipple-platform = { path = "../kipple-platform", features = ["fakes"] }
 proptest = "=1.12.0"
 # Enricher tests read what was stored beyond `Item`'s fields (mime, origin, metadata).
 rusqlite = { version = "=0.41.0", features = ["bundled"] }

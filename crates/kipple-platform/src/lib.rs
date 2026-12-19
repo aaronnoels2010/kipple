@@ -26,9 +26,11 @@ pub use os::{
     never_download_placeholders, open_for_read, path_of_open_file, peak_memory, system_drive,
 };
 pub use protected::ProtectedPaths;
+#[cfg(any(test, feature = "fakes"))]
+pub use trash::{FakeBackend, FakeTrash};
 pub use trash::{
-    FakeBackend, FakeTrash, GuardedTrash, Trash, TrashBackend, TrashError, TrashLocation,
-    TrashUsage, is_windows_network_path,
+    GuardedTrash, Trash, TrashBackend, TrashError, TrashLocation, TrashUsage,
+    is_windows_network_path,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

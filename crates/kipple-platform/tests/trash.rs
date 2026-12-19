@@ -139,3 +139,27 @@ fn usage_is_reported_or_unavailable() {
     }
     trash.restore(&location, &path).unwrap();
 }
+
+/// A name that isn't Unicode must reach the system as it is: a lossy string would trash (or
+/// miss) some other file.
+#[cfg(unix)]
+#[test]
+fn a_name_that_is_not_unicode_is_trashed_and_restored_as_it_is() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let (_keep, dir) = work_dir();
+    // macOS file systems insist on valid UTF-8 names; Linux ones don't.
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let trash = NativeTrash::new(home());
+    let path = dir.join(OsString::from_vec(b"kipple-\xff\xfe.txt".to_vec()));
+    fs::write(&path, "odd").unwrap();
+    let location = trash.trash(&path).expect("trashed");
+    assert!(!path.exists());
+    if let Some(location) = location {
+        trash.restore(&location, &path).expect("restored");
+        assert_eq!(text(&path), "odd");
+    }
+}

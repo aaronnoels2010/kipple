@@ -11,12 +11,18 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
-use objc2_foundation::{
-    NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask, NSString, NSURL,
-};
+use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask, NSURL};
 
-fn url(path: &Path) -> Retained<NSURL> {
-    NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()))
+/// The URL of `path`, from its bytes: a name that isn't Unicode must not be changed on the way
+/// (a lossy string would trash or move some other file).
+fn url(path: &Path) -> io::Result<Retained<NSURL>> {
+    let is_dir = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir());
+    let url = if is_dir {
+        NSURL::from_directory_path(path)
+    } else {
+        NSURL::from_file_path(path)
+    };
+    url.ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
 }
 
 /// `NSFileWriteFileExistsError`, `NSFileNoSuchFileError`, `NSFileReadNoSuchFileError`,
@@ -31,23 +37,23 @@ fn io_error(code: isize) -> io::Error {
     }
 }
 
-/// Moves `path` to the Trash and returns where the item is now.
-pub(crate) fn trash_item(path: &Path) -> io::Result<PathBuf> {
+/// Moves `path` to the Trash and returns where the item is now. `Ok(None)`: the move worked but
+/// the system gave no usable location, so the item is in the Trash and can't be found again.
+pub(crate) fn trash_item(path: &Path) -> io::Result<Option<PathBuf>> {
     let manager = NSFileManager::defaultManager();
     let mut resulting: Option<Retained<NSURL>> = None;
-    let outcome = manager.trashItemAtURL_resultingItemURL_error(&url(path), Some(&mut resulting));
+    let source = url(path)?;
+    let outcome = manager.trashItemAtURL_resultingItemURL_error(&source, Some(&mut resulting));
     outcome.map_err(|e| io_error(e.code()))?;
-    resulting
-        .and_then(|u| u.path())
-        .map(|p| PathBuf::from(p.to_string()))
-        .ok_or_else(|| io::Error::other("the Trash gave no location"))
+    Ok(resulting.and_then(|u| u.to_file_path()))
 }
 
 /// A move that refuses to replace an existing item (`AlreadyExists`): the fallback of
 /// `renamex_np(RENAME_EXCL)` on file systems without it (ExFAT).
 pub(crate) fn move_item(from: &Path, to: &Path) -> io::Result<()> {
     let manager = NSFileManager::defaultManager();
-    let outcome = manager.moveItemAtURL_toURL_error(&url(from), &url(to));
+    let (source, target) = (url(from)?, url(to)?);
+    let outcome = manager.moveItemAtURL_toURL_error(&source, &target);
     outcome.map_err(|e| io_error(e.code()))
 }
 
@@ -57,10 +63,13 @@ pub(crate) fn move_item(from: &Path, to: &Path) -> io::Result<()> {
 /// trashed there (S9).
 pub(crate) fn has_trash_folder(dir: &Path) -> bool {
     let manager = NSFileManager::defaultManager();
+    let Ok(dir_url) = url(dir) else {
+        return false;
+    };
     let found = manager.URLForDirectory_inDomain_appropriateForURL_create_error(
         NSSearchPathDirectory::TrashDirectory,
         NSSearchPathDomainMask::UserDomainMask,
-        Some(&url(dir)),
+        Some(&dir_url),
         true,
     );
     found.is_ok()

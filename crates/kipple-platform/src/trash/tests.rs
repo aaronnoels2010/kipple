@@ -309,3 +309,11 @@ fn io_errors_map_to_trash_errors() {
     ));
     assert!(matches!(Error::other("x").into(), TrashError::Io(_)));
 }
+
+#[test]
+fn a_multibyte_character_at_the_prefix_length_does_not_panic() {
+    // `\\?\UNC\` is 8 bytes; "ééééé" puts a character boundary off it.
+    for text in ["ééééé", "é:\\x", "\\é", "ab\u{1F600}cd"] {
+        assert!(!is_windows_network_path(Path::new(text)), "{text}");
+    }
+}

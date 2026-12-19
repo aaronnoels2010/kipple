@@ -24,11 +24,14 @@ mod thumbnailers;
 
 mod handles;
 mod recent_files;
+mod recycle_bin;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod screenshot_names;
 #[cfg(target_os = "macos")]
 mod spotlight;
 mod trash_native;
+#[cfg(unix)]
+mod trashinfo;
 
 pub use handles::{open_for_read, path_of_open_file};
 #[cfg(target_os = "linux")]
@@ -51,12 +54,12 @@ pub use trash_native::NativeTrash;
 #[cfg(unix)]
 pub use unix::NativeDirectories;
 #[cfg(windows)]
-pub(crate) use windows::verbatim;
-#[cfg(windows)]
 pub use windows::{
     NativeDirectories, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,
     NativeScreenshots, NativeSyncRoots, NativeVolumes,
 };
+#[cfg(windows)]
+pub(crate) use windows::{stat_path, verbatim};
 
 /// The most memory this process has had resident at once, in bytes: for benchmarks.
 pub fn peak_memory() -> Option<u64> {
