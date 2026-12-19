@@ -25,7 +25,7 @@ use kipple_engine::validator::fake::FakeFacts;
 use kipple_index::{BatchId, EntryRow, StateDb};
 use kipple_platform::fake::FakeVolumes;
 use kipple_platform::{
-    EntryKind, FakeTrash, FileOps, NativeFileOps, Os, ProtectedPaths, Trash, TrashLocation,
+    EntryKind, FakeTrash, FileOps, NativeFileOps, Os, ProtectedPaths, Trash, TrashLocation, Volumes,
 };
 
 pub const VOLUME: &str = "vol";
@@ -45,6 +45,10 @@ pub struct Options<'a> {
     pub clock: Option<&'a Cell<i64>>,
     pub group: Option<GroupCommit>,
     pub events: Option<&'a RefCell<Vec<ApplyEvent>>>,
+    /// Instead of the real file operations (to record or break them).
+    pub files: Option<&'a dyn FileOps>,
+    /// Instead of the rig's volumes (to count the questions).
+    pub volumes: Option<&'a dyn Volumes>,
 }
 
 pub struct Rig {
@@ -214,8 +218,8 @@ impl Rig {
         let mut executor = Executor::new(
             &mut self.db,
             &self.facts,
-            &*self.volumes,
-            &NativeFileOps,
+            options.volumes.unwrap_or(&*self.volumes),
+            options.files.unwrap_or(&NativeFileOps),
             &self.trash,
         )
         .with_faults(faults);
@@ -244,6 +248,7 @@ impl Rig {
             clock: Some(clock),
             group: Some(group),
             events: Some(&events),
+            ..Options::default()
         };
         let report = self
             .run(plan, request, &NoFaults, &options)

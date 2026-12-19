@@ -8,7 +8,7 @@ mod common;
 use std::cell::{Cell, RefCell};
 use std::fs;
 
-use common::{Rig, caps};
+use common::{Options, Rig, caps};
 use kipple_core::journal::{ApplyPolicy, BatchStatus, EntryStatus, ErrorCode, OnExceed};
 use kipple_core::location::TrashSupport;
 use kipple_core::plan::{Plan, PlanKind};
@@ -774,6 +774,7 @@ fn status_updates_are_group_committed_but_a_trash_is_committed_at_once() {
             max_wait_ns: i64::MAX,
         }),
         events: None,
+        ..Options::default()
     };
     let report = rig
         .run(&plan, &ApplyRequest::manual(), &hook, &options)
@@ -954,4 +955,214 @@ fn a_symlink_is_moved_as_itself() {
         );
         assert_eq!(rig.text("target.txt"), "t");
     }
+}
+
+// ---- durability, act-time checks, cost (review fixes) -----------------------------------------
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use kipple_platform::{DirEntry, FileOps, NativeFileOps, PortResult, VolumeInfo, Volumes};
+
+/// The real file operations, writing down what changed and what was flushed, in order.
+#[derive(Default)]
+struct Recording {
+    log: Mutex<Vec<String>>,
+}
+
+impl Recording {
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn note(&self, what: &str, path: &Path) {
+        self.log.lock().unwrap().push(format!(
+            "{what} {}",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+    }
+}
+
+impl FileOps for Recording {
+    fn stat(&self, path: &Path) -> io::Result<DirEntry> {
+        NativeFileOps.stat(path)
+    }
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.note("rename", to);
+        NativeFileOps.rename_no_replace(from, to)
+    }
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        self.note("create", path);
+        NativeFileOps.create_dir(path)
+    }
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        self.note("remove", path);
+        NativeFileOps.remove_empty_dir(path)
+    }
+    fn remove_permanently(&self, path: &Path) -> io::Result<()> {
+        NativeFileOps.remove_permanently(path)
+    }
+    fn sync_dir(&self, dir: &Path) -> io::Result<()> {
+        self.note("sync", dir);
+        NativeFileOps.sync_dir(dir)
+    }
+}
+
+fn apply_recorded(
+    rig: &mut Rig,
+    plan: &Plan,
+    files: &Recording,
+) -> kipple_engine::executor::BatchReport {
+    let options = Options {
+        files: Some(files),
+        ..Options::default()
+    };
+    rig.run(plan, &ApplyRequest::manual(), &NoFaults, &options)
+        .expect("applied")
+}
+
+#[test]
+fn a_move_flushes_both_folders_before_it_counts_as_done() {
+    let mut rig = Rig::new();
+    rig.file("a/x.txt", "one");
+    rig.dir("b");
+    let plan = rig.plan(vec![rig.mv("a/x.txt", "b/x.txt")]);
+    let files = Recording::default();
+    apply_recorded(&mut rig, &plan, &files);
+    // The folder the file left and the one it entered: a rename is two directory changes.
+    assert_eq!(files.log(), ["rename x.txt", "sync a", "sync b"]);
+}
+
+#[test]
+fn a_new_folder_and_a_removed_folder_flush_the_folder_they_changed() {
+    let mut rig = Rig::new();
+    rig.dir("old");
+    let plan = rig.plan(vec![rig.create_dir("new"), rig.remove_dir("old")]);
+    let files = Recording::default();
+    apply_recorded(&mut rig, &plan, &files);
+    let root = rig.root.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        files.log(),
+        [
+            "create new",
+            &format!("sync {root}"),
+            "remove old",
+            &format!("sync {root}")
+        ]
+    );
+}
+
+#[test]
+fn a_failed_move_flushes_nothing() {
+    let mut rig = Rig::new();
+    rig.file("x.txt", "one");
+    let plan = rig.plan(vec![rig.mv("x.txt", "missing/x.txt")]);
+    let files = Recording::default();
+    apply_recorded(&mut rig, &plan, &files);
+    assert!(!files.log().iter().any(|l| l.starts_with("sync")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_destination_folder_that_became_a_link_is_not_moved_into() {
+    let mut rig = Rig::new();
+    rig.file("x.txt", "one");
+    let target = rig.dir("elsewhere");
+    let dest = rig.dir("dest");
+    let plan = rig.plan(vec![rig.mv("x.txt", "dest/x.txt")]);
+    // After review: the folder is replaced by a link to somewhere else.
+    fs::remove_dir(&dest).unwrap();
+    std::os::unix::fs::symlink(&target, &dest).unwrap();
+    let report = rig.apply(&plan);
+    assert_eq!((report.done, report.failed), (0, 1));
+    assert_eq!(rig.text("x.txt"), "one", "nothing moved");
+    assert!(!target.join("x.txt").exists());
+    assert_eq!(error_of(&rig.entries(report.batch)[0]), ErrorCode::Conflict);
+}
+
+#[test]
+fn a_destination_folder_that_is_gone_is_not_found_for_the_destination() {
+    let mut rig = Rig::new();
+    rig.file("x.txt", "one");
+    rig.dir("dest");
+    let plan = rig.plan(vec![rig.mv("x.txt", "dest/x.txt")]);
+    fs::remove_dir(rig.path("dest")).unwrap();
+    let report = rig.apply(&plan);
+    let entry = &rig.entries(report.batch)[0];
+    assert_eq!(error_of(entry), ErrorCode::NotFound);
+    assert_eq!(params(entry)["role"], "destination");
+}
+
+/// Counts how often the volume of a path is asked for.
+struct CountingVolumes<'a> {
+    inner: &'a dyn Volumes,
+    asked: Mutex<usize>,
+}
+
+impl Volumes for CountingVolumes<'_> {
+    fn volume_of(&self, path: &Path) -> PortResult<VolumeInfo> {
+        *self.asked.lock().unwrap() += 1;
+        self.inner.volume_of(path)
+    }
+}
+
+#[test]
+fn the_volume_of_a_folder_is_asked_once_per_batch_not_per_operation() {
+    let mut rig = Rig::new();
+    rig.dir("dest");
+    let names: Vec<PathBuf> = (0..30)
+        .map(|n| rig.file(&format!("src/f{n}.txt"), &n.to_string()))
+        .collect();
+    let plan = rig.plan(
+        (0..names.len())
+            .map(|n| rig.mv(&format!("src/f{n}.txt"), &format!("dest/f{n}.txt")))
+            .collect(),
+    );
+    let volumes = rig.volumes.clone();
+    let counting = CountingVolumes {
+        inner: &*volumes,
+        asked: Mutex::new(0),
+    };
+    let options = Options {
+        volumes: Some(&counting),
+        ..Options::default()
+    };
+    let report = rig
+        .run(&plan, &ApplyRequest::manual(), &NoFaults, &options)
+        .unwrap();
+    assert_eq!(report.done, 30);
+    let asked = *counting.asked.lock().unwrap();
+    assert!(asked < 10, "30 moves in one folder asked {asked} times");
+}
+
+/// Not a test of correctness: how long 1,000 Trash entries take with a commit each
+/// (`synchronous=FULL`). `cargo test -p kipple-engine --test executor -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn a_thousand_trashes_with_a_commit_each() {
+    let mut rig = Rig::new();
+    for n in 0..1000 {
+        rig.file(&format!("t/f{n}.txt"), &n.to_string());
+    }
+    let ops = (0..1000)
+        .map(|n| rig.trash_op(&format!("t/f{n}.txt")))
+        .collect();
+    let plan = rig.plan(ops);
+    let started = std::time::Instant::now();
+    let report = rig
+        .try_apply(
+            &plan,
+            &ApplyRequest {
+                policy: ApplyPolicy {
+                    max_ops: None,
+                    ..ApplyPolicy::manual()
+                },
+                ..ApplyRequest::manual()
+            },
+            &NoFaults,
+        )
+        .unwrap();
+    println!("1000 trashes: {:?}", started.elapsed());
+    assert_eq!(report.done, 1000);
 }

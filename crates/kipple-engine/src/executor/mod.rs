@@ -25,6 +25,7 @@ mod classify;
 mod faults;
 mod undo;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -38,7 +39,9 @@ use kipple_core::time::Timestamp;
 use kipple_index::{
     BatchEnd, BatchId, EntryId, EntryUpdate, NewBatch, NewEntry, StateDb, StateError,
 };
-use kipple_platform::{DirEntry, EntryKind, FileOps, Trash, Volumes};
+use kipple_platform::{
+    DirEntry, EntryKind, FileOps, PortResult, Trash, TrashError, VolumeInfo, Volumes,
+};
 
 pub use classify::ErrorInfo;
 pub use faults::{Fault, FaultPoint, Faults, NoFaults, Phase};
@@ -200,6 +203,8 @@ pub struct Executor<'a> {
     group: GroupCommit,
     controlled_folder_access: bool,
     // Run state.
+    /// The volume of a folder, asked once per apply: each question reads the OS's mount table.
+    volume_cache: RefCell<HashMap<PathBuf, VolumeInfo>>,
     queue: Vec<EntryUpdate>,
     last_flush: Timestamp,
     last_event: Option<Timestamp>,
@@ -233,6 +238,7 @@ impl<'a> Executor<'a> {
             events: None,
             group: GroupCommit::default(),
             controlled_folder_access: false,
+            volume_cache: RefCell::default(),
             queue: Vec::new(),
             last_flush: Timestamp(0),
             last_event: None,
@@ -304,16 +310,12 @@ impl<'a> Executor<'a> {
         let mut prepared = Vec::with_capacity(plan.operations.len());
         let mut entries = Vec::new();
         for (index, op) in plan.operations.iter().enumerate() {
-            let blocking: Vec<_> = issues
-                .iter()
-                .filter(|i| i.operation == Some(index) && i.severity() == Severity::Blocking)
-                .collect();
             let skip = if permanent.contains(&index) {
                 None
             } else {
-                blocking
-                    .iter()
-                    .find_map(|issue| classify::from_issue(issue))
+                blocking_by_op
+                    .get(&index)
+                    .and_then(|blocking| classify::skip_reason(blocking))
             };
             let (steps, tmp, new_entries) = self.entries_for(plan, index, op);
             prepared.push(Prepared {
@@ -351,6 +353,7 @@ impl<'a> Executor<'a> {
         }
 
         self.queue.clear();
+        self.volume_cache.borrow_mut().clear();
         self.last_flush = now;
         self.last_event = None;
         let mut tally = Tally::default();
@@ -433,10 +436,26 @@ impl<'a> Executor<'a> {
         (vec![""], None, vec![entry("", src, dst.as_deref(), None)])
     }
 
+    /// The volume of `path`. A file or link is on the volume of its folder, which is asked once;
+    /// a folder is asked for itself, as it can be a mount point.
+    fn volume_of(&self, path: &Path, is_dir: bool) -> PortResult<VolumeInfo> {
+        let Some(parent) = path.parent().filter(|_| !is_dir) else {
+            return self.volumes.volume_of(path);
+        };
+        if let Some(volume) = self.volume_cache.borrow().get(parent) {
+            return Ok(volume.clone());
+        }
+        let volume = self.volumes.volume_of(path)?;
+        self.volume_cache
+            .borrow_mut()
+            .insert(parent.to_owned(), volume.clone());
+        Ok(volume)
+    }
+
     /// Whether a rename only changes the case (or Unicode form) of the name on a volume that
     /// doesn't tell them apart.
     fn is_case_only(&self, from: &Source, dst: &Path) -> bool {
-        let Ok(volume) = self.volumes.volume_of(from.path()) else {
+        let Ok(volume) = self.volume_of(from.path(), from.kind == ItemKind::Dir) else {
             return false;
         };
         let normalises = normalises_names(&volume.fs_type, self.facts.os());
@@ -544,21 +563,64 @@ impl<'a> Executor<'a> {
         }
     }
 
-    /// One file system step: asks the fault hook, runs `call`, asks again. The error, if any, is
-    /// classified.
+    /// One step that changes something: asks the fault hook, runs `call`, asks again. `Err` of
+    /// the inner result is the step's own failure (or the injected one, made by `injected`).
+    fn faulted<E>(
+        &self,
+        seq: usize,
+        step: &'static str,
+        injected: impl FnOnce(io::ErrorKind) -> E,
+        call: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<(), E>, ExecutorError> {
+        let outcome = match self.fault(seq, step, Phase::Before)? {
+            Some(kind) => Err(injected(kind)),
+            None => call(),
+        };
+        self.fault(seq, step, Phase::After)?;
+        Ok(outcome)
+    }
+
+    /// One file system step. If it worked, the folders it changed (`changed`) are flushed
+    /// before it can be recorded as done. The error, if any, is classified.
     fn step_io(
         &mut self,
         seq: usize,
         step: &'static str,
         role: PathRole,
+        changed: &[&Path],
         call: impl FnOnce(&dyn FileOps) -> io::Result<()>,
     ) -> Result<Result<(), ErrorInfo>, ExecutorError> {
-        let outcome = match self.fault(seq, step, Phase::Before)? {
-            Some(kind) => Err(io::Error::from(kind)),
-            None => call(self.files),
-        };
-        self.fault(seq, step, Phase::After)?;
+        let files = self.files;
+        let outcome = self.faulted(seq, step, io::Error::from, || {
+            call(files)?;
+            // A rename is two folder changes, and a file system may hold them in memory. Best
+            // effort: the step happened, and a failed flush can't undo it.
+            for dir in changed {
+                let _ = files.sync_dir(dir);
+            }
+            Ok(())
+        })?;
         Ok(outcome.map_err(|e| self.classify_io(&e, role)))
+    }
+
+    /// The destination's folder must still be a real folder (not a link, not gone) right before
+    /// the move: the plan was reviewed some time ago, and a folder replaced by a link would
+    /// send the file somewhere the user never saw.
+    fn check_destination_folder(&self, dst: &Path) -> Result<(), ErrorInfo> {
+        let Some(parent) = dst.parent() else {
+            return Err(ErrorInfo::new(ErrorCode::NameInvalid).at(PathRole::Destination));
+        };
+        let entry = self
+            .files
+            .stat(parent)
+            .map_err(|e| self.classify_io(&e, PathRole::Destination))?;
+        if entry.kind == EntryKind::Dir {
+            Ok(())
+        } else {
+            Err(ErrorInfo::new(ErrorCode::Conflict)
+                .at(PathRole::Destination)
+                .because("destination_not_folder"))
+        }
     }
 
     fn classify_io(&self, error: &io::Error, role: PathRole) -> ErrorInfo {
@@ -591,7 +653,7 @@ impl<'a> Executor<'a> {
     /// `volume_id + file_id` of what is at `path`; the file ID only where the volume's IDs are
     /// stable.
     fn identity_of(&self, path: &Path, entry: &DirEntry) -> Option<Identity> {
-        let volume = self.volumes.volume_of(path).ok()?;
+        let volume = self.volume_of(path, entry.kind == EntryKind::Dir).ok()?;
         Some(Identity {
             volume: volume.id,
             file: if volume.caps.stable_file_ids {
@@ -655,8 +717,12 @@ impl<'a> Executor<'a> {
                 ErrorInfo::new(ErrorCode::Conflict).because("into_itself"),
             );
         }
+        if let Err(info) = self.check_destination_folder(to) {
+            return self.fail(p, info);
+        }
         let (src, dst) = (from.path().to_owned(), to.to_owned());
-        let outcome = self.step_io(p.index, "", PathRole::Destination, |f| {
+        let changed = parents(&src, &dst);
+        let outcome = self.step_io(p.index, "", PathRole::Destination, &changed, |f| {
             f.rename_no_replace(&src, &dst)
         })?;
         self.finish_step(p.steps[0].1, outcome, |me| me.moved_undo(from, to))
@@ -683,9 +749,13 @@ impl<'a> Executor<'a> {
         if let Err(info) = self.check_source(from) {
             return self.fail(p, info);
         }
+        if let Err(info) = self.check_destination_folder(&dst) {
+            return self.fail(p, info);
+        }
         let src = from.path().to_owned();
+        let changed = parents(&src, &dst);
         let Some(tmp) = &p.tmp else {
-            let outcome = self.step_io(p.index, "", PathRole::Destination, |f| {
+            let outcome = self.step_io(p.index, "", PathRole::Destination, &changed, |f| {
                 f.rename_no_replace(&src, &dst)
             })?;
             return self.finish_step(p.steps[0].1, outcome, |me| me.moved_undo(from, &dst));
@@ -693,9 +763,13 @@ impl<'a> Executor<'a> {
 
         // Case-only: through a temporary name, each step journaled.
         let (first, second) = (p.steps[0].1, p.steps[1].1);
-        let outcome = self.step_io(p.index, STEP_TO_TEMP, PathRole::Destination, |f| {
-            f.rename_no_replace(&src, tmp)
-        })?;
+        let outcome = self.step_io(
+            p.index,
+            STEP_TO_TEMP,
+            PathRole::Destination,
+            &changed,
+            |f| f.rename_no_replace(&src, tmp),
+        )?;
         if let Err(info) = outcome {
             self.record(first, EntryStatus::Failed, None, Some(&info), false)?;
             let skipped = ErrorInfo::new(ErrorCode::PreviousStepFailed);
@@ -703,9 +777,13 @@ impl<'a> Executor<'a> {
             return Ok(OpResult::failed(info));
         }
         self.record(first, EntryStatus::Done, None, None, false)?;
-        let outcome = self.step_io(p.index, STEP_TO_FINAL, PathRole::Destination, |f| {
-            f.rename_no_replace(tmp, &dst)
-        })?;
+        let outcome = self.step_io(
+            p.index,
+            STEP_TO_FINAL,
+            PathRole::Destination,
+            &changed,
+            |f| f.rename_no_replace(tmp, &dst),
+        )?;
         match outcome {
             Ok(()) => {
                 let undo = self.moved_undo(from, &dst);
@@ -734,7 +812,8 @@ impl<'a> Executor<'a> {
         if p.permanent {
             // The user consented to this, per batch, for a volume with no Trash. Irreversible,
             // so it is journaled at once.
-            let outcome = self.step_io(p.index, "", PathRole::Source, |f| {
+            let parent: Vec<&Path> = path.parent().into_iter().collect();
+            let outcome = self.step_io(p.index, "", PathRole::Source, &parent, |f| {
                 f.remove_permanently(&path)
             })?;
             return match outcome {
@@ -752,12 +831,16 @@ impl<'a> Executor<'a> {
             };
         }
 
-        if let Some(kind) = self.fault(p.index, "", Phase::Before)? {
-            let info = self.classify_io(&io::Error::from(kind), PathRole::Source);
-            return self.fail(p, info);
-        }
-        let trashed = self.trash.trash(&path);
-        self.fault(p.index, "", Phase::After)?;
+        let mut trashed = None;
+        let injected = |kind| TrashError::Io(io::Error::from(kind));
+        let outcome = self.faulted(p.index, "", injected, || {
+            trashed = Some(self.trash.trash(&path)?);
+            Ok(())
+        })?;
+        let trashed = match outcome {
+            Ok(()) => Ok(trashed.flatten()),
+            Err(error) => Err(error),
+        };
         match trashed {
             Ok(Some(location)) => {
                 // Done only now that the location is recorded, and committed at once: it is the
@@ -786,7 +869,10 @@ impl<'a> Executor<'a> {
 
     fn do_create_dir(&mut self, p: &Prepared<'_>, path: &Path) -> Result<OpResult, ExecutorError> {
         let dir = path.to_owned();
-        let outcome = self.step_io(p.index, "", PathRole::Destination, |f| f.create_dir(&dir))?;
+        let parent: Vec<&Path> = path.parent().into_iter().collect();
+        let outcome = self.step_io(p.index, "", PathRole::Destination, &parent, |f| {
+            f.create_dir(&dir)
+        })?;
         self.finish_step(p.steps[0].1, outcome, |me| UndoInfo::Created {
             identity: me
                 .files
@@ -808,7 +894,10 @@ impl<'a> Executor<'a> {
             }
         }
         let dir = path.to_owned();
-        let outcome = self.step_io(p.index, "", PathRole::Source, |f| f.remove_empty_dir(&dir))?;
+        let parent: Vec<&Path> = path.parent().into_iter().collect();
+        let outcome = self.step_io(p.index, "", PathRole::Source, &parent, |f| {
+            f.remove_empty_dir(&dir)
+        })?;
         self.finish_step(p.steps[0].1, outcome, |_| UndoInfo::RemovedDir)
     }
 }
@@ -841,6 +930,13 @@ fn permanent_deletes(
     } else {
         HashSet::new()
     }
+}
+
+/// The folders a rename of `src` to `dst` changes: one, or two.
+fn parents<'a>(src: &'a Path, dst: &'a Path) -> Vec<&'a Path> {
+    let mut folders: Vec<&Path> = src.parent().into_iter().chain(dst.parent()).collect();
+    folders.dedup();
+    folders
 }
 
 /// size + mtime + ctime of what a listing or `stat` reported.
