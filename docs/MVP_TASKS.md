@@ -322,6 +322,13 @@ The safety foundation. **This slice gets the most thorough tests.**
     - **`NoTrashOnVolume`** (blocking), `CrossVolumeNotSupported`, placeholders and the sync-root notice.
 
     Covered by property tests.
+  - **Notes (for K-4.4+):**
+    - Code: `kipple_engine::validator` (`validate`, `revalidate`, the `Facts` trait, `FakeFacts`) and `kipple_core::names`. Design rules are in ARCHITECTURE §7.2 ("How the Validator is built").
+    - **K-4.4 must write the real `Facts`** (the app/engine implementation): `volume_of` (walk up to the nearest existing ancestor, for destinations a plan creates), `entry` (lstat + file ID; case-insensitive lookup on case-insensitive volumes), `is_placeholder` / `sync_provider_of` from the ports (K-2.6 notes: attributes only, never a download), `is_protected` from `ProtectedPaths`, `lock_holder` (Windows Restart Manager; `None` elsewhere), the destination-token folders. No such implementation exists yet.
+    - Not checked, left to the Executor (it fails the entry with a code and the batch goes on): a destination folder that doesn't exist and no earlier operation creates; moving a folder into itself; `RemoveEmptyDir` of a folder that isn't empty. Duplicate re-hash and the Windows lock check are apply-time work (K-4.5).
+    - `CreateDir` of something that exists is a `Conflict`, so planners must not emit it for existing folders; that keeps Undo's `RemoveEmptyDir` from removing a folder the user had already.
+    - Resolutions are not applied by the Validator. K-4.4/K-4.9 turn a resolution into plan changes (`Replace` becomes `Trash(existing)` before the move, `KeepBoth` a new name) and re-validate.
+    - Property tests use `proptest` (dev-dependency of `kipple-core` and `kipple-engine`).
 - [ ] **K-4.3 state.db** · M
   - **Done when:** the schema matches ARCH §6.2, **`synchronous=FULL`** is set, migrations are forward-only, and an **automatic backup before migrating** is in place and tested.
 - [ ] **K-4.4 Plan store & commands** · M

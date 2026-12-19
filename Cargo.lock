@@ -2334,6 +2334,7 @@ dependencies = [
  "kipple-index",
  "kipple-platform",
  "libc",
+ "proptest",
  "rusqlite",
  "tempfile",
  "thiserror 2.0.21",

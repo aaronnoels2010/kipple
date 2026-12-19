@@ -116,9 +116,9 @@ All choices are GPL-3.0-compatible. `cargo-deny` and an npm licence check enforc
 kipple/
 ├─ Cargo.toml                  # workspace
 ├─ crates/
-│  ├─ kipple-core/             # pure domain: model, detectors, planners, validator, rename engine
+│  ├─ kipple-core/             # pure domain: model, plan/operation/issue types, name rules, detectors, planners, rename engine
 │  ├─ kipple-index/            # SQLite schema, migrations, queries (index.db + state.db)
-│  ├─ kipple-engine/           # jobs, scanner, watcher, enrichers, plan store, executor, rule runner, scheduler
+│  ├─ kipple-engine/           # jobs, scanner, watcher, enrichers, validator, plan store, executor, rule runner, scheduler
 │  ├─ kipple-platform/         # port traits + macos/, windows/, linux/ adapters + fakes for tests
 │  ├─ kipple-preview/          # thumbnails, metadata extraction, text/archive readers
 │  ├─ kipple-i18n-rs/          # build-time generated Rust catalog for tray/notification strings
@@ -321,6 +321,15 @@ sequenceDiagram
 - **Duplicate trash:** at apply time, the "kept" copy and the item to trash are **re-hashed** (full BLAKE3). If they no longer match, the operation is dropped.
 - **Cross-volume moves:** **refused in MVP** (`CrossVolumeNotSupported`) and supported in v1 using the protocol below.
 - **Windows preflight:** a lock check, which reports the app holding the file via the Restart Manager.
+
+**How the Validator is built (K-4.2).** It lives in `kipple-engine::validator`, not in the core, because it needs platform facts (protected paths, volumes). It is a pure function `validate(operations, &dyn Facts) -> Vec<Issue>`: `Facts` is the one trait through which the machine is seen (Locations, destination-token folders, protected paths, volume of a path, what exists at a path, placeholders, sync providers, lock holders, host OS), with an in-memory `FakeFacts` for tests. The name rules (`NameRules`, `NameProblem`) and the name keys are pure and live in `kipple-core::names`.
+- **Reads the plan in order**, like the Executor: each operation sees what the earlier ones freed or took. An operation that has a blocking Issue changes nothing for the ones after it. So appending operations never changes the Issues of earlier ones.
+- **Name rules follow the volume, not the host.** A volume gets the Windows rules when the host is Windows, when its file system is NTFS, exFAT, FAT, ReFS, SMB or CIFS (or a FUSE block device), or when it is a network volume; otherwise the macOS rules (host macOS) or the Linux rules. Limits: 255 UTF-16 units (Windows) or UTF-8 bytes per name; the whole path 259 UTF-16 units (Windows `MAX_PATH`: long-path support needs a manifest and a registry switch, so Kipple doesn't count on it), 1023 bytes (macOS), 4095 bytes (Linux). macOS also refuses `:` (the old HFS separator). A name Kipple writes itself (a rename) must be NFC; a move keeps the name the file already has, in whatever form.
+- **Collisions** compare names the way the destination volume does: ignoring case where it is case-insensitive, and ignoring Unicode form on APFS and HFS+. A **case-only (or Unicode-form-only) change** of a file's own name is not a collision: the Executor runs it as two journaled steps through a temporary name (`kipple_core::names::is_case_only_change`).
+- **Conservative where facts are missing:** a path whose volume can't be told gets the strictest names, no Trash, and counts as a different volume for a move. `TrashSupport::Unknown` is "no Trash". A read-only volume has no Trash.
+- **Plan-wide `SyncRootNotice`:** one per sync provider, with no operation index (not one per operation).
+- **Location roots are protected:** removing, moving or renaming a Location's root, or a folder that holds one, raises `Protected`.
+- A name that is invalid gets the `InvalidName` Issue and no further destination checks (its place means nothing).
 
 **Executor guarantees:**
 - **Durable write-ahead journal.** The batch and all entries are committed with `synchronous=FULL` before the first file operation. Per-entry status updates are group-committed; if any are lost, reconciliation recovers them.
