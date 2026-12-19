@@ -80,6 +80,13 @@ impl Thresholds {
 
     /// The detectors' thresholds: these settings, and the detectors' own defaults for what
     /// Settings doesn't expose. A month counts 30 days; "large" is decimal megabytes.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "the detector job after a scan calls it (K-5.1 app wiring)"
+        )
+    )]
     pub fn for_detectors(self) -> kipple_core::detect::Thresholds {
         let t = self.clamped();
         kipple_core::detect::Thresholds {
