@@ -78,6 +78,10 @@ pub enum ExecutorError {
     /// Not an interrupted batch of this plan (resume), so nothing was done.
     #[error("the batch can't be resumed")]
     NotResumable,
+    /// Not a finished batch, so there is nothing to undo (a running or interrupted one is
+    /// recovered, not undone).
+    #[error("the batch can't be undone")]
+    NotUndoable,
     #[error(transparent)]
     State(#[from] StateError),
     /// A [`Fault`] stopped the Executor on the spot, like a killed process. Tests only.
@@ -461,6 +465,26 @@ impl<'a> Executor<'a> {
             },
         )?;
         Ok(report)
+    }
+
+    /// Undoes (part of) a batch that finished (K-4.8): `Select::Batch` for all of it, or the
+    /// operations the user picked. The inverse is built from the journal and applied as a batch
+    /// of kind `undo`. **A step is undone only if the file is still the same file** where the
+    /// batch left it (identity): a file the user moved, deleted or replaced is skipped and
+    /// listed in [`UndoReport::skipped`]; a file that is the same but edited is put back, with a
+    /// warning. A Trash is undone by restoring the item, which never replaces what is at the
+    /// target now (`conflict`). Something deleted for good can't be undone.
+    pub fn undo(
+        &mut self,
+        batch: BatchId,
+        select: Select<'_>,
+        request: &ApplyRequest,
+    ) -> Result<UndoReport, ExecutorError> {
+        self.state
+            .batch(batch)?
+            .filter(|row| matches!(row.status, BatchStatus::Completed | BatchStatus::Partial))
+            .ok_or(ExecutorError::NotUndoable)?;
+        self.undo_batch(batch, select, request)
     }
 
     /// A rollback or undo of `batch` that was interrupted may have left a file under the

@@ -19,7 +19,7 @@ use kipple_core::plan::{Operation, Plan, PlanId, PlanKind, Source};
 use kipple_core::time::Timestamp;
 use kipple_engine::executor::{
     ApplyEvent, ApplyRequest, BatchReport, Executor, ExecutorError, Fault, FaultPoint, Faults,
-    GroupCommit, NoFaults, UndoReport,
+    GroupCommit, NoFaults, Select, UndoReport,
 };
 use kipple_engine::recovery::{Reconciled, reconcile_interrupted};
 use kipple_engine::validator::Existing;
@@ -281,6 +281,22 @@ impl Rig {
             &self.trash,
         )
         .resume(batch, plan, &ApplyRequest::manual())
+    }
+
+    pub fn undo(
+        &mut self,
+        batch: BatchId,
+        select: Select<'_>,
+    ) -> Result<UndoReport, ExecutorError> {
+        self.sync_facts();
+        Executor::new(
+            &mut self.db,
+            &self.facts,
+            &*self.volumes,
+            &NativeFileOps,
+            &self.trash,
+        )
+        .undo(batch, select, &ApplyRequest::manual())
     }
 
     pub fn rollback(&mut self, batch: BatchId) -> Result<UndoReport, ExecutorError> {

@@ -442,6 +442,9 @@ The safety foundation. **This slice gets the most thorough tests.**
     - It checks **identity**: it skips the entry on a mismatch and warns when only the content changed.
     - Undoing a Trash restores the file.
     - Tests cover undo after the user modified, moved or deleted the file.
+  - **Notes (for K-4.4 and K-4.10):**
+    - Code: `Executor::undo(batch, Select::Batch | Select::Operations(&[seq]), request) -> UndoReport { batch, skipped, warnings }` on a `completed` or `partial` batch (`NotUndoable` otherwise); the builder is `executor::Undoer` (`undo.rs`). Tests: `crates/kipple-engine/tests/undo.rs`. The undo runs as a batch of kind `undo` (`source_ref` = the batch undone); the original batch is left as a record. Rename-back of a Rename is a Rename (so a case-only one goes through a temporary name); a Trash is undone by `Trash::restore` (the `restore` step, a journal entry of kind `move`), which never replaces: `conflict` if the name is taken, `not_found` if emptied from the Trash.
+    - Per operation: same file where the batch left it (identity) = undone; edited = undone with `UndoWarning { content_changed }`; moved, deleted = `UndoSkipReason::NotFound`; replaced = `IdentityMismatch`; deleted for good = `PermanentlyDeleted`; Trash with no recorded place = `LocationUnknown`. Undoing twice does nothing harmful (what is back is skipped). K-4.10: texts for `UndoSkipReason::code()`, a "changed since" warning, and a History action that calls `undo` per batch or per entry.
 - [ ] **K-4.9 Replace, retry & skipped report** · S
   - **Done when:** Replace in a conflict becomes a journaled `Trash(existing)`, `plans.retry(batch_id)` works for skipped entries, and skipped entries are grouped by reason code.
 - [ ] **K-4.10 History & feedback UI** · M
