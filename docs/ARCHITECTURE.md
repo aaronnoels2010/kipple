@@ -329,6 +329,7 @@ sequenceDiagram
 - **Conservative where facts are missing:** a path whose volume can't be told gets the strictest names, no Trash, and counts as a different volume for a move. `TrashSupport::Unknown` is "no Trash". A read-only volume has no Trash.
 - **Plan-wide `SyncRootNotice`:** one per sync provider, with no operation index (not one per operation).
 - **Location roots are protected:** removing, moving or renaming a Location's root, or a folder that holds one, raises `Protected`.
+- **Paths are judged as the file system reaches them:** containment, protection and the destination lookup use `Facts::resolve_parent` (links followed, final name kept), and source names are checked like destination names, with protection also compared on the volume's reading of a name (Windows: trailing dots and spaces dropped, `:stream` suffix cut). A path on an unknown volume is compared with case for containment (the cautious side), while conflict keys still ignore case.
 - A name that is invalid gets the `InvalidName` Issue and no further destination checks (its place means nothing).
 
 **Executor guarantees:**

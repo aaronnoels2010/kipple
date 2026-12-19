@@ -43,6 +43,9 @@ pub enum Outside {
     Unmanaged,
     /// In a Location that is offline or switched off: Kipple only acts on online ones.
     Offline,
+    /// Where the path really leads (links followed) can't be told, so containment and
+    /// protection can't be checked: refused.
+    Unresolvable,
 }
 
 impl Outside {
@@ -50,6 +53,7 @@ impl Outside {
         match self {
             Self::Unmanaged => "unmanaged",
             Self::Offline => "offline",
+            Self::Unresolvable => "unresolvable",
         }
     }
 }

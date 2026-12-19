@@ -2,7 +2,41 @@
 //! Lexical path checks shared by Locations, protected paths and the validator.
 
 use std::ffi::OsStr;
-use std::path::{Component, Path, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
+
+/// A path as bytes, losslessly, for storage on this machine: the raw bytes on Unix (names needn't
+/// be UTF-8), little-endian UTF-16 code units on Windows (names needn't be valid UTF-16). The one
+/// owner of the format: index.db's BLOB columns and stored plans both use it, so it must never
+/// change. It never has to travel between OSes.
+#[cfg(unix)]
+pub fn to_bytes(path: &Path) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    path.as_os_str().as_bytes().to_vec()
+}
+
+/// The inverse of [`to_bytes`].
+#[cfg(unix)]
+pub fn from_bytes(bytes: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::OsStr::from_bytes(bytes).into()
+}
+
+#[cfg(windows)]
+pub fn to_bytes(path: &Path) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str()
+        .encode_wide()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+#[cfg(windows)]
+pub fn from_bytes(bytes: &[u8]) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    let (pairs, _) = bytes.as_chunks::<2>();
+    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
+    std::ffi::OsString::from_wide(&units).into()
+}
 
 /// Whether `path` is `root` or lies inside it, compared component by component, ignoring case
 /// when `case_sensitive` is false.

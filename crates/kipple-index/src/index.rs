@@ -3,7 +3,6 @@
 //! `synchronous=NORMAL`: losing the last moments of a scan only means rescanning.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use kipple_core::category::{TypeCategory, extension_of};
 use kipple_core::enrichment::{Enrichment, MediaMeta};
@@ -15,6 +14,7 @@ use kipple_core::location::{
 use kipple_core::time::Timestamp;
 use rusqlite::{Connection, OptionalExtension, Result, Row, ToSql, params};
 
+use crate::conn::sibling;
 use crate::path_bytes;
 use crate::schema::{DDL, SCHEMA_VERSION};
 
@@ -96,10 +96,8 @@ impl IndexDb {
 
     fn open_with_cache(path: &Path, cache_mib: i64) -> Result<Self> {
         let conn = Connection::open(path)?;
-        // Scans write through their own connections while the app reads and writes locations:
-        // wait for the others' transactions (first, so even the pragmas below wait).
-        conn.busy_timeout(Duration::from_secs(30))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        // Scans write through their own connections while the app reads and writes locations.
+        crate::conn::open_wal(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "cache_size", -cache_mib * 1024)?;
         conn.pragma_update(None, "temp_store", "MEMORY")?;
@@ -583,21 +581,13 @@ impl IndexDb {
 // Kipple's own cache file, not a user file: ADR-0002's Executor rule covers managed locations.
 #[allow(clippy::disallowed_methods)]
 fn move_aside(path: &Path) {
-    let name = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
     let free = (1..)
-        .find(|n| !path.with_file_name(format!("{name}.broken-{n}")).exists())
+        .find(|n| !sibling(path, &format!(".broken-{n}")).exists())
         .unwrap_or(1);
     for suffix in ["", "-wal", "-shm"] {
-        let from = path.with_file_name(format!("{name}{suffix}"));
+        let from = sibling(path, suffix);
         if from.exists() {
-            let _ = std::fs::rename(
-                &from,
-                path.with_file_name(format!("{name}.broken-{free}{suffix}")),
-            );
+            let _ = std::fs::rename(&from, sibling(path, &format!(".broken-{free}{suffix}")));
         }
     }
 }

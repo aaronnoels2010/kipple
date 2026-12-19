@@ -206,6 +206,24 @@ pub fn is_nfc(text: &str) -> bool {
     }
 }
 
+/// What a Windows file system sees in a name: a trailing dot or space is dropped (`Windows.` is
+/// `Windows`) and an alternate data stream suffix is not part of the name (`file.txt:stream`).
+/// Compare protected names on this, so `C:\Windows.` can't slip past a check for `Windows`.
+pub fn windows_canonical_name(name: &str) -> &str {
+    let base = name.split(':').next().unwrap_or(name);
+    base.trim_end_matches(['.', ' '])
+}
+
+/// Whether `name` looks like a Windows 8.3 short name (`PROGRA~1`, `DOCUME~1.TXT`): the same
+/// folder under another spelling, which a lexical check can't tell from the long name.
+pub fn looks_like_short_name(name: &str) -> bool {
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let digits_at = stem.rfind('~').map(|i| &stem[i + 1..]);
+    stem.len() <= 8
+        && ext.len() <= 3
+        && digits_at.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// What two names must have in common to be one entry on a volume: case is ignored on a
 /// case-insensitive one, and normalisation form on one that normalises names (APFS, HFS+). Text
 /// that isn't valid Unicode is compared as it is.
@@ -219,7 +237,9 @@ pub fn name_key(name: &OsStr, case_sensitive: bool, normalises: bool) -> OsStrin
         text.to_owned()
     };
     if !case_sensitive {
-        key = key.to_lowercase();
+        // Per character: `str::to_lowercase` would turn a final `Σ` into `ς`, so `ΣΟΦΟΣ` and
+        // `σοφοσ` would be two names where a file system sees one.
+        key = key.chars().flat_map(char::to_lowercase).collect();
         if normalises {
             // Lower-casing can un-compose (`İ`), so settle the form again.
             key = key.nfc().collect();
@@ -235,10 +255,10 @@ pub fn path_key(path: &Path, case_sensitive: bool, normalises: bool) -> Vec<OsSt
         .collect()
 }
 
-/// A rename from `from` to `to` (full paths in the same folder) that changes nothing but the
-/// letter case, or the Unicode form, of the name. On a volume that ignores that, it must go
-/// through a temporary name (two journaled steps), because the target "already exists": it is
-/// the file itself.
+/// A rename from `from` to `to` (full paths) that changes nothing a volume tells apart: only
+/// letter case or Unicode form, anywhere in the path, so the folder is the same one too. On a
+/// volume that ignores that, it must go through a temporary name (two journaled steps), because
+/// the target "already exists": it is the file itself.
 pub fn is_case_only_change(from: &Path, to: &Path, case_sensitive: bool, normalises: bool) -> bool {
     from != to
         && path_key(from, case_sensitive, normalises) == path_key(to, case_sensitive, normalises)
@@ -393,6 +413,46 @@ mod tests {
         assert_eq!(key(nfc, true, true), key(nfd, true, true), "APFS");
         assert_eq!(key("CAFÉ", false, true), key(nfd, false, true));
         assert_ne!(key("a", false, true), key("b", false, true));
+    }
+
+    #[test]
+    fn lower_casing_folds_each_letter_alone_so_a_final_sigma_matches() {
+        let key = |n: &str| name_key(OsStr::new(n), false, true);
+        assert_eq!(key("ΣΟΦΟΣ"), key("σοφοσ"));
+        assert_ne!(key("ΣΟΦΟΣ"), key("σοφος"), "ς is a different letter");
+    }
+
+    #[test]
+    fn windows_names_are_compared_without_their_tricks() {
+        for (name, canonical) in [
+            ("Windows.", "Windows"),
+            ("Windows. .", "Windows"),
+            ("Windows ", "Windows"),
+            ("file.txt:stream", "file.txt"),
+            ("file.txt::$DATA", "file.txt"),
+            ("Windows", "Windows"),
+            ("a.b", "a.b"),
+        ] {
+            assert_eq!(windows_canonical_name(name), canonical, "{name}");
+        }
+    }
+
+    #[test]
+    fn short_names_are_recognised() {
+        for name in ["PROGRA~1", "DOCUME~1", "progra~2", "A~1.TXT", "PROGR~10"] {
+            assert!(looks_like_short_name(name), "{name}");
+        }
+        for name in [
+            "Program Files",
+            "a~b",
+            "tilde~",
+            "~1",
+            "long~1.html",
+            "file.txt",
+            "x~1y",
+        ] {
+            assert!(!looks_like_short_name(name), "{name}");
+        }
     }
 
     #[test]

@@ -1,60 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Paths in serde, losslessly. A path that is valid Unicode is a JSON string, so stored plans
 //! stay readable. Any other path (Unix names needn't be UTF-8, Windows names needn't be valid
-//! UTF-16) is `{"raw": [..]}`: the bytes on Unix, the UTF-16 code units on Windows. Use it as
+//! UTF-16) is `{"raw": [..]}`: the bytes of [`crate::paths::to_bytes`]. Use it as
 //! `#[serde(with = "kipple_core::path_serde")]`.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-#[cfg(unix)]
-type Raw = Vec<u8>;
-#[cfg(windows)]
-type Raw = Vec<u16>;
-
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Repr {
     Text(String),
-    Raw { raw: Raw },
-}
-
-#[cfg(unix)]
-fn to_raw(path: &Path) -> Raw {
-    use std::os::unix::ffi::OsStrExt;
-    path.as_os_str().as_bytes().to_vec()
-}
-
-#[cfg(unix)]
-fn from_raw(raw: Raw) -> PathBuf {
-    use std::os::unix::ffi::OsStringExt;
-    std::ffi::OsString::from_vec(raw).into()
-}
-
-#[cfg(windows)]
-fn to_raw(path: &Path) -> Raw {
-    use std::os::windows::ffi::OsStrExt;
-    path.as_os_str().encode_wide().collect()
-}
-
-#[cfg(windows)]
-fn from_raw(raw: Raw) -> PathBuf {
-    use std::os::windows::ffi::OsStringExt;
-    std::ffi::OsString::from_wide(&raw).into()
+    /// The bytes of [`crate::paths::to_bytes`].
+    Raw {
+        raw: Vec<u8>,
+    },
 }
 
 pub fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
     match path.to_str() {
         Some(text) => serializer.serialize_str(text),
-        None => Repr::Raw { raw: to_raw(path) }.serialize(serializer),
+        None => Repr::Raw {
+            raw: crate::paths::to_bytes(path),
+        }
+        .serialize(serializer),
     }
 }
 
 pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
     Ok(match Repr::deserialize(deserializer)? {
         Repr::Text(text) => text.into(),
-        Repr::Raw { raw } => from_raw(raw),
+        Repr::Raw { raw } => crate::paths::from_bytes(&raw),
     })
 }
 

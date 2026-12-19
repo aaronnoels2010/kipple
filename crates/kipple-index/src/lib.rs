@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod conn;
 mod index;
 mod path_bytes;
 mod schema;

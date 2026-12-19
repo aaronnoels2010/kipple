@@ -150,6 +150,19 @@ pub enum SyncProvider {
     Other(String),
 }
 
+impl SyncProvider {
+    /// The stable code the UI and plans use (`onedrive`…); every other client is `other`.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::ICloudDrive => "icloud_drive",
+            Self::OneDrive => "onedrive",
+            Self::Dropbox => "dropbox",
+            Self::GoogleDrive => "google_drive",
+            Self::Other(_) => "other",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncRoot {
     pub path: PathBuf,

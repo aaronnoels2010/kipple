@@ -1032,3 +1032,186 @@ fn revalidating_replaces_the_issues_and_stamps_the_time() {
 fn an_empty_plan_has_no_issues() {
     assert_eq!(issues(&mac(), &[]), []);
 }
+
+// -- review fixes ----------------------------------------------------------------------------
+
+/// A Windows machine: NTFS data volume, one Location, `C:\Windows`-style protection.
+fn windows() -> FakeFacts {
+    let ntfs = caps(TrashSupport::Yes, false, StorageKind::Ssd);
+    let protected = ProtectedPaths::for_os(Os::Windows, &p("/Users/zoe"), &p("/"), &[]);
+    let mut facts = FakeFacts::new(Os::Windows, protected);
+    facts.volumes = FakeVolumes {
+        volumes: vec![volume("c", "/", "NTFS", ntfs, false)],
+    };
+    facts.locations = vec![location(1, "/", "c", ntfs)];
+    facts
+}
+
+fn kinds(found: &[Issue]) -> Vec<IssueKind> {
+    found.iter().map(|i| i.kind.clone()).collect()
+}
+
+#[test]
+fn a_source_with_a_windows_trick_in_its_name_cannot_slip_past_protection() {
+    let facts = windows();
+    for path in [
+        "/Windows./x.dll",
+        "/Windows /x.dll",
+        "/Windows/x.dll:stream",
+        "/Windows./System32",
+    ] {
+        let found = issues(&facts, &[trash(path)]);
+        assert!(
+            found.iter().any(|i| matches!(
+                i.kind,
+                IssueKind::Protected {
+                    role: PathRole::Source
+                }
+            )),
+            "{path}: {found:?}"
+        );
+    }
+    // The trick is also named: a trailing dot is no name this volume holds.
+    let found = issues(&facts, &[trash("/Users/zoe/Windows.")]);
+    assert!(kinds(&found).iter().any(|k| matches!(
+        k,
+        IssueKind::InvalidName {
+            role: PathRole::Source,
+            problem: NameProblem::TrailingDot,
+            ..
+        }
+    )));
+    // An ordinary file is still fine.
+    assert_eq!(issues(&facts, &[trash("/Users/zoe/notes.txt")]), []);
+}
+
+#[test]
+fn a_link_inside_a_location_that_leads_into_a_protected_place_is_refused() {
+    let mut facts = mac();
+    facts.links.insert(
+        p("/Users/zoe/Downloads/shortcut"),
+        p("/Users/zoe/Downloads/proj/.git"),
+    );
+    let found = issues(&facts, &[trash("/Users/zoe/Downloads/shortcut/config")]);
+    assert!(
+        kinds(&found).contains(&IssueKind::Protected {
+            role: PathRole::Source
+        }),
+        "{found:?}"
+    );
+    // And one leading out of every Location is outside.
+    facts
+        .links
+        .insert(p("/Users/zoe/Desktop/out"), p("/Users/zoe/Documents"));
+    let found = issues(&facts, &[trash("/Users/zoe/Desktop/out/a.txt")]);
+    assert!(codes(&found).contains(&(Some(0), "outside_locations")));
+    let found = issues(
+        &facts,
+        &[mv(
+            "/Users/zoe/Downloads/a.txt",
+            "/Users/zoe/Desktop/out/a.txt",
+        )],
+    );
+    assert!(kinds(&found).contains(&IssueKind::OutsideLocations {
+        role: PathRole::Destination,
+        why: Outside::Unmanaged
+    }));
+    // The final name is the link itself: moving the link is fine, it is not followed.
+    let found = issues(
+        &facts,
+        &[mv("/Users/zoe/Desktop/out", "/Users/zoe/Downloads/out")],
+    );
+    assert_eq!(found, []);
+}
+
+#[test]
+fn a_path_that_cannot_be_resolved_is_refused() {
+    let mut facts = mac();
+    facts.unresolvable.insert(p("/Users/zoe/Downloads"));
+    let unresolved = |role| IssueKind::OutsideLocations {
+        role,
+        why: Outside::Unresolvable,
+    };
+    let found = issues(&facts, &[trash("/Users/zoe/Downloads/a.txt")]);
+    assert_eq!(kinds(&found), [unresolved(PathRole::Source)]);
+    let found = issues(
+        &facts,
+        &[mv("/Users/zoe/Desktop/a.txt", "/Users/zoe/Downloads/a.txt")],
+    );
+    assert_eq!(kinds(&found), [unresolved(PathRole::Destination)]);
+}
+
+#[test]
+fn windows_short_names_count_as_unresolved_unless_resolved_away() {
+    let mut facts = windows();
+    let found = issues(&facts, &[trash("/PROGRA~1/app/x.dll")]);
+    assert!(kinds(&found).contains(&IssueKind::OutsideLocations {
+        role: PathRole::Source,
+        why: Outside::Unresolvable
+    }));
+    // Resolved to the long name, it is judged as that: protected.
+    facts.links.insert(p("/PROGRA~1"), p("/Program Files"));
+    let found = issues(&facts, &[trash("/PROGRA~1/app/x.dll")]);
+    assert!(
+        kinds(&found).contains(&IssueKind::Protected {
+            role: PathRole::Source
+        }),
+        "{found:?}"
+    );
+    // A tilde on a Mac is just a character.
+    assert_eq!(
+        issues(
+            &mac(),
+            &[mv(
+                "/Users/zoe/Downloads/PROGRA~1",
+                "/Users/zoe/Desktop/PROGRA~1"
+            )]
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_volume_nobody_can_name_compares_containment_with_case() {
+    let mut facts = mac();
+    facts.volumes.volumes.clear();
+    // Known case-insensitive Location, unknown volume: `/USERS/ZOE/...` is not "inside".
+    let found = issues(&facts, &[rename("/USERS/ZOE/DESKTOP/a.txt", "b.txt")]);
+    assert!(
+        codes(&found).contains(&(Some(0), "outside_locations")),
+        "{found:?}"
+    );
+    // The exact spelling is inside.
+    let found = issues(&facts, &[rename("/Users/zoe/Desktop/a.txt", "b.txt")]);
+    assert!(!codes(&found).contains(&(Some(0), "outside_locations")));
+    // Collisions still fold case there (the cautious side).
+    let found = issues(
+        &facts,
+        &[
+            rename("/Users/zoe/Desktop/a", "X"),
+            rename("/Users/zoe/Desktop/b", "x"),
+        ],
+    );
+    assert!(kinds(&found).contains(&IssueKind::Conflict {
+        with: ConflictWith::Operation { index: 0 }
+    }));
+}
+
+#[test]
+fn volume_facts_are_asked_once_per_folder() {
+    let facts = mac();
+    let ops: Vec<_> = (0..200)
+        .map(|i| {
+            mv(
+                &format!("/Users/zoe/Downloads/f{i}.txt"),
+                &format!("/Users/zoe/Desktop/f{i}.txt"),
+            )
+        })
+        .collect();
+    assert_eq!(issues(&facts, &ops), []);
+    assert!(
+        facts.volume_lookups.get() <= 4,
+        "{} lookups",
+        facts.volume_lookups.get()
+    );
+}

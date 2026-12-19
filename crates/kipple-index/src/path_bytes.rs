@@ -1,37 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Paths as BLOBs, losslessly: the raw bytes on Unix (names needn't be UTF-8), UTF-16 code units
-//! on Windows (names needn't be valid UTF-16). The index is local, so the encoding never has to
-//! travel between OSes.
+//! Paths as BLOBs, losslessly, in the format `kipple_core::paths::to_bytes` owns (the raw bytes on
+//! Unix, little-endian UTF-16 on Windows). The index is local, so it never travels between OSes.
 
 use std::path::{Path, PathBuf};
 
-#[cfg(unix)]
 pub fn encode(path: &Path) -> Vec<u8> {
-    use std::os::unix::ffi::OsStrExt;
-    path.as_os_str().as_bytes().to_vec()
+    kipple_core::paths::to_bytes(path)
 }
 
-#[cfg(unix)]
 pub fn decode(bytes: &[u8]) -> PathBuf {
-    use std::os::unix::ffi::OsStrExt;
-    std::ffi::OsStr::from_bytes(bytes).into()
-}
-
-#[cfg(windows)]
-pub fn encode(path: &Path) -> Vec<u8> {
-    use std::os::windows::ffi::OsStrExt;
-    path.as_os_str()
-        .encode_wide()
-        .flat_map(u16::to_le_bytes)
-        .collect()
-}
-
-#[cfg(windows)]
-pub fn decode(bytes: &[u8]) -> PathBuf {
-    use std::os::windows::ffi::OsStringExt;
-    let (pairs, _) = bytes.as_chunks::<2>();
-    let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
-    std::ffi::OsString::from_wide(&units).into()
+    kipple_core::paths::from_bytes(bytes)
 }
 
 #[cfg(test)]
@@ -48,6 +26,19 @@ mod tests {
         ] {
             assert_eq!(decode(&encode(Path::new(path))), Path::new(path));
         }
+    }
+
+    /// index.db's on-disk format: a change here would make every stored path unreadable.
+    #[cfg(unix)]
+    #[test]
+    fn the_stored_format_is_the_raw_bytes() {
+        assert_eq!(encode(Path::new("/a/é")), b"/a/\xc3\xa9");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_stored_format_is_little_endian_utf16() {
+        assert_eq!(encode(Path::new("é:")), [0xe9, 0x00, b':', 0x00]);
     }
 
     #[cfg(unix)]

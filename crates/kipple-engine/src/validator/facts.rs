@@ -30,6 +30,12 @@ pub trait Facts {
     /// Folders the user picked in a native dialog (destination tokens, already resolved by the
     /// plan store). A destination may lie inside one even when no Location holds it.
     fn destination_roots(&self) -> &[PathBuf];
+    /// `path` with its parent folder made real: links, junctions and `..` followed (the canonical
+    /// parent) and the final name kept as written, because the operation acts on that name itself
+    /// (a link is moved or trashed, not followed). The parent need not exist if an ancestor does
+    /// (a folder an earlier operation creates). `None` if it can't be resolved: the Validator then
+    /// refuses the path, since containment and protection can't be judged on a spelling.
+    fn resolve_parent(&self, path: &Path) -> Option<PathBuf>;
     /// Whether Kipple must never change `path`.
     fn is_protected(&self, path: &Path) -> bool;
     /// The volume holding `path`, or the nearest existing ancestor of it: a destination folder

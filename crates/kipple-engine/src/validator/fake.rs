@@ -24,6 +24,12 @@ pub struct FakeFacts {
     pub placeholders: BTreeSet<PathBuf>,
     pub sync_roots: Vec<SyncRoot>,
     pub locks: BTreeMap<PathBuf, Option<String>>,
+    /// Folders that are really links: a path under the key really lies under the value.
+    pub links: BTreeMap<PathBuf, PathBuf>,
+    /// Folders whose real place can't be told.
+    pub unresolvable: BTreeSet<PathBuf>,
+    /// How many times the Validator asked for a volume (tests of its caching).
+    pub volume_lookups: std::cell::Cell<usize>,
 }
 
 impl FakeFacts {
@@ -39,6 +45,9 @@ impl FakeFacts {
             placeholders: BTreeSet::new(),
             sync_roots: Vec::new(),
             locks: BTreeMap::new(),
+            links: BTreeMap::new(),
+            unresolvable: BTreeSet::new(),
+            volume_lookups: std::cell::Cell::new(0),
         }
     }
 
@@ -56,11 +65,25 @@ impl Facts for FakeFacts {
         &self.destination_roots
     }
 
+    fn resolve_parent(&self, path: &Path) -> Option<PathBuf> {
+        let parent = path.parent()?;
+        if self.unresolvable.contains(parent) {
+            return None;
+        }
+        let real = self
+            .links
+            .iter()
+            .find_map(|(link, real)| parent.strip_prefix(link).ok().map(|rest| real.join(rest)))
+            .unwrap_or_else(|| parent.to_path_buf());
+        Some(real.join(path.file_name()?))
+    }
+
     fn is_protected(&self, path: &Path) -> bool {
         self.protected.is_protected(path)
     }
 
     fn volume_of(&self, path: &Path) -> Option<VolumeInfo> {
+        self.volume_lookups.set(self.volume_lookups.get() + 1);
         self.volume(path)
     }
 

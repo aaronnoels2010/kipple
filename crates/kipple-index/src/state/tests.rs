@@ -92,7 +92,7 @@ fn a_fresh_database_is_not_backed_up_and_reopening_changes_nothing() {
     assert_eq!(db.schema_version().unwrap(), STATE_SCHEMA_VERSION);
     assert!(!backup_path(&path, 0).exists(), "nothing worth keeping");
     assert!(!backup_path(&path, 1).exists());
-    assert!(!sibling(&path, "bak.tmp").exists());
+    assert!(!sibling(&path, ".bak.tmp").exists());
 }
 
 #[test]
@@ -154,7 +154,7 @@ fn an_older_database_is_backed_up_and_then_migrated_with_its_data() {
         .unwrap();
     assert_eq!(rows, 2);
     assert!(old.prepare("SELECT pinned FROM note").is_err());
-    assert!(!sibling(&path, "bak.tmp").exists());
+    assert!(!sibling(&path, ".bak.tmp").exists());
 }
 
 #[test]
@@ -256,11 +256,11 @@ fn a_migration_list_with_gaps_is_refused() {
 }
 
 #[test]
-fn a_new_backup_replaces_an_older_one_of_the_same_version_and_a_stale_temp_file_is_cleared() {
+fn a_backup_never_replaces_an_earlier_one_and_a_stale_temp_file_is_cleared() {
     let dir = tempfile::tempdir().unwrap();
     let path = db_in(&dir);
-    std::fs::write(backup_path(&path, 1), b"an old backup").unwrap();
-    std::fs::write(sibling(&path, "bak.tmp"), b"half written").unwrap();
+    std::fs::write(backup_path(&path, 1), b"an earlier backup").unwrap();
+    std::fs::write(sibling(&path, ".bak.tmp"), b"half written").unwrap();
     {
         let db = StateDb::open_with(&path, &[M1]).unwrap();
         db.conn()
@@ -268,12 +268,59 @@ fn a_new_backup_replaces_an_older_one_of_the_same_version_and_a_stale_temp_file_
             .unwrap();
     }
     StateDb::open_with(&path, &[M1, M2]).unwrap();
-    let backup = Connection::open(backup_path(&path, 1)).unwrap();
+    assert_eq!(
+        std::fs::read(backup_path(&path, 1)).unwrap(),
+        b"an earlier backup"
+    );
+    let second = sibling(&path, ".v1.bak.2");
+    let backup = Connection::open(&second).unwrap();
     let rows: i64 = backup
         .query_row("SELECT count(*) FROM note", [], |r| r.get(0))
         .unwrap();
     assert_eq!(rows, 1);
-    assert!(!sibling(&path, "bak.tmp").exists());
+    assert!(!sibling(&path, ".bak.tmp").exists());
+}
+
+#[test]
+fn a_retried_failed_migration_keeps_every_backup_and_still_works() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = db_in(&dir);
+    drop(StateDb::open_with(&path, &[M1]).unwrap());
+    let broken = Migration {
+        version: 2,
+        sql: "SELECT * FROM nowhere;",
+    };
+    for _ in 0..2 {
+        assert!(matches!(
+            StateDb::open_with(&path, &[M1, broken]).unwrap_err(),
+            StateError::Migration { version: 2, .. }
+        ));
+    }
+    assert!(backup_path(&path, 1).exists());
+    assert!(sibling(&path, ".v1.bak.2").exists());
+    assert_eq!(
+        StateDb::open_with(&path, &[M1, M2])
+            .unwrap()
+            .schema_version()
+            .unwrap(),
+        2
+    );
+    assert!(sibling(&path, ".v1.bak.3").exists());
+}
+
+#[test]
+fn a_migration_that_another_process_already_ran_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = db_in(&dir);
+    drop(StateDb::open_with(&path, &[M1]).unwrap());
+    let mut stale = Connection::open(&path).unwrap();
+    // The other process migrates first; M2 would fail now ("duplicate column").
+    drop(StateDb::open_with(&path, &[M1, M2]).unwrap());
+    apply(&mut stale, &M2).unwrap();
+    let version: i32 = stale
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
 }
 
 #[test]
@@ -282,7 +329,7 @@ fn a_backup_that_cannot_be_made_stops_the_migration() {
     let path = db_in(&dir);
     drop(StateDb::open_with(&path, &[M1]).unwrap());
     // A directory where the temp file must go: the copy can't be written.
-    std::fs::create_dir(sibling(&path, "bak.tmp")).unwrap();
+    std::fs::create_dir(sibling(&path, ".bak.tmp")).unwrap();
     let err = StateDb::open_with(&path, &[M1, M2]).unwrap_err();
     assert!(matches!(err, StateError::Backup(_)), "{err}");
     let conn = Connection::open(&path).unwrap();
@@ -369,6 +416,62 @@ fn the_schema_accepts_exactly_the_codes_of_the_core_enums() {
     assert!(insert_batch(&db, "teleport", "running").is_err());
     assert!(insert_batch(&db, "manual", "vanished").is_err());
     assert!(insert_entry(&db, batch, 99, "teleport", "").is_err());
+}
+
+/// The quoted codes of `CHECK (<column> IN (...))` in a table's stored SQL.
+fn check_list(db: &StateDb, table: &str, column: &str) -> Vec<String> {
+    let sql: String = db
+        .conn()
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name = ?1",
+            [table],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let sql = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+    let start = sql
+        .find(&format!("CHECK ({column} IN ("))
+        .unwrap_or_else(|| panic!("{table}.{column}"));
+    let list = &sql[start..];
+    let list = &list[..list.find("))").unwrap()];
+    let mut codes: Vec<String> = list
+        .split('\'')
+        .skip(1)
+        .step_by(2)
+        .map(String::from)
+        .collect();
+    codes.sort();
+    codes
+}
+
+#[test]
+fn the_check_lists_are_exactly_the_core_code_lists() {
+    let db = StateDb::open_in_memory().unwrap();
+    let sorted = |mut v: Vec<&str>| {
+        v.sort_unstable();
+        v.into_iter().map(String::from).collect::<Vec<_>>()
+    };
+    let plan_kinds = sorted(PlanKind::ALL.iter().map(|k| k.code()).collect());
+    assert_eq!(check_list(&db, "plan", "kind"), plan_kinds);
+    assert_eq!(check_list(&db, "batch", "source_kind"), plan_kinds);
+    assert_eq!(
+        check_list(&db, "plan", "status"),
+        sorted(PlanStatus::ALL.iter().map(|k| k.code()).collect())
+    );
+    assert_eq!(
+        check_list(&db, "journal_entry", "op_kind"),
+        sorted(OpKind::ALL.iter().map(|k| k.code()).collect())
+    );
+    assert_eq!(
+        check_list(&db, "batch", "status"),
+        sorted(vec![
+            "running",
+            "completed",
+            "partial",
+            "interrupted",
+            "rolled_back"
+        ])
+    );
 }
 
 #[test]

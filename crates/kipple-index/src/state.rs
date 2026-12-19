@@ -3,15 +3,16 @@
 //!
 //! WAL with **`synchronous=FULL`**, so the write-ahead commit of a batch survives a power cut
 //! (ADR-0002). The schema only moves forward: each [`Migration`] runs in its own transaction, and
-//! the whole file is copied (`state.db.v<N>.bak`) before the first one runs. A file written by a
+//! the whole file is copied (`state.db.v<N>.bak`, made durable, never replacing an earlier backup)
+//! before the first one runs. A file written by a
 //! newer Kipple is refused and left alone: an older build must never guess at a schema it
 //! doesn't know.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use rusqlite::{Connection, TransactionBehavior};
 
+use crate::conn::{open_wal, sibling};
 use crate::state_schema::MIGRATIONS;
 pub use crate::state_schema::{Migration, STATE_SCHEMA_VERSION};
 
@@ -42,14 +43,18 @@ pub struct StateDb {
     conn: Connection,
 }
 
-/// Where the copy taken before leaving schema `version` goes: next to the database.
+/// Where the copy taken before leaving schema `version` goes: next to the database. If that name
+/// is taken (an earlier attempt that failed later), the copy gets `.2`, `.3`… after it: a backup
+/// is never replaced.
 pub fn backup_path(db: &Path, version: i32) -> PathBuf {
-    sibling(db, &format!("v{version}.bak"))
+    sibling(db, &format!(".v{version}.bak"))
 }
 
-fn sibling(db: &Path, suffix: &str) -> PathBuf {
-    let name = db.file_name().unwrap_or_default().to_string_lossy();
-    db.with_file_name(format!("{name}.{suffix}"))
+fn backup_path_nth(db: &Path, version: i32, n: u32) -> PathBuf {
+    match n {
+        1 => backup_path(db, version),
+        _ => sibling(db, &format!(".v{version}.bak.{n}")),
+    }
 }
 
 impl StateDb {
@@ -80,8 +85,7 @@ impl StateDb {
         {
             return Err(StateError::BadMigrations);
         }
-        conn.busy_timeout(Duration::from_secs(30))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        open_wal(&conn)?;
         // The point of this file: a commit is on disk when it returns.
         conn.pragma_update(None, "synchronous", "FULL")?;
         migrate(&mut conn, path, migrations)?;
@@ -143,18 +147,23 @@ fn migrate(
 /// One migration, atomically: if any statement fails, none of it stays.
 fn apply(conn: &mut Connection, migration: &Migration) -> rusqlite::Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Another process may have migrated while this one waited for the write lock.
+    if user_version(&tx)? >= migration.version {
+        return Ok(());
+    }
     tx.execute_batch(migration.sql)?;
     tx.pragma_update(None, "user_version", migration.version)?;
     tx.commit()
 }
 
-/// A consistent copy of the database (WAL included) at `<state.db>.v<from>.bak`. It is written
-/// under a temporary name and moved into place, so a crash while copying never damages the
-/// backup from an earlier run.
+/// A consistent copy of the database (WAL included) at [`backup_path`]. It is written under a
+/// temporary name, flushed to disk, and only then given its final name (and the folder is flushed
+/// too), so neither a crash while copying nor a power cut after the migration can leave a
+/// truncated "backup", and an earlier backup is never replaced.
 // Kipple's own data file, not a user file: ADR-0002's Executor rule covers managed locations.
 #[allow(clippy::disallowed_methods)]
 fn back_up(conn: &Connection, path: &Path, from: i32) -> Result<(), StateError> {
-    let temp = sibling(path, "bak.tmp");
+    let temp = sibling(path, ".bak.tmp");
     let fail = |e: &dyn std::fmt::Display| StateError::Backup(e.to_string());
     match std::fs::remove_file(&temp) {
         Ok(()) => {}
@@ -166,7 +175,27 @@ fn back_up(conn: &Connection, path: &Path, from: i32) -> Result<(), StateError> 
         .ok_or_else(|| fail(&"the path isn't Unicode"))?;
     conn.execute("VACUUM INTO ?1", [target])
         .map_err(|e| fail(&e))?;
-    std::fs::rename(&temp, backup_path(path, from)).map_err(|e| fail(&e))
+    std::fs::File::open(&temp)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| fail(&e))?;
+    let free = (1..)
+        .map(|n| backup_path_nth(path, from, n))
+        .find(|candidate| !candidate.exists())
+        .unwrap_or_else(|| backup_path(path, from));
+    std::fs::rename(&temp, free).map_err(|e| fail(&e))?;
+    sync_folder(path.parent().unwrap_or(Path::new(".")));
+    Ok(())
+}
+
+/// Flushes a folder's entries (a new file name) to disk. Windows can't open a folder like a file;
+/// NTFS journals the rename itself.
+fn sync_folder(dir: &Path) {
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(dir) {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 #[cfg(test)]
