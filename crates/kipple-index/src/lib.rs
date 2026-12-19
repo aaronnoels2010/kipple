@@ -7,6 +7,7 @@ mod conn;
 mod index;
 mod journal;
 mod path_bytes;
+mod plans;
 mod query;
 mod schema;
 mod state;
@@ -16,6 +17,7 @@ pub use index::{Cursor, IndexDb, Page};
 pub use journal::{
     BatchEnd, BatchId, BatchRow, EntryId, EntryRow, EntryUpdate, NewBatch, NewEntry,
 };
+pub use plans::{PlanBody, PlanRow};
 pub use query::{
     BrowseItem, BrowsePage, ItemDetail, ItemFilter, ItemStatus, QueryCursor, QueryKey, Sort,
     SortKey,

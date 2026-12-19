@@ -32,13 +32,6 @@ impl Coded {
 pub enum Param {
     Text(String),
     Number(f64),
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "exported to TypeScript now; the first command with a flag parameter comes later"
-        )
-    )]
     Bool(bool),
 }
 
@@ -97,12 +90,17 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::open::items_open,
             crate::open::items_reveal,
             crate::rename::rename_preview,
+            crate::plans::plans_trash,
+            crate::plans::plans_get,
+            crate::plans::plans_discard,
+            crate::plans::plans_apply,
         ])
         .events(tauri_specta::collect_events![
             crate::appearance::AppearanceChanged,
             crate::scans::ScanProgress,
             crate::items::IndexChanged,
-            crate::locations::LocationOnlineChanged
+            crate::locations::LocationOnlineChanged,
+            crate::plans::BatchProgress
         ])
         .typ::<Coded>()
 }

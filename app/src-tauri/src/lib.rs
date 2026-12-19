@@ -4,6 +4,7 @@
 
 mod appearance;
 mod ipc;
+mod item_access;
 mod items;
 mod locations;
 mod locations_store;
@@ -11,6 +12,7 @@ mod logging;
 mod navigation;
 mod open;
 mod own_files;
+mod plans;
 mod portable;
 mod preview;
 mod redact;
@@ -89,6 +91,7 @@ pub fn run() {
             app.manage(scans::Scans::from_app(app.handle(), &locations)?);
             app.manage(items::Browse::new(locations.index_path()));
             app.manage(open::OpenState::default());
+            app.manage(plans::PlansState::from_app(app.handle(), &locations)?);
             app.manage(locations);
             app.manage(preview::PreviewState::from_app(app.handle())?);
             let state = app.state::<AppearanceState>();

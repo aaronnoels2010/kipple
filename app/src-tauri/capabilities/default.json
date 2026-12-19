@@ -28,6 +28,10 @@
     "allow-items-open",
     "allow-items-reveal",
     "allow-rename-preview",
+    "allow-plans-trash",
+    "allow-plans-get",
+    "allow-plans-discard",
+    "allow-plans-apply",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

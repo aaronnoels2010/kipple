@@ -2329,6 +2329,7 @@ dependencies = [
 name = "kipple-engine"
 version = "0.0.1-2"
 dependencies = [
+ "getrandom 0.4.3",
  "globset",
  "image",
  "infer",

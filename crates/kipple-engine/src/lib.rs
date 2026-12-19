@@ -7,6 +7,8 @@ pub mod enrich;
 pub mod executor;
 pub mod jobs;
 pub mod locations;
+pub mod plans;
+pub mod platform_facts;
 pub mod rename;
 pub mod scan;
 pub mod validator;

@@ -177,5 +177,19 @@
   "browse.sort.direction": "Aflopende volgorde",
   "browse.sort.ascendingText": "oplopend",
   "browse.sort.descendingText": "aflopend",
-  "browse.loading": "Bestanden laden…"
+  "browse.loading": "Bestanden laden…",
+  "plan.error.planNotFound": "Dit plan bestaat niet meer. Maak het opnieuw.",
+  "plan.error.planExpired": "Dit plan is te oud om uit te voeren, want bestanden kunnen veranderd zijn. Maak het opnieuw.",
+  "plan.error.planNotOpen": "Dit plan is al uitgevoerd of verwijderd.",
+  "plan.error.planEmpty": "Er valt niets te doen voor deze bestanden.",
+  "plan.error.planCorrupt": "Kipple kon dit plan niet lezen. Maak het opnieuw.",
+  "plan.error.resolutionUnsupported": "Een bestand vervangen kan nog niet. Kies beide houden of overslaan.",
+  "plan.error.resolutionNoFreeName": "Kipple vond geen vrije naam voor een bestand. Kies overslaan.",
+  "plan.error.resolutionInvalid": "Die keuze kent Kipple niet.",
+  "plan.error.planNeedsConfirmation": "Dit is een grote wijziging: {ops, number} {ops, plural, one {bestand} other {bestanden}}. Bevestig om door te gaan.",
+  "plan.error.planPolicyExceeded": "Deze wijziging is groter dan Kipple in één keer toestaat.",
+  "plan.error.stateFailed": "Kipple kon de geschiedenis niet opslaan en heeft verder niets gewijzigd.",
+  "plan.error.stateUnavailable": "Het geschiedenisbestand van Kipple kan niet geopend worden.",
+  "plan.error.taskFailed": "Er ging iets mis bij het voorbereiden van deze wijziging.",
+  "plan.error.unknown": "Er ging iets mis met dit plan."
 }

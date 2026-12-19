@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The plan store (ARCHITECTURE §7.2, §9, ADR-0002, ADR-0007): where a Plan lives between "the
+//! user looks at the dry run" and "apply".
+//!
+//! - [`PlanStore::build`] is the one way a plan comes to exist: operations in, validated plan out,
+//!   stored in `state.db`. The planners (cleanup here; rename K-6.2, move K-7.1, tidy, rules) only
+//!   make operations and call it.
+//! - A plan is named by an opaque random token ([`PlanId`]), never a counter: the frontend can
+//!   hold one but can't guess another.
+//! - **A plan expires** [`PLAN_TTL`] after it was made. Files change while a user thinks; an old
+//!   plan is rebuilt, not applied. An expired plan answers [`PlanError::Expired`].
+//! - [`PlanStore::apply`] takes the user's resolutions and consent, claims the plan (so it runs
+//!   once, also across connections), and hands it to the Executor, which re-validates it against
+//!   the file system as it is *then*. It never touches a file itself.
+
+mod resolve;
+
+use std::time::SystemTime;
+
+use kipple_core::item::Item;
+use kipple_core::journal::ApplyPolicy;
+use kipple_core::plan::{Issue, Operation, Plan, PlanId, PlanKind, PlanStatus, Source};
+use kipple_core::time::Timestamp;
+use kipple_index::{PlanBody, PlanRow, StateDb, StateError};
+use kipple_platform::{FileOps, Trash, Volumes};
+
+use crate::executor::{ApplyEvent, ApplyRequest, BatchReport, Executor, ExecutorError};
+use crate::validator::{Facts, revalidate};
+
+pub use resolve::{ResolutionError, Resolutions, apply_resolutions};
+
+const MINUTE_NS: i64 = 60 * 1_000_000_000;
+
+/// How long a plan can be applied after it was made: 30 minutes. Long enough to review a dry run
+/// and pick resolutions, short enough that what the user saw is still what is on disk (apply
+/// re-validates either way).
+pub const PLAN_TTL: i64 = 30 * MINUTE_NS;
+
+/// How long a plan that is no longer open is kept: a week. The history it produced stays.
+pub const CLOSED_PLAN_KEEP: i64 = 7 * 24 * 60 * MINUTE_NS;
+
+#[derive(Debug, thiserror::Error)]
+pub enum PlanError {
+    #[error("no such plan")]
+    NotFound,
+    /// Its time is up: it can't be applied any more.
+    #[error("the plan has expired")]
+    Expired,
+    /// Already applied or discarded.
+    #[error("the plan is not open")]
+    NotOpen,
+    /// Nothing to do: no operation survived.
+    #[error("the plan has no operations")]
+    Empty,
+    /// The stored plan can't be read (a newer or damaged row).
+    #[error("the stored plan can't be read")]
+    Corrupt,
+    #[error(transparent)]
+    Resolution(#[from] ResolutionError),
+    /// Bigger than the apply policy allows; apply again with `confirmed`. Nothing was changed.
+    #[error("the plan needs the user's confirmation")]
+    NeedsConfirmation { ops: usize, bytes: u64 },
+    #[error("the plan is bigger than the apply policy allows")]
+    PolicyExceeded { ops: usize, bytes: u64 },
+    #[error(transparent)]
+    State(#[from] StateError),
+    #[error("crashed (fault injection)")]
+    Crashed,
+}
+
+impl PlanError {
+    /// The stable code the UI shows (`plan.error.<code>`).
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::NotFound => "plan_not_found",
+            Self::Expired => "plan_expired",
+            Self::NotOpen => "plan_not_open",
+            Self::Empty => "plan_empty",
+            Self::Corrupt => "plan_corrupt",
+            Self::Resolution(ResolutionError::Unsupported(_)) => "resolution_unsupported",
+            Self::Resolution(ResolutionError::NoFreeName { .. }) => "resolution_no_free_name",
+            Self::NeedsConfirmation { .. } => "plan_needs_confirmation",
+            Self::PolicyExceeded { .. } => "plan_policy_exceeded",
+            Self::State(_) | Self::Crashed => "state_failed",
+        }
+    }
+}
+
+/// What the user agreed to when applying.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Consent {
+    /// Yes to a plan bigger than the policy allows (after `NeedsConfirmation`).
+    pub confirmed: bool,
+    /// The number the user typed in "delete N": their per-batch consent to delete permanently
+    /// from volumes without a Trash. It counts only if it equals the number of such operations.
+    pub delete_permanently: Option<usize>,
+}
+
+/// A plan as stored, with where it is in its life.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPlan {
+    pub plan: Plan,
+    pub status: PlanStatus,
+}
+
+/// What apply needs beyond the store: the machine, as ports.
+#[derive(Clone, Copy)]
+pub struct ApplyPorts<'a> {
+    pub facts: &'a dyn Facts,
+    pub volumes: &'a dyn Volumes,
+    pub files: &'a dyn FileOps,
+    pub trash: &'a dyn Trash,
+    /// Windows' Controlled Folder Access is on (the Permissions port).
+    pub controlled_folder_access: bool,
+}
+
+impl std::fmt::Debug for ApplyPorts<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ApplyPorts")
+            .field("controlled_folder_access", &self.controlled_folder_access)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The Source of an indexed Item: how an operation refers to a file (`identity` to find it again,
+/// `content` to see it changed).
+pub fn source_of(item: &Item) -> Source {
+    Source {
+        identity: item.identity.clone(),
+        kind: item.kind,
+        content: item.content.clone(),
+    }
+}
+
+/// The operations of a cleanup: every item to the Trash. Items inside another selected folder are
+/// left out (the folder takes them along, and a second operation would fail), and so are repeats.
+pub fn trash_operations(items: &[Item]) -> Vec<Operation> {
+    let mut sources: Vec<Source> = items.iter().map(source_of).collect();
+    sources.sort_by(|a, b| a.path().cmp(b.path()));
+    sources.dedup_by(|b, a| a.path() == b.path());
+    let mut kept: Vec<Source> = Vec::with_capacity(sources.len());
+    for source in sources {
+        // Sorted by path, so a folder comes before what is inside it.
+        let inside = kept.last().is_some_and(|folder| {
+            folder.kind == kipple_core::item::ItemKind::Dir
+                && source.path().starts_with(folder.path())
+        });
+        if !inside {
+            kept.push(source);
+        }
+    }
+    kept.into_iter()
+        .map(|target| Operation::Trash { target })
+        .collect()
+}
+
+pub struct PlanStore<'a> {
+    db: &'a mut StateDb,
+    clock: Box<dyn Fn() -> Timestamp + 'a>,
+    ids: Box<dyn Fn() -> PlanId + 'a>,
+}
+
+impl std::fmt::Debug for PlanStore<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanStore").finish_non_exhaustive()
+    }
+}
+
+fn random_id() -> PlanId {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the OS random source is available");
+    PlanId(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn to_row(plan: &Plan, status: PlanStatus) -> PlanRow {
+    PlanRow {
+        id: plan.id.0.clone(),
+        kind: plan.kind,
+        created_at: plan.created_at,
+        expires_at: plan.expires_at,
+        ops_json: serde_json::to_string(&plan.operations).expect("operations serialize"),
+        issues_json: serde_json::to_string(&plan.issues).expect("issues serialize"),
+        validated_at: plan.validated_at,
+        status,
+    }
+}
+
+fn body_of(plan: &Plan) -> PlanBody {
+    PlanBody::of(&to_row(plan, PlanStatus::Open))
+}
+
+fn from_row(row: PlanRow) -> Result<StoredPlan, PlanError> {
+    let operations: Vec<Operation> =
+        serde_json::from_str(&row.ops_json).map_err(|_| PlanError::Corrupt)?;
+    let issues: Vec<Issue> =
+        serde_json::from_str(&row.issues_json).map_err(|_| PlanError::Corrupt)?;
+    Ok(StoredPlan {
+        status: row.status,
+        plan: Plan {
+            id: PlanId(row.id),
+            kind: row.kind,
+            created_at: row.created_at,
+            expires_at: row.expires_at,
+            operations,
+            issues,
+            validated_at: row.validated_at,
+        },
+    })
+}
+
+impl<'a> PlanStore<'a> {
+    pub fn new(db: &'a mut StateDb) -> Self {
+        Self {
+            db,
+            clock: Box::new(|| Timestamp::from_system_time(SystemTime::now())),
+            ids: Box::new(random_id),
+        }
+    }
+
+    pub fn with_clock(mut self, clock: impl Fn() -> Timestamp + 'a) -> Self {
+        self.clock = Box::new(clock);
+        self
+    }
+
+    /// Where plan IDs come from (tests make them predictable).
+    pub fn with_ids(mut self, ids: impl Fn() -> PlanId + 'a) -> Self {
+        self.ids = Box::new(ids);
+        self
+    }
+
+    fn now(&self) -> Timestamp {
+        (self.clock)()
+    }
+
+    /// Makes a plan of `operations`, validates it against `facts` and stores it. Housekeeping
+    /// happens here too: open plans past their time become `expired`, old closed ones are pruned.
+    /// The planners call this and nothing else.
+    pub fn build(
+        &mut self,
+        kind: PlanKind,
+        operations: Vec<Operation>,
+        facts: &dyn Facts,
+    ) -> Result<Plan, PlanError> {
+        if operations.is_empty() {
+            return Err(PlanError::Empty);
+        }
+        let now = self.now();
+        self.db.expire_plans(now)?;
+        self.db.prune_plans(Timestamp(now.0 - CLOSED_PLAN_KEEP))?;
+        let plan = Plan::new(
+            (self.ids)(),
+            kind,
+            now,
+            Timestamp(now.0.saturating_add(PLAN_TTL)),
+            operations,
+        );
+        let plan = revalidate(plan, facts, now);
+        self.db.put_plan(&to_row(&plan, PlanStatus::Open))?;
+        Ok(plan)
+    }
+
+    /// The plan as stored. A plan that is open but past its time is marked `expired` and refused.
+    pub fn get(&mut self, id: &PlanId) -> Result<StoredPlan, PlanError> {
+        let row = self.db.plan(&id.0)?.ok_or(PlanError::NotFound)?;
+        let stored = from_row(row)?;
+        if stored.status == PlanStatus::Open && stored.plan.is_expired(self.now()) {
+            self.db.set_open_plan_status(&id.0, PlanStatus::Expired)?;
+            return Err(PlanError::Expired);
+        }
+        if stored.status == PlanStatus::Expired {
+            return Err(PlanError::Expired);
+        }
+        Ok(stored)
+    }
+
+    /// Drops an open plan. Discarding one that is already discarded is fine (a double click).
+    pub fn discard(&mut self, id: &PlanId) -> Result<(), PlanError> {
+        let row = self.db.plan(&id.0)?.ok_or(PlanError::NotFound)?;
+        match row.status {
+            PlanStatus::Discarded => Ok(()),
+            PlanStatus::Applied => Err(PlanError::NotOpen),
+            PlanStatus::Expired => Err(PlanError::Expired),
+            PlanStatus::Open => {
+                self.db.set_open_plan_status(&id.0, PlanStatus::Discarded)?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Applies a stored plan: resolutions into the plan, re-validation against the file system
+    /// as it is now, then the Executor. `events` gets the Executor's throttled progress.
+    ///
+    /// The plan is claimed first (`open` to `applied`, atomically): a second apply of the same
+    /// plan, on this or another connection, is [`PlanError::NotOpen`]. If the Executor refuses it
+    /// before changing anything (it needs confirmation, or the policy forbids it), the plan is
+    /// open again as the user left it.
+    pub fn apply(
+        &mut self,
+        id: &PlanId,
+        resolutions: &Resolutions,
+        consent: Consent,
+        ports: ApplyPorts<'_>,
+        events: impl FnMut(ApplyEvent),
+    ) -> Result<BatchReport, PlanError> {
+        let stored = self.get(id)?;
+        if stored.status != PlanStatus::Open {
+            return Err(PlanError::NotOpen);
+        }
+        let original = body_of(&stored.plan);
+        let now = self.now();
+
+        // Against the file system now, so the conflicts are the ones that are there now.
+        let fresh = revalidate(stored.plan, ports.facts, now);
+        let operations = apply_resolutions(&fresh, resolutions, ports.facts)?;
+        if operations.is_empty() {
+            return Err(PlanError::Empty);
+        }
+        let plan = revalidate(
+            Plan {
+                operations,
+                ..fresh
+            },
+            ports.facts,
+            now,
+        );
+
+        if !self.db.claim_plan(&id.0, &body_of(&plan))? {
+            return Err(PlanError::NotOpen);
+        }
+        let request = ApplyRequest {
+            policy: if plan.kind == PlanKind::Rule {
+                ApplyPolicy::rule()
+            } else {
+                ApplyPolicy::manual()
+            },
+            source_ref: None,
+            confirmed: consent.confirmed,
+            permanent_delete_consent: consent.delete_permanently,
+        };
+        let result = Executor::new(
+            self.db,
+            ports.facts,
+            ports.volumes,
+            ports.files,
+            ports.trash,
+        )
+        .with_clock(&self.clock)
+        .with_controlled_folder_access(ports.controlled_folder_access)
+        .on_event(events)
+        .apply(&plan, &request);
+
+        match result {
+            Ok(report) => Ok(report),
+            Err(
+                refused @ (ExecutorError::NeedsConfirmation { .. }
+                | ExecutorError::PolicyExceeded { .. }
+                | ExecutorError::Expired),
+            ) => {
+                // Nothing was written: the user can still decide.
+                self.db.release_plan(&id.0, &original)?;
+                Err(match refused {
+                    ExecutorError::NeedsConfirmation { ops, bytes } => {
+                        PlanError::NeedsConfirmation { ops, bytes }
+                    }
+                    ExecutorError::PolicyExceeded { ops, bytes } => {
+                        PlanError::PolicyExceeded { ops, bytes }
+                    }
+                    _ => PlanError::Expired,
+                })
+            }
+            Err(ExecutorError::State(e)) => Err(PlanError::State(e)),
+            Err(ExecutorError::Crashed) => Err(PlanError::Crashed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

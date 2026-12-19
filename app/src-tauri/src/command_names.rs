@@ -25,4 +25,8 @@ const COMMAND_NAMES: &[&str] = &[
     "items_open",
     "items_reveal",
     "rename_preview",
+    "plans_trash",
+    "plans_get",
+    "plans_discard",
+    "plans_apply",
 ];

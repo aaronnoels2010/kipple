@@ -1,0 +1,801 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Plans (K-4.4): `plans_trash`, `plans_get`, `plans_discard` and `plans_apply`, and the
+//! `BatchProgress` event. A plan never leaves Rust: the UI gets a summary (names, sizes, issue
+//! codes) and an opaque plan token, and sends back that token, Item IDs, conflict resolutions
+//! and the user's consent, never a path (ADR-0007). The plan store, the Validator and the
+//! Executor are in `kipple-engine`; this is the wiring.
+//!
+//! **For later planners** (rename K-6.2, move K-7.1, tidy, rules): turn Item IDs into Items with
+//! [`checked_item`], make the operations, and call [`PlansState::build`] with a [`PlanKind`]. The
+//! summary, apply, resolutions, consent, progress events and expiry come with it.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use kipple_core::journal::ErrorCode;
+use kipple_core::location::Location;
+use kipple_core::plan::{ConflictResolution, Issue, IssueParam, Operation, Plan, PlanId, PlanKind};
+use kipple_engine::executor::{ApplyEvent, BatchReport};
+use kipple_engine::plans::{
+    ApplyPorts, Consent, PlanError, PlanStore, Resolutions, trash_operations,
+};
+use kipple_engine::platform_facts::{PlatformFacts, Ports};
+use kipple_index::StateDb;
+use kipple_platform::{
+    FileOps, NativeFileOps, NativePlaceholders, NativeSyncRoots, NativeTrash, NativeVolumes, Os,
+    Placeholders, ProtectedPaths, SyncRoots, Trash, Volumes,
+};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, Manager};
+use tauri_specta::Event;
+
+use crate::ipc::{Coded, Param};
+use crate::item_access::checked_item;
+use crate::items::Browse;
+use crate::locations::LocationsState;
+
+/// What the UI sees of an Operation: which one, on what, for how big. Names only, never a path.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct OperationView {
+    pub index: u32,
+    /// `move`, `rename`, `trash`, `create_dir` or `remove_empty_dir`.
+    pub op: String,
+    /// The file name of what the operation acts on (or creates).
+    pub name: String,
+    /// In bytes (`f64`: specta has no 64-bit integers). Zero for folders.
+    pub size: f64,
+    /// The name it ends up with, for a move or rename.
+    pub new_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct IssueView {
+    /// The operation's index; `None` for a notice about the whole plan.
+    pub operation: Option<u32>,
+    /// `issue.<code>` in `locales/`.
+    pub code: String,
+    /// `info`, `warning` or `blocking`.
+    pub severity: String,
+    pub params: BTreeMap<String, Param>,
+}
+
+/// An Item left out of a plan, and why (`item_offline`, `item_missing`…).
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct SkippedItem {
+    pub item_id: u32,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct PlanView {
+    /// An opaque token. Send it back to `plans_get`, `plans_apply` or `plans_discard`.
+    pub id: String,
+    /// `cleanup`, `rename`, `move`…
+    pub kind: String,
+    /// Milliseconds since the epoch: after this the plan can't be applied.
+    pub expires_at: f64,
+    pub operations: Vec<OperationView>,
+    pub issues: Vec<IssueView>,
+    pub skipped: Vec<SkippedItem>,
+    /// What the operations act on, in bytes.
+    pub bytes: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct ErrorCount {
+    /// `apply.error.<code>` in `locales/`.
+    pub code: String,
+    pub count: f64,
+}
+
+/// How a batch ended, counted by operation.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct BatchReportView {
+    pub batch_id: f64,
+    /// `completed` or `partial`.
+    pub status: String,
+    pub ops_total: f64,
+    pub done: f64,
+    pub skipped: f64,
+    pub failed: f64,
+    /// Trashed, but where is unknown: Finder or Explorer's Put Back is the way.
+    pub unknown: f64,
+    pub bytes_done: f64,
+    pub errors: Vec<ErrorCount>,
+}
+
+/// One answer to a conflict: for one operation, or for all of them (`operation: None`).
+#[derive(Debug, Clone, PartialEq, Deserialize, Type)]
+pub struct ResolutionChoice {
+    pub operation: Option<u32>,
+    /// `keep_both`, `replace` or `skip`.
+    pub resolution: String,
+}
+
+/// What the user agreed to. The numbers are what they typed, checked in Rust.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Type)]
+pub struct ConsentChoice {
+    /// Yes to a plan bigger than the apply policy allows.
+    pub confirmed: bool,
+    /// The N of "delete N permanently" for volumes without a Trash.
+    pub delete_permanently: Option<u32>,
+}
+
+/// Sent while a plan is applied, at most 10 times a second, and once more when it ends.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct BatchProgress {
+    pub batch_id: f64,
+    pub ops_done: f64,
+    pub ops_total: f64,
+    pub bytes_done: f64,
+    pub bytes_total: f64,
+    /// The last event of the batch.
+    pub finished: bool,
+}
+
+fn f(n: usize) -> f64 {
+    n as f64
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+fn operation_view(index: usize, operation: &Operation) -> OperationView {
+    let (name, new_name) = match operation {
+        Operation::Move { from, to } => (name_of(from.path()), Some(name_of(to))),
+        Operation::Rename { from, new_name } => (name_of(from.path()), Some(new_name.clone())),
+        Operation::Trash { target } => (name_of(target.path()), None),
+        Operation::CreateDir { path } | Operation::RemoveEmptyDir { path } => (name_of(path), None),
+    };
+    OperationView {
+        index: u32::try_from(index).unwrap_or(u32::MAX),
+        op: operation.kind().code().to_string(),
+        name,
+        size: operation
+            .source()
+            .filter(|s| s.kind != kipple_core::item::ItemKind::Dir)
+            .map_or(0.0, |s| s.content.size as f64),
+        new_name,
+    }
+}
+
+fn issue_view(issue: &Issue) -> IssueView {
+    IssueView {
+        operation: issue
+            .operation
+            .map(|i| u32::try_from(i).unwrap_or(u32::MAX)),
+        code: issue.code().to_string(),
+        severity: issue.severity().code().to_string(),
+        params: issue
+            .params()
+            .into_iter()
+            .map(|(key, value)| {
+                let value = match value {
+                    IssueParam::Text(t) => Param::Text(t),
+                    IssueParam::Number(n) => Param::Number(n as f64),
+                    IssueParam::Bool(b) => Param::Bool(b),
+                };
+                (key.to_string(), value)
+            })
+            .collect(),
+    }
+}
+
+fn plan_view(plan: &Plan, skipped: Vec<SkippedItem>) -> PlanView {
+    PlanView {
+        id: plan.id.0.clone(),
+        kind: plan.kind.code().to_string(),
+        expires_at: plan.expires_at.0 as f64 / 1_000_000.0,
+        operations: plan
+            .operations
+            .iter()
+            .enumerate()
+            .map(|(i, op)| operation_view(i, op))
+            .collect(),
+        issues: plan.issues.iter().map(issue_view).collect(),
+        skipped,
+        bytes: plan
+            .operations
+            .iter()
+            .filter_map(Operation::source)
+            .filter(|s| s.kind != kipple_core::item::ItemKind::Dir)
+            .map(|s| s.content.size as f64)
+            .sum(),
+    }
+}
+
+fn report_view(report: &BatchReport) -> BatchReportView {
+    BatchReportView {
+        batch_id: report.batch.0 as f64,
+        status: report.status.code().to_string(),
+        ops_total: f(report.ops_total),
+        done: f(report.done),
+        skipped: f(report.skipped),
+        failed: f(report.failed),
+        unknown: f(report.unknown),
+        bytes_done: report.bytes_done as f64,
+        errors: report
+            .errors
+            .iter()
+            .map(|(code, count): &(ErrorCode, usize)| ErrorCount {
+                code: code.code().to_string(),
+                count: f(*count),
+            })
+            .collect(),
+    }
+}
+
+fn progress_event(event: &ApplyEvent) -> BatchProgress {
+    match event {
+        ApplyEvent::Progress(p) => BatchProgress {
+            batch_id: p.batch.0 as f64,
+            ops_done: f(p.ops_done),
+            ops_total: f(p.ops_total),
+            bytes_done: p.bytes_done as f64,
+            bytes_total: p.bytes_total as f64,
+            finished: false,
+        },
+        ApplyEvent::Finished(r) => BatchProgress {
+            batch_id: r.batch.0 as f64,
+            ops_done: f(r.done + r.skipped + r.failed + r.unknown),
+            ops_total: f(r.ops_total),
+            bytes_done: r.bytes_done as f64,
+            bytes_total: r.bytes_done as f64,
+            finished: true,
+        },
+    }
+}
+
+/// Plan errors as the UI sees them: a code, and the numbers a confirmation dialog needs.
+fn coded(error: &PlanError) -> Coded {
+    if let PlanError::State(e) = error {
+        tracing::error!(error = %e, "state.db failed");
+    }
+    let mut out = Coded::new(error.code());
+    if let PlanError::NeedsConfirmation { ops, bytes } | PlanError::PolicyExceeded { ops, bytes } =
+        error
+    {
+        out.params.insert("ops".into(), Param::Number(f(*ops)));
+        out.params
+            .insert("bytes".into(), Param::Number(*bytes as f64));
+    }
+    out
+}
+
+fn parse_resolutions(choices: &[ResolutionChoice]) -> Result<Resolutions, Coded> {
+    let mut resolutions = Resolutions::default();
+    for choice in choices {
+        let resolution = ConflictResolution::from_code(&choice.resolution)
+            .ok_or_else(|| Coded::new("resolution_invalid"))?;
+        match choice.operation {
+            Some(index) => {
+                resolutions.by_operation.insert(index as usize, resolution);
+            }
+            None => resolutions.default = Some(resolution),
+        }
+    }
+    Ok(resolutions)
+}
+
+/// The ports plans read and act through: the real ones in the app, fakes in tests.
+pub struct Machine {
+    pub os: Os,
+    pub protected: ProtectedPaths,
+    pub volumes: Box<dyn Volumes>,
+    pub files: Box<dyn FileOps>,
+    pub placeholders: Box<dyn Placeholders>,
+    pub sync_roots: Box<dyn SyncRoots>,
+    pub trash: Box<dyn Trash>,
+}
+
+pub struct PlansState {
+    /// `state.db`. Each call opens its own connection: an apply must not hold up `plans_get`.
+    state: PathBuf,
+    machine: Machine,
+}
+
+impl std::fmt::Debug for PlansState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlansState").finish_non_exhaustive()
+    }
+}
+
+impl PlansState {
+    pub fn from_app(
+        app: &AppHandle,
+        locations: &LocationsState,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let home = app.path().home_dir()?;
+        let state = locations.index_path().with_file_name("state.db");
+        // Open (and migrate) it now, so a problem shows at start and not at the first apply.
+        StateDb::open(&state)?;
+        Ok(Self::new(
+            state,
+            Machine {
+                os: Os::current(),
+                protected: locations.protected().clone(),
+                volumes: Box::new(NativeVolumes::new(home.clone())),
+                files: Box::new(NativeFileOps),
+                placeholders: Box::new(NativePlaceholders),
+                sync_roots: Box::new(NativeSyncRoots::new(home.clone())),
+                trash: Box::new(NativeTrash::new(home)),
+            },
+        ))
+    }
+
+    pub fn new(state: PathBuf, machine: Machine) -> Self {
+        Self { state, machine }
+    }
+
+    fn db(&self) -> Result<StateDb, Coded> {
+        StateDb::open(&self.state).map_err(|e| {
+            tracing::error!(error = %e, "can't open state.db");
+            Coded::new("state_unavailable")
+        })
+    }
+
+    fn facts<'a>(&'a self, locations: &[Location]) -> PlatformFacts<'a> {
+        let m = &self.machine;
+        PlatformFacts::new(
+            m.os,
+            Ports {
+                volumes: &*m.volumes,
+                files: &*m.files,
+                placeholders: &*m.placeholders,
+                trash: &*m.trash,
+                protected: &m.protected,
+            },
+            locations.to_vec(),
+            m.sync_roots.sync_roots().unwrap_or_default(),
+        )
+    }
+
+    /// Makes, validates and stores a plan of `operations`: what every planner calls.
+    pub fn build(
+        &self,
+        kind: PlanKind,
+        operations: Vec<Operation>,
+        locations: &[Location],
+        skipped: Vec<SkippedItem>,
+    ) -> Result<PlanView, Coded> {
+        let mut db = self.db()?;
+        let facts = self.facts(locations);
+        let plan = PlanStore::new(&mut db)
+            .build(kind, operations, &facts)
+            .map_err(|e| coded(&e))?;
+        Ok(plan_view(&plan, skipped))
+    }
+
+    /// A cleanup plan: the Items to the Trash. An Item that can't be acted on (offline, gone) is
+    /// left out and reported in `skipped`.
+    pub fn trash(
+        &self,
+        browse: &Browse,
+        locations: &[Location],
+        item_ids: &[u32],
+    ) -> Result<PlanView, Coded> {
+        let mut items = Vec::new();
+        let mut skipped = Vec::new();
+        for &id in item_ids {
+            match checked_item(browse, locations, id) {
+                Ok(item) => items.push(item),
+                Err(e) => skipped.push(SkippedItem {
+                    item_id: id,
+                    code: e.code,
+                }),
+            }
+        }
+        if items.is_empty() {
+            return Err(Coded::new("plan_empty"));
+        }
+        self.build(
+            PlanKind::Cleanup,
+            trash_operations(&items),
+            locations,
+            skipped,
+        )
+    }
+
+    pub fn get(&self, id: &str) -> Result<PlanView, Coded> {
+        let mut db = self.db()?;
+        let stored = PlanStore::new(&mut db)
+            .get(&PlanId(id.to_string()))
+            .map_err(|e| coded(&e))?;
+        Ok(plan_view(&stored.plan, Vec::new()))
+    }
+
+    pub fn discard(&self, id: &str) -> Result<(), Coded> {
+        let mut db = self.db()?;
+        PlanStore::new(&mut db)
+            .discard(&PlanId(id.to_string()))
+            .map_err(|e| coded(&e))
+    }
+
+    /// Applies a plan. Runs the Executor on the calling thread: call it off the main thread.
+    pub fn apply(
+        &self,
+        id: &str,
+        choices: &[ResolutionChoice],
+        consent: &ConsentChoice,
+        locations: &[Location],
+        mut on_progress: impl FnMut(BatchProgress),
+    ) -> Result<(BatchReportView, Plan), Coded> {
+        let resolutions = parse_resolutions(choices)?;
+        let consent = Consent {
+            confirmed: consent.confirmed,
+            delete_permanently: consent.delete_permanently.map(|n| n as usize),
+        };
+        let mut db = self.db()?;
+        let facts = self.facts(locations);
+        let m = &self.machine;
+        let ports = ApplyPorts {
+            facts: &facts,
+            volumes: &*m.volumes,
+            files: &*m.files,
+            trash: &*m.trash,
+            // No Permissions port yet (K-4.5 note): a refused write is reported as `io`.
+            controlled_folder_access: false,
+        };
+        let mut store = PlanStore::new(&mut db);
+        let report = store
+            .apply(&PlanId(id.to_string()), &resolutions, consent, ports, |e| {
+                on_progress(progress_event(&e));
+            })
+            .map_err(|e| coded(&e))?;
+        // What ran is the stored plan (resolutions applied).
+        let plan = store
+            .get(&PlanId(id.to_string()))
+            .map(|stored| stored.plan)
+            .map_err(|e| coded(&e))?;
+        Ok((report_view(&report), plan))
+    }
+}
+
+/// Makes a cleanup plan that moves the Items to the Trash.
+#[tauri::command]
+#[specta::specta]
+pub async fn plans_trash(app: AppHandle, item_ids: Vec<u32>) -> Result<PlanView, Coded> {
+    blocking(move || {
+        let locations = app.state::<LocationsState>().locations();
+        app.state::<PlansState>()
+            .trash(&app.state::<Browse>(), &locations, &item_ids)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn plans_get(app: AppHandle, plan_id: String) -> Result<PlanView, Coded> {
+    blocking(move || app.state::<PlansState>().get(&plan_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn plans_discard(app: AppHandle, plan_id: String) -> Result<(), Coded> {
+    blocking(move || app.state::<PlansState>().discard(&plan_id)).await
+}
+
+/// Applies a plan off the main thread, sending `BatchProgress` as it goes. Afterwards the
+/// Locations it touched are rescanned, so Browse shows what happened.
+#[tauri::command]
+#[specta::specta]
+pub async fn plans_apply(
+    app: AppHandle,
+    plan_id: String,
+    resolutions: Vec<ResolutionChoice>,
+    consent: Option<ConsentChoice>,
+) -> Result<BatchReportView, Coded> {
+    blocking(move || {
+        let locations = app.state::<LocationsState>().locations();
+        let emitter = app.clone();
+        let (report, plan) = app.state::<PlansState>().apply(
+            &plan_id,
+            &resolutions,
+            &consent.unwrap_or_default(),
+            &locations,
+            move |progress| {
+                let _ = progress.emit(&emitter);
+            },
+        )?;
+        rescan_touched(&app, &locations, &plan);
+        Ok(report)
+    })
+    .await
+}
+
+/// Queues a scan of every Location a plan acted in. The index is a cache of the disk.
+fn rescan_touched(app: &AppHandle, locations: &[Location], plan: &Plan) {
+    let touched: Vec<Location> = locations
+        .iter()
+        .filter(|l| {
+            plan.operations.iter().any(|op| {
+                op.vacates().is_some_and(|p| l.contains(p))
+                    || op.destination().is_some_and(|p| l.contains(&p))
+            })
+        })
+        .cloned()
+        .collect();
+    app.state::<crate::scans::Scans>().start(&touched);
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Coded> + Send + 'static,
+) -> Result<T, Coded> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "a plan task panicked");
+            Coded::new("plan_task_failed")
+        })?
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_methods)] // test fixtures make real files
+mod tests {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    use kipple_core::category::TypeCategory;
+    use kipple_core::identity::{ContentStamp, Identity, VolumeId};
+    use kipple_core::item::{Item, ItemKind};
+    use kipple_core::location::{
+        LocationId, LocationKind, StorageKind, TrashSupport, UserFolder, VolumeCaps,
+    };
+    use kipple_core::time::Timestamp;
+    use kipple_index::IndexDb;
+    use kipple_platform::fake::{FakePlaceholders, FakeSyncRoots, FakeVolumes};
+    use kipple_platform::{EntryKind, FakeTrash};
+
+    use super::*;
+
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        root: PathBuf,
+        browse: Browse,
+        locations: Vec<Location>,
+        plans: PlansState,
+        ids: Vec<u32>,
+    }
+
+    fn caps() -> VolumeCaps {
+        VolumeCaps {
+            trash: TrashSupport::Yes,
+            case_sensitive: true,
+            stable_file_ids: true,
+            storage: StorageKind::Ssd,
+        }
+    }
+
+    fn location(root: &Path, online: bool) -> Location {
+        Location {
+            id: LocationId(1),
+            path: root.into(),
+            kind: LocationKind::UserFolder(UserFolder::Downloads),
+            enabled: true,
+            volume: VolumeId("v".into()),
+            online,
+            last_seen_online: None,
+            caps: caps(),
+            in_sync_root: false,
+        }
+    }
+
+    /// Files `names` really exist in a Location and the index knows them; `ids` are their Item IDs.
+    fn fixture(names: &[&str]) -> Fixture {
+        let dir = tempfile::tempdir().unwrap();
+        let base = kipple_platform::canonical(dir.path()).unwrap();
+        let root = base.join("loc");
+        std::fs::create_dir(&root).unwrap();
+        let index = base.join("index.db");
+        let loc = location(&root, true);
+        let mut db = IndexDb::open(&index).unwrap();
+        db.put_location(&loc).unwrap();
+        let items: Vec<_> = names
+            .iter()
+            .map(|name| {
+                let path = root.join(name);
+                std::fs::write(&path, format!("content of {name}")).unwrap();
+                let stat = NativeFileOps.stat(&path).unwrap();
+                assert_eq!(stat.kind, EntryKind::File);
+                Item {
+                    id: None,
+                    location: LocationId(1),
+                    kind: ItemKind::File,
+                    category: TypeCategory::of(ItemKind::File, name, false),
+                    identity: Identity {
+                        volume: VolumeId("v".into()),
+                        file: stat.file_id,
+                        path,
+                    },
+                    content: ContentStamp {
+                        size: stat.size,
+                        modified: stat.modified,
+                        changed: stat.changed,
+                        hash: None,
+                    },
+                    created: None,
+                    is_hidden: false,
+                    is_placeholder: false,
+                    is_screenshot: false,
+                    is_os_metadata: false,
+                }
+            })
+            .collect();
+        let stored = db.upsert_items(&items, Timestamp(1)).unwrap();
+        let volumes = Arc::new(FakeVolumes::single("v", root.clone(), caps()));
+        let machine = Machine {
+            os: Os::current(),
+            protected: ProtectedPaths::for_os(Os::Linux, &base, Path::new("/"), &[]),
+            volumes: Box::new((*volumes).clone()),
+            files: Box::new(NativeFileOps),
+            placeholders: Box::new(FakePlaceholders::default()),
+            sync_roots: Box::new(FakeSyncRoots::default()),
+            trash: Box::new(FakeTrash::in_dir(
+                base.join("trash"),
+                volumes,
+                Os::current(),
+            )),
+        };
+        Fixture {
+            browse: Browse::new(index),
+            locations: vec![loc],
+            plans: PlansState::new(base.join("state.db"), machine),
+            ids: stored
+                .iter()
+                .map(|id| u32::try_from(id.0).unwrap())
+                .collect(),
+            root,
+            _dir: dir,
+        }
+    }
+
+    #[test]
+    fn a_trash_plan_is_made_from_item_ids_and_shows_names_not_paths() {
+        let f = fixture(&["a.txt", "b.txt"]);
+        let view = f.plans.trash(&f.browse, &f.locations, &f.ids).unwrap();
+        assert_eq!(view.kind, "cleanup");
+        let names: Vec<_> = view.operations.iter().map(|o| o.name.as_str()).collect();
+        assert_eq!(names, ["a.txt", "b.txt"]);
+        assert!(
+            view.operations
+                .iter()
+                .all(|o| o.op == "trash" && o.size > 0.0)
+        );
+        assert_eq!(view.id.len(), 32, "an opaque token, not a counter");
+
+        let json = serde_json::to_string(&view).unwrap();
+        assert!(
+            !json.contains(f.root.to_str().unwrap()),
+            "no path reaches the UI: {json}"
+        );
+    }
+
+    #[test]
+    fn items_that_cannot_be_acted_on_are_left_out_with_a_code() {
+        let mut f = fixture(&["a.txt", "b.txt"]);
+        std::fs::remove_file(f.root.join("b.txt")).unwrap();
+        let view = f.plans.trash(&f.browse, &f.locations, &f.ids).unwrap();
+        assert_eq!(view.operations.len(), 1);
+        assert_eq!(
+            view.skipped,
+            vec![SkippedItem {
+                item_id: f.ids[1],
+                code: "item_missing".into()
+            }]
+        );
+
+        // An unknown ID is refused too; with nothing left there is no plan.
+        let none = f.plans.trash(&f.browse, &f.locations, &[9999]).unwrap_err();
+        assert_eq!(none.code, "plan_empty");
+        f.locations[0] = location(&f.root, false);
+        let offline = f.plans.trash(&f.browse, &f.locations, &f.ids).unwrap_err();
+        assert_eq!(offline.code, "plan_empty");
+    }
+
+    #[test]
+    fn apply_trashes_the_files_reports_and_sends_progress() {
+        let f = fixture(&["a.txt", "b.txt", "keep.txt"]);
+        let view = f.plans.trash(&f.browse, &f.locations, &f.ids[..2]).unwrap();
+        let events = Mutex::new(Vec::new());
+        let (report, plan) = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |e| events.lock().unwrap().push(e),
+            )
+            .unwrap();
+        assert_eq!((report.status.as_str(), report.done), ("completed", 2.0));
+        assert!(!f.root.join("a.txt").exists() && !f.root.join("b.txt").exists());
+        assert!(f.root.join("keep.txt").exists());
+        assert_eq!(plan.operations.len(), 2);
+        let events = events.into_inner().unwrap();
+        assert!(events.last().is_some_and(|e| e.finished));
+        assert!(events.iter().all(|e| e.ops_total == 2.0));
+
+        // The plan token works once.
+        let again = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap_err();
+        assert_eq!(again.code, "plan_not_open");
+    }
+
+    #[test]
+    fn get_and_discard_work_by_token_and_unknown_tokens_are_refused() {
+        let f = fixture(&["a.txt"]);
+        let made = f.plans.trash(&f.browse, &f.locations, &f.ids).unwrap();
+        assert_eq!(f.plans.get(&made.id).unwrap().operations, made.operations);
+        f.plans.discard(&made.id).unwrap();
+        let applied = f
+            .plans
+            .apply(
+                &made.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap_err();
+        assert_eq!(applied.code, "plan_not_open");
+        assert!(f.root.join("a.txt").exists());
+        assert_eq!(f.plans.get("1").unwrap_err().code, "plan_not_found");
+        assert_eq!(f.plans.discard("2").unwrap_err().code, "plan_not_found");
+    }
+
+    #[test]
+    fn a_file_changed_after_the_dry_run_is_not_trashed() {
+        let f = fixture(&["a.txt"]);
+        let view = f.plans.trash(&f.browse, &f.locations, &f.ids).unwrap();
+        std::fs::write(f.root.join("a.txt"), "edited, and a different length").unwrap();
+        let (report, _) = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(report.status, "partial");
+        assert_eq!(report.errors[0].code, "content_changed");
+        assert!(f.root.join("a.txt").exists());
+    }
+
+    #[test]
+    fn resolutions_are_parsed_from_codes() {
+        let one = |operation, resolution: &str| ResolutionChoice {
+            operation,
+            resolution: resolution.into(),
+        };
+        let parsed = parse_resolutions(&[one(None, "skip"), one(Some(3), "keep_both")]).unwrap();
+        assert_eq!(parsed.default, Some(ConflictResolution::Skip));
+        assert_eq!(parsed.by_operation[&3], ConflictResolution::KeepBoth);
+        assert_eq!(
+            parse_resolutions(&[one(None, "obliterate")])
+                .unwrap_err()
+                .code,
+            "resolution_invalid"
+        );
+    }
+
+    #[test]
+    fn confirmation_errors_carry_the_numbers_the_dialog_needs() {
+        let coded = coded(&PlanError::NeedsConfirmation { ops: 101, bytes: 7 });
+        assert_eq!(coded.code, "plan_needs_confirmation");
+        assert_eq!(coded.params["ops"], Param::Number(101.0));
+        assert_eq!(coded.params["bytes"], Param::Number(7.0));
+    }
+}

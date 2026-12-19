@@ -30,6 +30,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use crate::ipc::Coded;
+use crate::item_access::check_in_location;
 use crate::items::Browse;
 use crate::locations::LocationsState;
 
@@ -150,19 +151,7 @@ fn resolve(browse: &Browse, locations: &[Location], id: u32) -> Result<Target, C
         .with(|db| db.item_detail(ItemId(i64::from(id))))?
         .ok_or_else(|| Coded::new("item_not_found"))?;
     let item = detail.item;
-    let location = locations
-        .iter()
-        .find(|l| l.id == item.location)
-        .ok_or_else(|| Coded::new("item_not_found"))?;
-    if !location.enabled || !location.online {
-        return Err(Coded::new("item_offline"));
-    }
-    if !location.contains(&item.path) {
-        return Err(Coded::new("item_outside_location"));
-    }
-    if std::fs::symlink_metadata(&item.path).is_err() {
-        return Err(Coded::new("item_missing"));
-    }
+    check_in_location(locations, item.location, &item.path)?;
     Ok(Target {
         item,
         mime: detail.mime,

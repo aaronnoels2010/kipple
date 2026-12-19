@@ -177,5 +177,19 @@
   "browse.sort.direction": "Descending order",
   "browse.sort.ascendingText": "ascending",
   "browse.sort.descendingText": "descending",
-  "browse.loading": "Loading files…"
+  "browse.loading": "Loading files…",
+  "plan.error.planNotFound": "This plan no longer exists. Make it again.",
+  "plan.error.planExpired": "This plan is too old to apply, because files may have changed. Make it again.",
+  "plan.error.planNotOpen": "This plan was already applied or discarded.",
+  "plan.error.planEmpty": "There is nothing to do for these files.",
+  "plan.error.planCorrupt": "Kipple couldn't read this plan. Make it again.",
+  "plan.error.resolutionUnsupported": "Replacing a file isn't available yet. Choose keep both or skip.",
+  "plan.error.resolutionNoFreeName": "Kipple couldn't find a free name for a file. Choose skip instead.",
+  "plan.error.resolutionInvalid": "That choice isn't one Kipple knows.",
+  "plan.error.planNeedsConfirmation": "This is a big change: {ops, number} {ops, plural, one {file} other {files}}. Confirm to continue.",
+  "plan.error.planPolicyExceeded": "This change is bigger than Kipple allows in one go.",
+  "plan.error.stateFailed": "Kipple couldn't save its history, so it changed nothing more.",
+  "plan.error.stateUnavailable": "Kipple's history file can't be opened.",
+  "plan.error.taskFailed": "Something went wrong while preparing this change.",
+  "plan.error.unknown": "Something went wrong with this plan."
 }

@@ -76,11 +76,26 @@ export const commands = {
 	 *  each. `utc_offset_minutes` is the UI's local time zone (minutes east of UTC), for date steps.
 	 */
 	renamePreview: (itemIds: number[], steps: StepView[], utcOffsetMinutes: number) => typedError<RenamePreview, Coded>(__TAURI_INVOKE("rename_preview", { itemIds, steps, utcOffsetMinutes })),
+	/**  Makes a cleanup plan that moves the Items to the Trash. */
+	plansTrash: (itemIds: number[]) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_trash", { itemIds })),
+	plansGet: (planId: string) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_get", { planId })),
+	plansDiscard: (planId: string) => typedError<null, Coded>(__TAURI_INVOKE("plans_discard", { planId })),
+	/**
+	 *  Applies a plan off the main thread, sending `BatchProgress` as it goes. Afterwards the
+	 *  Locations it touched are rescanned, so Browse shows what happened.
+	 */
+	plansApply: (planId: string, resolutions: ResolutionChoice[], consent: {
+	/**  Yes to a plan bigger than the apply policy allows. */
+	confirmed: boolean,
+	/**  The N of "delete N permanently" for volumes without a Trash. */
+	delete_permanently: number | null,
+} | null) => typedError<BatchReportView, Coded>(__TAURI_INVOKE("plans_apply", { planId, resolutions, consent })),
 };
 
 /** Events */
 export const events = {
 	appearanceChanged: makeEvent<AppearanceChanged>("appearance-changed"),
+	batchProgress: makeEvent<BatchProgress>("batch-progress"),
 	indexChanged: makeEvent<IndexChanged>("index-changed"),
 	locationOnlineChanged: makeEvent<LocationOnlineChanged>("location-online-changed"),
 	scanProgress: makeEvent<ScanProgress>("scan-progress"),
@@ -104,6 +119,32 @@ export type AppearanceChanged = {
 	appearance: Appearance,
 };
 
+/**  Sent while a plan is applied, at most 10 times a second, and once more when it ends. */
+export type BatchProgress = {
+	batch_id: number | null,
+	ops_done: number | null,
+	ops_total: number | null,
+	bytes_done: number | null,
+	bytes_total: number | null,
+	/**  The last event of the batch. */
+	finished: boolean,
+};
+
+/**  How a batch ended, counted by operation. */
+export type BatchReportView = {
+	batch_id: number | null,
+	/**  `completed` or `partial`. */
+	status: string,
+	ops_total: number | null,
+	done: number | null,
+	skipped: number | null,
+	failed: number | null,
+	/**  Trashed, but where is unknown: Finder or Explorer's Put Back is the way. */
+	unknown: number | null,
+	bytes_done: number | null,
+	errors: ErrorCount[],
+};
+
 export type CaseStyleView = "lower" | "upper" | "title" | "kebab" | "snake";
 
 /**
@@ -115,10 +156,24 @@ export type Coded = {
 	params: { [key in string]: Param },
 };
 
+/**  What the user agreed to. The numbers are what they typed, checked in Rust. */
+export type ConsentChoice = {
+	/**  Yes to a plan bigger than the apply policy allows. */
+	confirmed: boolean,
+	/**  The N of "delete N permanently" for volumes without a Trash. */
+	delete_permanently: number | null,
+};
+
 export type DateSourceView = "created" | "modified" | "exif_date";
 
 /**  The default user folders Kipple offers (FUNCTIONAL_PLAN §1). */
 export type DefaultFolder = "desktop" | "downloads" | "documents" | "pictures" | "music" | "videos";
+
+export type ErrorCount = {
+	/**  `apply.error.<code>` in `locales/`. */
+	code: string,
+	count: number | null,
+};
 
 /**
  *  Sent when scans changed what the index holds: browse lists refetch (throttled, since a
@@ -126,6 +181,16 @@ export type DefaultFolder = "desktop" | "downloads" | "documents" | "pictures" |
  */
 export type IndexChanged = {
 	location_ids: number[],
+};
+
+export type IssueView = {
+	/**  The operation's index; `None` for a notice about the whole plan. */
+	operation: number | null,
+	/**  `issue.<code>` in `locales/`. */
+	code: string,
+	/**  `info`, `warning` or `blocking`. */
+	severity: string,
+	params: { [key in string]: Param },
 };
 
 /**  Everything known about one Item, for the details pane. */
@@ -228,6 +293,19 @@ export type OpenOutcome = {
 	confirm: OpenConfirmation | null,
 };
 
+/**  What the UI sees of an Operation: which one, on what, for how big. Names only, never a path. */
+export type OperationView = {
+	index: number,
+	/**  `move`, `rename`, `trash`, `create_dir` or `remove_empty_dir`. */
+	op: string,
+	/**  The file name of what the operation acts on (or creates). */
+	name: string,
+	/**  In bytes (`f64`: specta has no 64-bit integers). Zero for folders. */
+	size: number | null,
+	/**  The name it ends up with, for a move or rename. */
+	new_name: string | null,
+};
+
 /**  One page of a list: the cursor of the previous page (as the backend gave it), and a size. */
 export type PageRequest = {
 	cursor: string | null,
@@ -240,6 +318,20 @@ export type PageRequest = {
  *  TypeScript type includes `null`. Only pass finite numbers.
  */
 export type Param = string | number | null | boolean;
+
+export type PlanView = {
+	/**  An opaque token. Send it back to `plans_get`, `plans_apply` or `plans_discard`. */
+	id: string,
+	/**  `cleanup`, `rename`, `move`… */
+	kind: string,
+	/**  Milliseconds since the epoch: after this the plan can't be applied. */
+	expires_at: number | null,
+	operations: OperationView[],
+	issues: IssueView[],
+	skipped: SkippedItem[],
+	/**  What the operations act on, in bytes. */
+	bytes: number | null,
+};
 
 export type PositionView = "start" | "end";
 
@@ -278,6 +370,13 @@ export type RenameRowView = {
 	issues: Coded[],
 };
 
+/**  One answer to a conflict: for one operation, or for all of them (`operation: None`). */
+export type ResolutionChoice = {
+	operation: number | null,
+	/**  `keep_both`, `replace` or `skip`. */
+	resolution: string,
+};
+
 export type ScanPhase = "queued" | "running" | "paused" | "done" | "cancelled" | "failed";
 
 /**  Sent whenever scans change state, and with progress at most 10 times a second. */
@@ -301,6 +400,12 @@ export type ScanView = {
 };
 
 export type ScopeView = "stem" | "extension" | "name";
+
+/**  An Item left out of a plan, and why (`item_offline`, `item_missing`…). */
+export type SkippedItem = {
+	item_id: number,
+	code: string,
+};
 
 export type SortField = "name" | "size" | "modified" | "last_used";
 
