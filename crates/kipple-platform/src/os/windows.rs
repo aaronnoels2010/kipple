@@ -646,7 +646,6 @@ const LNK_LIMIT: u64 = 1024 * 1024;
 
 impl LastUsed for NativeLastUsed {
     fn last_used_under(&self, root: &Path) -> PortResult<Vec<(PathBuf, LastUsedSignal)>> {
-        use std::io::Read;
         let Some(recent) = &self.recent else {
             return Ok(Vec::new());
         };
@@ -663,14 +662,8 @@ impl LastUsed for NativeLastUsed {
             let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
                 continue;
             };
-            let mut bytes = Vec::new();
-            if std::fs::File::open(&path)
-                .and_then(|file| file.take(LNK_LIMIT).read_to_end(&mut bytes))
-                .is_err()
-            {
-                continue;
-            }
-            let Some(target) = super::recent_files::lnk_target(&bytes)
+            let Some(target) = super::recent_files::read_capped(&path, LNK_LIMIT)
+                .and_then(|bytes| super::recent_files::lnk_target(&bytes))
                 .filter(|target| kipple_core::paths::is_within(root, target, false))
             else {
                 continue;

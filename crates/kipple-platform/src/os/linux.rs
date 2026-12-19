@@ -298,15 +298,10 @@ impl NativeLastUsed {
 /// The most read of one list: a list of 500 entries is a few hundred KiB.
 const LIST_LIMIT: u64 = 16 * 1024 * 1024;
 
+/// A list as text; a cut inside a multi-byte character costs that character, not the list.
 fn read_text(path: &Path) -> Option<String> {
-    use std::io::Read;
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .ok()?
-        .take(LIST_LIMIT)
-        .read_to_string(&mut text)
-        .ok()?;
-    Some(text)
+    let bytes = super::recent_files::read_capped(path, LIST_LIMIT)?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 impl LastUsed for NativeLastUsed {

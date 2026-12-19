@@ -24,14 +24,36 @@ impl Timestamp {
     pub const fn from_secs(secs: i64) -> Self {
         Self(secs.saturating_mul(1_000_000_000))
     }
-}
 
-impl Timestamp {
-    /// A UTC time as `2026-10-21T10:20:30Z` or with a fraction (`…30.123456Z`), the form XBEL
-    /// files use. `None` for anything else: other zones, other shapes, dates that can't be.
-    pub fn from_rfc3339_utc(text: &str) -> Option<Self> {
+    /// An RFC 3339 time such as `2026-10-21T10:20:30Z`, with an optional fraction
+    /// (`…30.123456Z`) and a zone: `Z` or an offset (`+02:00`), which is converted to UTC. `None`
+    /// for anything else: other shapes, dates that can't be.
+    pub fn from_rfc3339(text: &str) -> Option<Self> {
         let (date, rest) = text.split_once('T')?;
-        let time = rest.strip_suffix('Z')?;
+        let (time, offset_secs) = if let Some(time) = rest.strip_suffix('Z') {
+            (time, 0)
+        } else {
+            let at = rest
+                .len()
+                .checked_sub(6)
+                .filter(|&at| rest.is_char_boundary(at))?;
+            let (time, zone) = rest.split_at(at);
+            let sign = match zone.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let (h, m) = zone[1..].split_once(':')?;
+            let digits = |t: &str| t.len() == 2 && t.bytes().all(|b| b.is_ascii_digit());
+            if !digits(h) || !digits(m) {
+                return None;
+            }
+            let (h, m): (i64, i64) = (h.parse().ok()?, m.parse().ok()?);
+            if h > 23 || m > 59 {
+                return None;
+            }
+            (time, sign * (h * 3_600 + m * 60))
+        };
         let mut ymd = date.splitn(3, '-');
         let year: i64 = ymd.next()?.parse().ok()?;
         let month: u8 = ymd.next()?.parse().ok()?;
@@ -52,7 +74,8 @@ impl Timestamp {
         }
         // Nanoseconds: the first nine digits of the fraction.
         let nanos: i64 = format!("{fraction:0<9}")[..9].parse().ok()?;
-        let secs = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second;
+        let secs = days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second
+            - offset_secs;
         secs.checked_mul(1_000_000_000)?
             .checked_add(nanos)
             .map(Self)
@@ -113,7 +136,7 @@ mod tests {
 
     #[test]
     fn rfc3339_utc_times_parse_with_or_without_a_fraction() {
-        let t = Timestamp::from_rfc3339_utc;
+        let t = Timestamp::from_rfc3339;
         assert_eq!(t("1970-01-01T00:00:00Z"), Some(Timestamp(0)));
         assert_eq!(
             t("2026-05-06T05:08:09Z"),
@@ -128,11 +151,19 @@ mod tests {
             Some(Timestamp(1_709_208_000_123_456_789)),
             "more than nanoseconds are cut"
         );
+        assert_eq!(
+            t("2026-05-06T07:08:09+02:00"),
+            t("2026-05-06T05:08:09Z"),
+            "an offset is converted to UTC"
+        );
+        assert_eq!(t("2026-05-06T00:30:00-05:30"), t("2026-05-06T06:00:00Z"));
         for bad in [
             "",
             "2026-05-06",
             "2026-05-06T05:08:09",
-            "2026-05-06T05:08:09+02:00",
+            "2026-05-06T05:08:09+2:00",
+            "2026-05-06T05:08:09+24:00",
+            "2026-05-06T05:08:09 02:00",
             "2026-13-06T05:08:09Z",
             "2026-02-29T05:08:09Z",
             "2026-05-06T25:08:09Z",

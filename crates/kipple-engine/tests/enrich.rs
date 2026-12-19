@@ -18,7 +18,9 @@ use kipple_core::location::{
     Location, LocationId, LocationKind, StorageKind, TrashSupport, VolumeCaps,
 };
 use kipple_core::time::Timestamp;
-use kipple_engine::enrich::{BATCH, EnrichError, EnrichPorts, EnrichSummary, SLICE, enrich};
+use kipple_engine::enrich::{
+    BATCH, EnrichError, EnrichPorts, EnrichSummary, PassSignals, SLICE, enrich, enrich_in_pass,
+};
 use kipple_engine::jobs::JobError;
 use kipple_engine::scan::{Control, ScanOptions, ScanPorts, scan};
 use kipple_index::IndexDb;
@@ -1163,4 +1165,107 @@ fn on_a_case_insensitive_volume_a_signal_matches_whatever_the_case() {
         w.last_used("Report.pdf"),
         (Some(800), Some("recent_items".into()))
     );
+}
+
+/// A last-used port that counts its calls and takes `delay` to answer.
+struct SlowLastUsed {
+    inner: FakeLastUsed,
+    delay: std::time::Duration,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl kipple_platform::LastUsed for SlowLastUsed {
+    fn last_used_under(&self, root: &Path) -> PortResult<Vec<(PathBuf, LastUsedSignal)>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::thread::sleep(self.delay);
+        self.inner.last_used_under(root)
+    }
+}
+
+impl World {
+    /// One slice of a pass with `last_used` as the port and `signals` shared.
+    fn enrich_pass_slice(
+        &mut self,
+        last_used: &dyn kipple_platform::LastUsed,
+        signals: &PassSignals,
+        from: Option<ItemId>,
+    ) -> EnrichSummary {
+        let ports = EnrichPorts {
+            volumes: &self.volumes,
+            placeholders: &self.placeholders,
+            origins: &self.origins,
+            screenshots: &self.screenshots,
+            last_used,
+        };
+        enrich_in_pass(
+            &self.location,
+            from,
+            &mut self.index,
+            &ports,
+            &(),
+            Timestamp(2),
+            signals,
+        )
+        .unwrap()
+    }
+}
+
+#[test]
+fn the_signals_are_asked_once_per_pass_not_once_per_slice() {
+    let mut w = world();
+    for i in 0..SLICE + 5 {
+        w.file(&format!("f{i:05}.txt"), "x");
+    }
+    w.used("f00007.txt", 800, LastUsedSource::Spotlight);
+    w.used(
+        &format!("f{:05}.txt", SLICE + 2),
+        900,
+        LastUsedSource::Spotlight,
+    );
+    w.scan();
+    let port = SlowLastUsed {
+        inner: w.last_used.clone(),
+        delay: std::time::Duration::ZERO,
+        calls: 0.into(),
+    };
+    let pass = PassSignals::new();
+    let first = w.enrich_pass_slice(&port, &pass, None);
+    assert!(first.next.is_some(), "a second slice is needed");
+    let second = w.enrich_pass_slice(&port, &pass, first.next);
+    assert!(second.next.is_none());
+    assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(w.last_used("f00007.txt").0, Some(800), "first slice");
+    assert_eq!(
+        w.last_used(&format!("f{:05}.txt", SLICE + 2)).0,
+        Some(900),
+        "second slice, from the same snapshot"
+    );
+}
+
+#[test]
+fn a_port_over_budget_is_dropped_for_the_pass_and_never_asked_again() {
+    let mut w = world();
+    w.file("report.pdf", "%PDF-1.7");
+    w.used("report.pdf", 800, LastUsedSource::Spotlight);
+    w.scan();
+    let port = SlowLastUsed {
+        inner: w.last_used.clone(),
+        delay: std::time::Duration::from_millis(60),
+        calls: 0.into(),
+    };
+    let pass = PassSignals::with_budget(std::time::Duration::from_millis(10));
+    let summary = w.enrich_pass_slice(&port, &pass, None);
+    assert!(summary.signals_dropped);
+    assert_eq!(summary.stored, 1, "the enrichment itself went on");
+    assert_eq!(w.last_used("report.pdf"), (None, None));
+    let again = w.enrich_pass_slice(&port, &pass, None);
+    assert!(again.signals_dropped);
+    assert_eq!(port.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // Within budget, the same port is used.
+    let fast = PassSignals::with_budget(std::time::Duration::from_secs(5));
+    w.file("report.pdf", "%PDF-1.7 changed");
+    w.scan();
+    let summary = w.enrich_pass_slice(&port, &fast, None);
+    assert!(!summary.signals_dropped);
+    assert_eq!(w.last_used("report.pdf").0, Some(800));
 }

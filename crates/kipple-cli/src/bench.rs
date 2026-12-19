@@ -13,7 +13,7 @@ use kipple_core::location::{
     Location, LocationId, LocationKind, StorageKind, TrashSupport, VolumeCaps,
 };
 use kipple_core::time::Timestamp;
-use kipple_engine::enrich::{EnrichPorts, EnrichSummary, enrich};
+use kipple_engine::enrich::{EnrichPorts, EnrichSummary, PassSignals, enrich_in_pass};
 use kipple_engine::scan::ScanSummary;
 use kipple_index::IndexDb;
 use kipple_platform::{
@@ -37,7 +37,7 @@ pub struct Timed<S = ScanSummary> {
 pub struct LastUsedReport {
     /// Time inside the port, over all its calls.
     pub took: Duration,
-    /// One call per slice of the pass.
+    /// One call per pass.
     pub calls: u64,
     /// Signals the biggest answer held.
     pub signals: u64,
@@ -167,14 +167,16 @@ impl Setup {
         let started = Instant::now();
         let mut total = EnrichSummary::default();
         let mut from = None;
+        let signals = PassSignals::new();
         loop {
-            let slice = enrich(
+            let slice = enrich_in_pass(
                 &self.location,
                 from,
                 &mut self.index,
                 &ports,
                 &(),
                 Timestamp(2),
+                &signals,
             )?;
             total.items += slice.items;
             total.stored += slice.stored;

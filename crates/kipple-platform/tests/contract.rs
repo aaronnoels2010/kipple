@@ -642,7 +642,7 @@ fn linux_reads_xbel_and_kde_lists() {
     assert_eq!(xbel[0].0, docs.join("my report.pdf"));
     assert_eq!(
         xbel[0].1.at,
-        kipple_core::time::Timestamp::from_rfc3339_utc("2026-10-21T10:20:30Z").unwrap()
+        kipple_core::time::Timestamp::from_rfc3339("2026-10-21T10:20:30Z").unwrap()
     );
     let kde = by_source(LastUsedSource::KdeRecent);
     assert_eq!(kde.len(), 1, "{found:?}");
@@ -666,8 +666,9 @@ fn windows_reads_the_target_of_a_recent_shortcut() {
     let lnk = recent.join("a.txt.lnk");
     let script = format!(
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath = '{}'; $s.Save()",
-        lnk.display(),
-        file.display()
+        // Single-quoted in PowerShell: an apostrophe in the path is doubled.
+        lnk.display().to_string().replace('\'', "''"),
+        file.display().to_string().replace('\'', "''")
     );
     let status = std::process::Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use kipple_core::item::ItemId;
 use kipple_core::location::{Location, LocationId};
-use kipple_engine::enrich::{EnrichError, EnrichPorts, enrich};
+use kipple_engine::enrich::{EnrichError, EnrichPorts, PassSignals, enrich_in_pass};
 use kipple_engine::jobs::{
     JobContext, JobError, JobEvent, JobId, JobSpec, JobState, Outcome, Priority, Scheduler,
 };
@@ -99,6 +99,9 @@ struct Book {
     jobs: BTreeMap<JobId, Location>,
     scans: BTreeMap<LocationId, ScanView>,
     enriching: BTreeMap<JobId, Enriching>,
+    /// The last-used signals of each Location's enrich pass in progress: asked once when the pass
+    /// starts, kept for its slices, dropped when it ends.
+    passes: BTreeMap<LocationId, Arc<PassSignals>>,
     /// Jobs asked to stop: no enrich run follows them, even one that got to the end first.
     stopping: BTreeSet<JobId>,
     /// Between pause and resume: a scan or enrich run queued meanwhile is paused too.
@@ -137,13 +140,19 @@ impl Book {
                 // Also what keeps a forgotten Location from being enriched again.
                 let stopped = self.stopping.remove(job);
                 if let Some(run) = self.enriching.remove(job) {
-                    return match outcome {
+                    let location = run.location.id;
+                    let follow_up = match outcome {
                         _ if stopped => None,
                         Outcome::Cancelled => None,
                         _ if run.again => Some((run.location, None)),
                         Outcome::Done => run.next.map(|next| (run.location, Some(next))),
                         Outcome::Failed(_) => None,
                     };
+                    // Only another slice of this pass keeps its signals.
+                    if !matches!(follow_up, Some((_, Some(_)))) {
+                        self.passes.remove(&location);
+                    }
+                    return follow_up;
                 }
                 if *outcome != Outcome::Done || stopped {
                     return None;
@@ -276,6 +285,7 @@ impl Shared {
         &self,
         location: &Location,
         from: Option<ItemId>,
+        signals: &PassSignals,
         ctx: &JobContext,
     ) -> Result<(), JobError> {
         let mut index = IndexDb::open_for_scan(&self.index).map_err(|e| {
@@ -289,9 +299,16 @@ impl Shared {
             screenshots: self.screenshots.as_ref(),
             last_used: self.last_used.as_ref(),
         };
-        match enrich(location, from, &mut index, &ports, ctx, now()) {
+        match enrich_in_pass(location, from, &mut index, &ports, ctx, now(), signals) {
             Ok(summary) => {
                 tracing::info!(location = location.id.0, ?summary, "enrich slice done");
+                if summary.signals_dropped {
+                    tracing::warn!(
+                        location = location.id.0,
+                        code = "enrich_signals_over_budget",
+                        "last-used signals dropped for this pass"
+                    );
+                }
                 if let Some(run) = self.book().enriching.get_mut(&ctx.id()) {
                     run.next = summary.next;
                 }
@@ -313,9 +330,20 @@ impl Shared {
         let spec = JobSpec::new(Priority::Enrich)
             .on_volume(location.volume.clone(), location.caps.storage)
             .paused(book.paused);
+        // A pass starts with `None`, and gets its own signals; a later slice goes on with them.
+        let signals = match book.passes.get(&location.id) {
+            Some(signals) if from.is_some() => Arc::clone(signals),
+            _ => {
+                let fresh = Arc::new(PassSignals::new());
+                book.passes.insert(location.id, Arc::clone(&fresh));
+                fresh
+            }
+        };
         let shared = Arc::clone(self);
         let job_location = location.clone();
-        let job = scheduler.submit(spec, move |ctx| shared.run_enrich(&job_location, from, ctx));
+        let job = scheduler.submit(spec, move |ctx| {
+            shared.run_enrich(&job_location, from, &signals, ctx)
+        });
         book.enriching.insert(
             job,
             Enriching {
@@ -771,6 +799,9 @@ mod tests {
         wait_for_phase(&w, ScanPhase::Done);
         wait_for("the enrich run", || to_enrich(&w) == 0);
         assert!(w.scans.wait(WAIT));
+        wait_for("the pass's signals to go with the pass", || {
+            w.scans.shared.book().passes.is_empty()
+        });
     }
 
     #[test]
@@ -893,10 +924,15 @@ mod tests {
             "a.txt, b.txt and the more-*.txt files, less a slice"
         );
         assert_eq!(w.scans.shared.book().enriching.len(), 1, "the next slice");
+        // The scan queued before the slice asked for a new pass, so its signals are fresh.
+        assert_eq!(w.scans.shared.book().passes.len(), 1);
         *gate.0.lock().unwrap() = true;
         gate.1.notify_all();
         wait_for("the next slice", || to_enrich(&w) == 0);
         assert!(w.scans.wait(WAIT));
+        wait_for("the pass's signals to go", || {
+            w.scans.shared.book().passes.is_empty()
+        });
     }
 
     #[test]

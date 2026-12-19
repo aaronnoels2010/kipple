@@ -11,11 +11,12 @@
 //! starts: a running job is never interrupted, so this is how a scan queued meanwhile gets its
 //! turn (ARCHITECTURE §7.1).
 
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use exif::{Exif, In, Tag, Value};
 use kipple_core::category::{Sniffed, TypeCategory, needs_sniffing};
@@ -56,6 +57,9 @@ pub struct EnrichSummary {
     pub stored: u64,
     /// Where the next slice starts; `None` when this one reached the end.
     pub next: Option<ItemId>,
+    /// The last-used port took longer than [`SIGNALS_BUDGET`], so this pass stores no signals
+    /// (code `enrich_signals_over_budget`). Items still read `max(last_used_at, modified_at)`.
+    pub signals_dropped: bool,
 }
 
 /// Why a run stopped. Each has a stable code for the UI (ADR-0004).
@@ -114,7 +118,8 @@ const IFD_ENTRIES: usize = 256;
 /// were): up to [`SLICE`] of them, after `from`. A pass starts at `None` and goes on from each
 /// slice's [`EnrichSummary::next`] until that's `None`. The cursor moves past what couldn't be
 /// stored too, so a pass always ends; those Items wait for the next pass. An offline Location is
-/// left alone; a file that can't be read gets what its metadata gives.
+/// left alone; a file that can't be read gets what its metadata gives. The last-used signals are
+/// asked for again by every call: a caller that runs a whole pass uses [`enrich_in_pass`].
 pub fn enrich(
     location: &Location,
     from: Option<ItemId>,
@@ -123,7 +128,44 @@ pub fn enrich(
     control: &dyn Control,
     now: Timestamp,
 ) -> Result<EnrichSummary, EnrichError> {
-    let enricher = Enricher::new(ports, location);
+    enrich_in_pass(
+        location,
+        from,
+        index,
+        ports,
+        control,
+        now,
+        &PassSignals::new(),
+    )
+}
+
+/// [`enrich`] for one slice of a pass: the OS's last-used signals are asked for once, by the
+/// pass's first slice that has an Item to enrich, and `signals` keeps them for the later ones.
+/// Make one [`PassSignals`] when a pass starts, and drop it when it ends.
+pub fn enrich_in_pass(
+    location: &Location,
+    from: Option<ItemId>,
+    index: &mut IndexDb,
+    ports: &EnrichPorts,
+    control: &dyn Control,
+    now: Timestamp,
+    signals: &PassSignals,
+) -> Result<EnrichSummary, EnrichError> {
+    let mut summary = slice(location, from, index, ports, control, now, signals)?;
+    summary.signals_dropped = signals.dropped();
+    Ok(summary)
+}
+
+fn slice(
+    location: &Location,
+    from: Option<ItemId>,
+    index: &mut IndexDb,
+    ports: &EnrichPorts,
+    control: &dyn Control,
+    now: Timestamp,
+    signals: &PassSignals,
+) -> Result<EnrichSummary, EnrichError> {
+    let enricher = Enricher::new(ports, location, signals);
     let mut summary = EnrichSummary::default();
     let mut after = from;
     for _ in 0..SLICE / BATCH {
@@ -150,24 +192,69 @@ pub fn enrich(
     Ok(summary)
 }
 
-/// The OS's last-used signals for one Location, by path. Paths are compared folded to lower case
-/// where the volume ignores case: signals come from apps and lists that may spell a path
-/// differently than the directory does.
+/// The longest the last-used port may take for one pass. Spotlight answers for a folder in tens
+/// of milliseconds (S3), so five seconds means a slow or hung index. Over it, the signals are
+/// dropped for the pass: they are a bonus, and readers fall back to the modified time.
+pub const SIGNALS_BUDGET: Duration = Duration::from_secs(5);
+
+/// The OS's last-used signals for the Location of one enrich pass: asked once, kept for its
+/// slices.
+#[derive(Debug)]
+pub struct PassSignals {
+    budget: Duration,
+    loaded: OnceLock<Signals>,
+}
+
+impl PassSignals {
+    pub fn new() -> Self {
+        Self::with_budget(SIGNALS_BUDGET)
+    }
+
+    pub fn with_budget(budget: Duration) -> Self {
+        Self {
+            budget,
+            loaded: OnceLock::new(),
+        }
+    }
+
+    /// Whether the port was over budget, so its answer was thrown away.
+    pub fn dropped(&self) -> bool {
+        self.loaded.get().is_some_and(|signals| signals.dropped)
+    }
+}
+
+impl Default for PassSignals {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The signals by path. Paths are compared folded to lower case where the volume ignores case:
+/// signals come from apps and lists that may spell a path differently than the directory does.
+#[derive(Debug)]
 struct Signals {
     fold: bool,
+    dropped: bool,
     newest: HashMap<PathBuf, LastUsedSignal>,
 }
 
 impl Signals {
     /// What the OS knows about files under `location`, keeping the newest signal per file. A
-    /// port that can't answer, or fails, knows nothing: the signals are a bonus, so they never
-    /// stop an enrichment.
-    fn load(location: &Location, port: &dyn LastUsed) -> Self {
+    /// port that can't answer, or fails, or is over `budget`, knows nothing: the signals are a
+    /// bonus, so they never stop an enrichment.
+    fn load(location: &Location, port: &dyn LastUsed, budget: Duration) -> Self {
         let mut signals = Self {
             fold: !location.caps.case_sensitive,
+            dropped: false,
             newest: HashMap::new(),
         };
-        for (path, signal) in port.last_used_under(&location.path).unwrap_or_default() {
+        let started = Instant::now();
+        let found = port.last_used_under(&location.path).unwrap_or_default();
+        if started.elapsed() > budget {
+            signals.dropped = true;
+            return signals;
+        }
+        for (path, signal) in found {
             signals
                 .newest
                 .entry(signals.key(&path))
@@ -177,15 +264,19 @@ impl Signals {
         signals
     }
 
+    /// Folded only where the name is valid Unicode: lower-casing a lossy copy would make
+    /// different byte names equal.
     fn key(&self, path: &Path) -> PathBuf {
-        if self.fold {
-            PathBuf::from(path.to_string_lossy().to_lowercase())
-        } else {
-            path.to_path_buf()
+        match path.to_str() {
+            Some(text) if self.fold => PathBuf::from(text.to_lowercase()),
+            _ => path.to_path_buf(),
         }
     }
 
     fn get(&self, path: &Path) -> Option<LastUsedSignal> {
+        if self.newest.is_empty() {
+            return None;
+        }
         self.newest.get(&self.key(path)).copied()
     }
 }
@@ -193,20 +284,20 @@ impl Signals {
 struct Enricher<'a> {
     ports: &'a EnrichPorts<'a>,
     location: &'a Location,
-    /// Asked at the first Item, so a slice with nothing to do costs nothing.
-    signals: OnceCell<Signals>,
+    /// Asked at the first Item of the pass, so one with nothing to do costs nothing.
+    signals: &'a PassSignals,
     sniffer: infer::Infer,
 }
 
 impl<'a> Enricher<'a> {
-    fn new(ports: &'a EnrichPorts<'a>, location: &'a Location) -> Self {
+    fn new(ports: &'a EnrichPorts<'a>, location: &'a Location, signals: &'a PassSignals) -> Self {
         let mut sniffer = infer::Infer::new();
         // `infer` has no matcher for these (`.ts` video).
         sniffer.add("video/mp2t", "ts", is_transport_stream);
         Self {
             ports,
             location,
-            signals: OnceCell::new(),
+            signals,
             sniffer,
         }
     }
@@ -240,7 +331,8 @@ impl<'a> Enricher<'a> {
         // Metadata the OS keeps: no file is opened, so a placeholder gets one too.
         let last_used = self
             .signals
-            .get_or_init(|| Signals::load(self.location, self.ports.last_used))
+            .loaded
+            .get_or_init(|| Signals::load(self.location, self.ports.last_used, self.signals.budget))
             .get(path);
         // Bundles are folders: their origin and flag only.
         let readable = item.kind == ItemKind::File && !item.is_placeholder;
@@ -544,6 +636,27 @@ fn timestamp_of(time: &exif::DateTime) -> Option<Timestamp> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn folding_leaves_names_that_are_not_unicode_alone() {
+        use std::os::unix::ffi::OsStrExt;
+        let signals = Signals {
+            fold: true,
+            dropped: false,
+            newest: HashMap::new(),
+        };
+        let name = |bytes: &[u8]| Path::new(std::ffi::OsStr::from_bytes(bytes)).to_path_buf();
+        assert_ne!(
+            signals.key(&name(b"/a/\xFF")),
+            signals.key(&name(b"/a/\xFE")),
+            "two different byte names stay different"
+        );
+        assert_eq!(
+            signals.key(Path::new("/A/Report.PDF")),
+            Path::new("/a/report.pdf")
+        );
+    }
 
     fn date(text: &[u8], offset: Option<&[u8]>) -> Option<Timestamp> {
         let mut time = exif::DateTime::from_ascii(text).ok()?;

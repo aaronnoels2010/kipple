@@ -16,11 +16,16 @@ use kipple_core::time::Timestamp;
 pub(crate) fn parse_xbel(text: &str) -> Vec<(PathBuf, Timestamp)> {
     let mut found = Vec::new();
     for tag in text.split("<bookmark ").skip(1) {
-        let Some(end) = tag.find('>') else { continue };
-        let tag = &tag[..end];
-        let time = |name| attribute(tag, name).and_then(|t| Timestamp::from_rfc3339_utc(&t));
+        let attributes = attributes(tag);
+        let get = |name: &str| {
+            attributes
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        let time = |name| get(name).and_then(Timestamp::from_rfc3339);
         let time = time("visited").or_else(|| time("modified"));
-        let path = attribute(tag, "href").and_then(|uri| file_uri_path(&uri));
+        let path = get("href").and_then(file_uri_path);
         if let Some((path, time)) = path.zip(time) {
             found.push((path, time));
         }
@@ -28,26 +33,38 @@ pub(crate) fn parse_xbel(text: &str) -> Vec<(PathBuf, Timestamp)> {
     found
 }
 
-/// The value of `name="…"` in an XML start tag, with entities resolved. The name must start the
-/// attribute: `added` doesn't match inside `xml:added`.
-fn attribute(tag: &str, name: &str) -> Option<String> {
+/// The `name="value"` pairs of an XML start tag's attributes, values with entities resolved.
+/// Stops at the tag's closing `>` (not one inside a value), or at anything malformed. Values are
+/// skipped as a whole, so an attribute that merely contains `href="…"` in its value is no `href`.
+fn attributes(tag: &str) -> Vec<(&str, String)> {
+    let mut found = Vec::new();
     let mut rest = tag;
-    while let Some(at) = rest.find(name) {
-        let before = rest[..at].chars().next_back();
-        let after = rest[at + name.len()..].trim_start();
-        rest = &rest[at + name.len()..];
-        if before.is_some_and(|c| !c.is_whitespace()) {
-            continue;
-        }
-        let Some(value) = after.strip_prefix('=').map(str::trim_start) else {
-            continue;
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '/');
+        let Some(eq) = rest
+            .find(['=', '>'])
+            .filter(|&at| rest.as_bytes()[at] == b'=')
+        else {
+            return found;
         };
-        let quote = value.chars().next().filter(|q| matches!(q, '"' | '\''))?;
+        let name = rest[..eq].trim_end();
+        let value = rest[eq + 1..].trim_start();
+        let Some(quote) = value.chars().next().filter(|q| matches!(q, '"' | '\'')) else {
+            return found;
+        };
         let value = &value[1..];
-        return value.find(quote).map(|end| unescape_xml(&value[..end]));
+        let Some(end) = value.find(quote) else {
+            return found;
+        };
+        if !name.is_empty() && !name.contains(char::is_whitespace) {
+            found.push((name, unescape_xml(&value[..end])));
+        }
+        rest = &value[end + 1..];
     }
-    None
 }
+
+/// The longest entity name read (`#x10FFFF;` is 9 bytes): a `;` further off isn't one's end.
+const ENTITY_WINDOW: usize = 12;
 
 fn unescape_xml(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -55,7 +72,8 @@ fn unescape_xml(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let decoded = rest.find(';').and_then(|end| {
+        let window = &rest.as_bytes()[..rest.len().min(ENTITY_WINDOW)];
+        let decoded = window.iter().position(|&b| b == b';').and_then(|end| {
             let c = match &rest[1..end] {
                 "amp" => '&',
                 "lt" => '<',
@@ -87,14 +105,24 @@ fn unescape_xml(text: &str) -> String {
     out
 }
 
+/// Up to `limit` bytes of a file; `None` if it can't be opened or read. A list or shortcut
+/// longer than that is cut, not refused.
+pub(crate) fn read_capped(path: &std::path::Path, limit: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(limit)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Some(bytes)
+}
+
 /// The local path of a `file:///…` URI, percent-decoded. `None` for other schemes and for
 /// remote hosts. An empty or `localhost` host is local.
 pub(crate) fn file_uri_path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
-    let path = match rest.strip_prefix("localhost") {
-        Some(path) => path,
-        None => rest,
-    };
+    let path = rest.strip_prefix("localhost").unwrap_or(rest);
     if !path.starts_with('/') {
         return None;
     }
@@ -114,8 +142,12 @@ fn percent_decode(text: &str) -> Option<Vec<u8>> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' {
-            let hex = text.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
+            // Two hex digits: `from_str_radix` alone would take `+1`.
+            let hex = bytes.get(i + 1..i + 3)?;
+            if !hex.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            out.push(u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?);
             i += 3;
         } else {
             out.push(bytes[i]);
@@ -234,15 +266,35 @@ mod tests {
             [
                 (
                     PathBuf::from("/home/zoe/My Docs/report & notes.pdf"),
-                    Timestamp::from_rfc3339_utc("2026-10-21T10:20:30.5Z").unwrap()
+                    Timestamp::from_rfc3339("2026-10-21T10:20:30.5Z").unwrap()
                 ),
                 (
                     PathBuf::from("/home/zoe/a&b.txt"),
-                    Timestamp::from_rfc3339_utc("2026-10-03T00:00:00Z").unwrap()
+                    Timestamp::from_rfc3339("2026-10-03T00:00:00Z").unwrap()
                 ),
             ],
             "the visited time, else modified; no web pages, remote hosts or untimed bookmarks"
         );
+    }
+
+    #[test]
+    fn an_attribute_inside_another_ones_value_is_not_an_attribute() {
+        let xbel = r#"<xbel><bookmark foo='x href="file:///a/secret.pdf"' href="file:///a/real.txt" visited="2026-10-21T10:20:30Z"/>
+<bookmark note="a > b" href="file:///a/two.txt" visited="2026-10-21T10:20:30Z"/></xbel>"#;
+        let paths: Vec<_> = parse_xbel(xbel).into_iter().map(|(p, _)| p).collect();
+        assert_eq!(
+            paths,
+            [PathBuf::from("/a/real.txt"), PathBuf::from("/a/two.txt")]
+        );
+    }
+
+    #[test]
+    fn many_ampersands_without_a_semicolon_are_read_in_linear_time() {
+        let text = "&".repeat(4_000_000);
+        let started = std::time::Instant::now();
+        assert_eq!(unescape_xml(&text), text);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(unescape_xml("é&é;é &amp;"), "é&é;é &");
     }
 
     #[test]
@@ -263,6 +315,11 @@ mod tests {
         );
         assert_eq!(file_uri_path("file:///tmp/%zz"), None);
         assert_eq!(file_uri_path("file:///tmp/%4"), None);
+        assert_eq!(
+            file_uri_path("file:///tmp/%+1"),
+            None,
+            "two hex digits, no sign"
+        );
         assert_eq!(file_uri_path("http://example.com/a"), None);
         assert_eq!(file_uri_path("file://host/a"), None);
     }
@@ -274,9 +331,15 @@ mod tests {
             kde_recent_target(entry),
             Some(PathBuf::from("/home/zoe/Report 1.pdf"))
         );
+        // A path that is absolute on this OS.
+        let plain = if cfg!(windows) {
+            r"C:\Users\zoe\a.txt"
+        } else {
+            "/home/zoe/a.txt"
+        };
         assert_eq!(
-            kde_recent_target("[Desktop Entry]\nURL=/home/zoe/a.txt\n"),
-            Some(PathBuf::from("/home/zoe/a.txt"))
+            kde_recent_target(&format!("[Desktop Entry]\nURL={plain}\n")),
+            Some(PathBuf::from(plain))
         );
         for no in [
             "[Desktop Entry]\nName=x\n",
