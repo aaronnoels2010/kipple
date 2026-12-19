@@ -223,7 +223,7 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
   - **Notes from K-2.2:** normalise paths before they reach the index (`/r/` and `/r` are different rows today; a path without a file name is stored with the whole path as its name).
   - **From the K-2.4 review:** a Location may *contain* protected folders (a whole drive with `$Recycle.Bin`, a portable `KippleData` inside Downloads): the walker must skip every protected path it meets, not only check the Location's root.
   - **Decision:** not the `ignore` walker but Kipple's own per-folder parallel walker (`kipple-engine::scan`, ARCH §3 and §7.1). The per-folder diff needs whole folder listings, which `ignore` doesn't give, and Windows lists each folder with one `FileIdBothDirectoryInfo` call. It skips nothing for being hidden or gitignored, which was the point of `standard_filters(false)`.
-  - **Result (M-series Mac, release, SSD walker):** 100k files: first scan 2.0 s, rescan 0.17 s. 1M files: first scan 20.5 s, rescan 3.4 s, peak memory 65 MB (scan connections use a 16 MiB SQLite page cache; with 64 MiB it was 124 MB). Run `cargo test -p kipple-engine --release --test scan_benchmark -- --ignored --nocapture --test-threads 1`.
+  - **Result (M-series Mac, release, SSD walker):** 100k files: first scan 2.0 s, rescan 0.17 s. 1M files: first scan 20.5 s, rescan 3.4 s, peak memory 65 MB (scan connections use a 16 MiB SQLite page cache; with 64 MiB it was 124 MB). Run `cargo test -p kipple-cli --release --test bench -- --ignored --nocapture --test-threads 1`, or `cargo run -p kipple-cli --release -- bench --files 100000` (K-2.11).
   - **Left for later tasks:**
     - Exclusions: the engine takes them; their settings and UI come with Settings (FUNCTIONAL_PLAN §1). Until then the app scans with none. Name patterns match a single name (`node_modules`, `*.tmp`), not paths.
     - The app scans every enabled, online Location at startup and when one is added or switched on; removing or switching one off cancels its scan. Event: `ScanProgress`. **K-2.9** owns the browse-side events (`index.changed`, `location.online_changed`) and the locale strings for the scan codes (`scan_offline`, `scan_unreadable`, `scan_index_failed`, `scan_not_started`, `job_panicked`, `job_not_started`). Switching a Location off and quickly on again doesn't rescan it while the cancelled scan is still ending; pause/resume/cancel act on all scans at once. Onboarding (which default folders start on) is still open.
@@ -266,7 +266,7 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
   - **Done when:**
     - `items.open` asks for confirmation for executables, installers and scripts, and records an "opened in Kipple" last-used signal.
     - `items.reveal` works on all three OSes.
-- [ ] **K-2.11 CLI harness** · S
+- [x] **K-2.11 CLI harness** · S
   - **Done when:** `kipple-cli scan <dir>`, `kipple-cli bench` and `kipple-cli gen-tree` work and are used by the integration tests.
 
 ---
