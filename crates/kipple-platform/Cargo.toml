@@ -17,11 +17,23 @@ libc = "=0.2.191"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "=1.10.2"
+# Thumbnails through QuickLookThumbnailing (the Thumbnails port): the framework is Objective-C
+# only. The objc2 family is already in the tree through Tauri, at these versions.
+block2 = "=0.6.2"
+objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["NSBitmapImageRep", "NSImageRep", "objc2-core-graphics"] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGImage"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["NSURL", "NSError", "NSString", "NSData", "NSDictionary", "NSObject"] }
+objc2-quick-look-thumbnailing = { version = "=0.3.2", default-features = false, features = ["std", "QLThumbnailGenerationRequest", "QLThumbnailGenerator", "QLThumbnailRepresentation", "block2", "objc2-core-foundation", "objc2-core-graphics"] }
 
 [target.'cfg(windows)'.dependencies]
+# The shell hands back a bitmap; the Thumbnails port returns PNG bytes. Already in the tree.
+png = "=0.18.1"
 windows-sys = { version = "=0.61.2", features = [
   "Wdk_Storage_FileSystem",
   "Win32_Foundation",
+  "Win32_Graphics_Gdi",
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",

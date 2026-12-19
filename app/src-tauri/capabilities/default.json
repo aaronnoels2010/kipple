@@ -24,6 +24,7 @@
     "allow-items-search",
     "allow-items-get",
     "allow-preview-open",
+    "allow-preview-thumbnail",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

@@ -13,6 +13,12 @@ kipple-core = { path = "../kipple-core" }
 kipple-platform = { path = "../kipple-platform" }
 # Preview tokens: 128 random bits per token, from the OS (same version the app already uses).
 getrandom = "=0.4.3"
+# Thumbnail cache keys: the path is hashed so no path appears in a file name (SHA-256, already
+# in the tree through the app's log redaction).
+sha2 = "=0.11.0"
+# Kipple's own decoders, the thumbnail fallback after the OS generators. Only the formats that
+# are pure Rust (no native codec libraries); HEIC and the rest are the OS's job (§7.6).
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

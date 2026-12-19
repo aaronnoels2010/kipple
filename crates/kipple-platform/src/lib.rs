@@ -19,8 +19,8 @@ use kipple_core::time::Timestamp;
 
 pub use os::{
     NativeDirectories, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,
-    NativeScreenshots, NativeSyncRoots, NativeVolumes, canonical, never_download_placeholders,
-    peak_memory, system_drive,
+    NativeScreenshots, NativeSyncRoots, NativeThumbnails, NativeVolumes, canonical,
+    never_download_placeholders, peak_memory, system_drive,
 };
 pub use protected::ProtectedPaths;
 
@@ -137,6 +137,15 @@ pub trait LastUsed: Send + Sync {
     /// several sources: the caller keeps the newest. Best effort: Spotlight off, a folder that
     /// isn't indexed or a missing list gives fewer files, not an error. Never opens the files.
     fn last_used_under(&self, root: &Path) -> PortResult<Vec<(PathBuf, LastUsedSignal)>>;
+}
+
+pub trait Thumbnails: Send + Sync {
+    /// A thumbnail of the file at `path`, as PNG bytes, at most `size` pixels on its longer
+    /// side, made by the OS's own generators (QuickLook, the Windows shell, freedesktop
+    /// thumbnailers). `Ok(None)`: the OS has no generator for this file, so the caller falls
+    /// back to its own decoders. `Unsupported`: this machine has no generator service at all.
+    /// Opens the file: callers check [`Placeholders`] first, a cloud file would be downloaded.
+    fn thumbnail(&self, path: &Path, size: u32) -> PortResult<Option<Vec<u8>>>;
 }
 
 /// Who syncs a folder.

@@ -8,7 +8,7 @@ use kipple_core::enrichment::LastUsedSignal;
 
 use crate::{
     DownloadOrigins, LastUsed, Placeholders, PortError, PortResult, Screenshots, SyncRoot,
-    SyncRoots, VolumeInfo, Volumes,
+    SyncRoots, Thumbnails, VolumeInfo, Volumes,
 };
 
 /// Volumes by mount point: a path belongs to the longest mount point it lies within.
@@ -108,5 +108,21 @@ impl LastUsed for FakeLastUsed {
             .filter(|(path, _)| path.starts_with(root))
             .cloned()
             .collect())
+    }
+}
+
+/// PNG bytes by path; a path that isn't listed has no OS thumbnail (`Ok(None)`). `None` makes
+/// the port `Unsupported`. Counts the calls, so tests can tell a cache hit from a new thumbnail.
+#[derive(Debug, Default)]
+pub struct FakeThumbnails {
+    pub thumbnails: Option<BTreeMap<PathBuf, Vec<u8>>>,
+    pub calls: std::sync::atomic::AtomicUsize,
+}
+
+impl Thumbnails for FakeThumbnails {
+    fn thumbnail(&self, path: &Path, _size: u32) -> PortResult<Option<Vec<u8>>> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let known = self.thumbnails.as_ref().ok_or(PortError::Unsupported)?;
+        Ok(known.get(path).cloned())
     }
 }

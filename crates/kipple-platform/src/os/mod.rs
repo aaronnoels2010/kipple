@@ -11,6 +11,15 @@ mod windows;
 #[cfg(unix)]
 mod unix;
 
+#[cfg(target_os = "macos")]
+mod quicklook;
+#[cfg(windows)]
+mod shell_thumbnails;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod thumbnailer_files;
+#[cfg(target_os = "linux")]
+mod thumbnailers;
+
 mod recent_files;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod screenshot_names;
@@ -27,6 +36,12 @@ pub use macos::{
     NativeDownloadOrigins, NativeLastUsed, NativePlaceholders, NativeScreenshots, NativeSyncRoots,
     NativeVolumes,
 };
+#[cfg(target_os = "macos")]
+pub use quicklook::NativeThumbnails;
+#[cfg(windows)]
+pub use shell_thumbnails::NativeThumbnails;
+#[cfg(target_os = "linux")]
+pub use thumbnailers::NativeThumbnails;
 #[cfg(unix)]
 pub use unix::NativeDirectories;
 #[cfg(windows)]

@@ -55,6 +55,19 @@ export const commands = {
 	 *  previewed (a code the UI turns into text: `preview_placeholder`, `preview_offline`…).
 	 */
 	previewOpen: (itemId: number) => typedError<PreviewOpened, Coded>(__TAURI_INVOKE("preview_open", { itemId })),
+	/**
+	 *  `preview.thumbnail`: a token URL for a PNG thumbnail of the Item (about `size` pixels on the
+	 *  longer side), or `None` when nothing can make one and the UI should draw the file type's
+	 *  icon. A cloud placeholder is a refusal code, never read.
+	 */
+	previewThumbnail: (itemId: number, size: number) => typedError<{
+	url: string,
+	/**  `image`, `pdf`, `video`, `audio`, `text`, `markdown` or `csv`. */
+	kind: string,
+	mime: string,
+	/**  In bytes (`f64`: specta has no 64-bit integers). */
+	size: number | null,
+} | null, Coded>(__TAURI_INVOKE("preview_thumbnail", { itemId, size })),
 };
 
 /** Events */

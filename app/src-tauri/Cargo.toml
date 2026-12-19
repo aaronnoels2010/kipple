@@ -44,6 +44,8 @@ tracing-log = "=0.2.0"
 tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "registry", "std"] }
 
 [dev-dependencies]
+# Makes a test picture for the thumbnail test (same version kipple-preview uses).
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
 # Tauri's mock runtime, for tests that need an app (portable.rs).
 tauri = { version = "=2.12.1", features = ["test"] }
 log = "=0.4.34"

@@ -2276,6 +2276,7 @@ version = "0.0.1-2"
 dependencies = [
  "getrandom 0.4.3",
  "hmac",
+ "image",
  "kipple-core",
  "kipple-engine",
  "kipple-index",
@@ -2364,9 +2365,17 @@ dependencies = [
 name = "kipple-platform"
 version = "0.0.1-2"
 dependencies = [
+ "block2",
  "kipple-core",
  "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation",
+ "objc2-quick-look-thumbnailing",
  "plist",
+ "png 0.18.1",
  "tempfile",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
@@ -2377,8 +2386,10 @@ name = "kipple-preview"
 version = "0.0.1-2"
 dependencies = [
  "getrandom 0.4.3",
+ "image",
  "kipple-core",
  "kipple-platform",
+ "sha2 0.11.0",
  "tempfile",
 ]
 
@@ -2677,6 +2688,7 @@ dependencies = [
  "block2",
  "objc2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
  "objc2-quartz-core",
 ]
@@ -2806,6 +2818,20 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2",
  "objc2-core-foundation",
+ "objc2-foundation",
+]
+
+[[package]]
+name = "objc2-quick-look-thumbnailing"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac8e00da1ca87ffe3ea8d20981026f013df91072a140432f0f88da9a356d9b3c"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2",
+ "objc2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
 ]
 

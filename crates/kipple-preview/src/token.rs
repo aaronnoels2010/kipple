@@ -15,10 +15,11 @@ pub const TOKEN_IDLE_TTL: Duration = Duration::from_secs(5 * 60);
 /// goes first, so a script asking for thousands can't grow the table.
 pub const MAX_TOKENS: usize = 64;
 
-/// An item and what its token was issued for.
+/// An item and what its token was issued for: its content, or its thumbnail at one size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Grant {
     pub item: ItemId,
+    pub thumbnail: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -36,7 +37,7 @@ impl TokenStore {
     }
 
     /// A new token for `item`. 128 random bits, hex: the only characters [`is_token`] accepts.
-    pub fn issue(&mut self, item: ItemId, now: Instant) -> String {
+    pub fn issue(&mut self, grant: Grant, now: Instant) -> String {
         self.live
             .retain(|_, (_, seen)| now.duration_since(*seen) < self.ttl);
         if self.live.len() >= MAX_TOKENS
@@ -51,7 +52,7 @@ impl TokenStore {
         let mut bytes = [0u8; 16];
         getrandom::fill(&mut bytes).expect("the OS random source is available");
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        self.live.insert(token.clone(), (Grant { item }, now));
+        self.live.insert(token.clone(), (grant, now));
         token
     }
 
@@ -94,22 +95,29 @@ mod tests {
 
     const T: Duration = Duration::from_secs(10);
 
+    fn content(id: i64) -> Grant {
+        Grant {
+            item: ItemId(id),
+            thumbnail: None,
+        }
+    }
+
     #[test]
     fn a_token_stands_for_its_item_and_is_random_hex() {
         let mut store = TokenStore::new(T);
         let now = Instant::now();
-        let a = store.issue(ItemId(7), now);
-        let b = store.issue(ItemId(7), now);
+        let a = store.issue(content(7), now);
+        let b = store.issue(content(7), now);
         assert!(is_token(&a));
         assert_ne!(a, b, "one token per call, never derived from the item");
-        assert_eq!(store.resolve(&a, now), Some(Grant { item: ItemId(7) }));
+        assert_eq!(store.resolve(&a, now), Some(content(7)));
     }
 
     #[test]
     fn a_token_expires_when_idle_and_use_keeps_it_alive() {
         let mut store = TokenStore::new(T);
         let start = Instant::now();
-        let token = store.issue(ItemId(1), start);
+        let token = store.issue(content(1), start);
         let later = start + Duration::from_secs(9);
         assert!(store.resolve(&token, later).is_some());
         // 9 s after the last use: alive, although 18 s after issue.
@@ -133,7 +141,7 @@ mod tests {
     fn things_that_are_not_tokens_never_resolve() {
         let mut store = TokenStore::new(T);
         let now = Instant::now();
-        let token = store.issue(ItemId(1), now);
+        let token = store.issue(content(1), now);
         for bad in [
             "",
             "..",
@@ -153,9 +161,9 @@ mod tests {
     fn the_table_is_bounded_and_the_oldest_token_goes_first() {
         let mut store = TokenStore::new(Duration::from_secs(3600));
         let start = Instant::now();
-        let first = store.issue(ItemId(0), start);
+        let first = store.issue(content(0), start);
         for i in 1..=MAX_TOKENS as i64 {
-            store.issue(ItemId(i), start + Duration::from_millis(i as u64));
+            store.issue(content(i), start + Duration::from_millis(i as u64));
         }
         assert_eq!(store.len(), MAX_TOKENS);
         assert!(

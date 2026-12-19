@@ -8,9 +8,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use kipple_core::item::ItemId;
 use kipple_core::location::Location;
+use kipple_engine::jobs::{JobSpec, Priority, Scheduler};
 use kipple_index::IndexDb;
-use kipple_platform::{NativePlaceholders, ProtectedPaths};
-use kipple_preview::{Catalog, Previewer, Response, Target};
+use kipple_platform::{NativePlaceholders, NativeThumbnails, ProtectedPaths};
+use kipple_preview::thumbs::{DEFAULT_CAP, ThumbCache, Thumbnailer};
+use kipple_preview::{Catalog, Opened, Previewer, Response, Target};
 use serde::Serialize;
 use specta::Type;
 use tauri::http;
@@ -76,7 +78,9 @@ impl Catalog for AppCatalog {
 
 /// The managed state behind the commands and the scheme.
 pub struct PreviewState {
-    previewer: Previewer,
+    previewer: Arc<Previewer>,
+    /// Thumbnails are jobs at the lowest priority: a scan or enrich run goes first.
+    scheduler: Arc<Scheduler>,
 }
 
 impl std::fmt::Debug for PreviewState {
@@ -94,12 +98,38 @@ impl PreviewState {
             index: Mutex::new(index),
             locations: Box::new(move || handle.state::<LocationsState>().locations()),
         };
-        Ok(Self::new(Arc::new(catalog), locations.protected().clone()))
+        // The thumbnail cache lives in the app's cache folder (a protected path of Kipple's own).
+        let thumbnails = app
+            .path()
+            .app_cache_dir()
+            .map_err(|e| e.to_string())
+            .and_then(|dir| {
+                ThumbCache::open(dir.join("thumbnails"), DEFAULT_CAP).map_err(|e| e.to_string())
+            })
+            .map(|cache| Thumbnailer::new(Arc::new(NativeThumbnails::new()), cache))
+            .inspect_err(|e| tracing::warn!(error = %e, "no thumbnail cache: no thumbnails"))
+            .ok();
+        Ok(Self::new(
+            Arc::new(catalog),
+            locations.protected().clone(),
+            thumbnails,
+            app.state::<crate::scans::Scans>().scheduler(),
+        ))
     }
 
-    fn new(catalog: Arc<dyn Catalog>, protected: ProtectedPaths) -> Self {
+    fn new(
+        catalog: Arc<dyn Catalog>,
+        protected: ProtectedPaths,
+        thumbnails: Option<Thumbnailer>,
+        scheduler: Arc<Scheduler>,
+    ) -> Self {
+        let mut previewer = Previewer::new(catalog, Arc::new(NativePlaceholders), protected);
+        if let Some(thumbnails) = thumbnails {
+            previewer = previewer.with_thumbnailer(Arc::new(thumbnails));
+        }
         Self {
-            previewer: Previewer::new(catalog, Arc::new(NativePlaceholders), protected),
+            previewer: Arc::new(previewer),
+            scheduler,
         }
     }
 
@@ -165,12 +195,56 @@ fn open(state: &PreviewState, item_id: u32) -> Result<PreviewOpened, Coded> {
         .previewer
         .open(ItemId(i64::from(item_id)))
         .map_err(|refusal| Coded::new(refusal.code()))?;
-    Ok(PreviewOpened {
+    Ok(opened_view(opened))
+}
+
+fn opened_view(opened: Opened) -> PreviewOpened {
+    PreviewOpened {
         url: url_for(&opened.token),
         kind: opened.kind.code().into(),
         mime: opened.mime.into(),
         size: opened.size as f64,
+    }
+}
+
+/// Makes the thumbnail as a `Thumbnails`-priority job and waits for it. Blocks: call from a
+/// blocking thread.
+fn make_thumbnail(
+    scheduler: &Scheduler,
+    previewer: &Arc<Previewer>,
+    item_id: u32,
+    size: u32,
+) -> Result<Option<PreviewOpened>, Coded> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let previewer = Arc::clone(previewer);
+    scheduler.submit(JobSpec::new(Priority::Thumbnails), move |_ctx| {
+        let _ = tx.send(previewer.thumbnail(ItemId(i64::from(item_id)), size));
+        Ok(())
+    });
+    match rx.recv() {
+        Ok(Ok(opened)) => Ok(opened.map(opened_view)),
+        Ok(Err(refusal)) => Err(Coded::new(refusal.code())),
+        // The job never ran (the scheduler is shutting down).
+        Err(_) => Err(Coded::new("preview_failed")),
+    }
+}
+
+/// `preview.thumbnail`: a token URL for a PNG thumbnail of the Item (about `size` pixels on the
+/// longer side), or `None` when nothing can make one and the UI should draw the file type's
+/// icon. A cloud placeholder is a refusal code, never read.
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_thumbnail(
+    state: tauri::State<'_, PreviewState>,
+    item_id: u32,
+    size: u32,
+) -> Result<Option<PreviewOpened>, Coded> {
+    let (scheduler, previewer) = (state.scheduler.clone(), state.previewer.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        make_thumbnail(&scheduler, &previewer, item_id, size)
     })
+    .await
+    .unwrap_or_else(|_| Err(Coded::new("preview_failed")))
 }
 
 #[cfg(test)]
@@ -204,7 +278,11 @@ mod tests {
     }
 
     /// An index holding one text file Item at `path`, id 1.
-    fn state_with_item(path: &std::path::Path, online: bool) -> PreviewState {
+    fn state_with_item(
+        path: &std::path::Path,
+        online: bool,
+        thumbnails: Option<Thumbnailer>,
+    ) -> PreviewState {
         let mut index = IndexDb::open_in_memory().unwrap();
         index.put_location(&location(online)).unwrap();
         let stamp = ContentStamp {
@@ -235,6 +313,7 @@ mod tests {
             index: Mutex::new(index),
             locations: Box::new(move || vec![location(online)]),
         };
+        let scheduler = Arc::new(Scheduler::new(2, |_| {}).unwrap());
         PreviewState::new(
             Arc::new(catalog),
             ProtectedPaths::for_os(
@@ -243,6 +322,8 @@ mod tests {
                 std::path::Path::new("/"),
                 &[],
             ),
+            thumbnails,
+            scheduler,
         )
     }
 
@@ -267,7 +348,7 @@ mod tests {
         .unwrap();
         let path = dir.path().join("note.txt");
         std::fs::write(&path, "hello").unwrap();
-        let state = state_with_item(&path, true);
+        let state = state_with_item(&path, true, None);
 
         let opened = open(&state, 1).unwrap();
         assert_eq!(opened.kind, "text");
@@ -281,8 +362,47 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // test fixture
+    fn a_thumbnail_is_made_by_a_low_priority_job_and_served_by_token() {
+        let dir = tempfile::tempdir_in(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../..")
+                .canonicalize()
+                .unwrap()
+                .join("target"),
+        )
+        .unwrap();
+        let path = dir.path().join("photo.png");
+        image::RgbImage::new(400, 200).save(&path).unwrap();
+        let cache = ThumbCache::open(dir.path().join("cache"), DEFAULT_CAP).unwrap();
+        let native = kipple_platform::fake::FakeThumbnails {
+            thumbnails: Some(Default::default()),
+            ..Default::default()
+        };
+        let thumbnails = Thumbnailer::new(Arc::new(native), cache);
+        let state = state_with_item(&path, true, Some(thumbnails));
+
+        let view = make_thumbnail(&state.scheduler, &state.previewer, 1, 100)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (view.kind.as_str(), view.mime.as_str()),
+            ("image", "image/png")
+        );
+        let response = state.respond(&request(&view.url, None));
+        assert_eq!(response.status(), 200);
+        let thumb = image::load_from_memory(response.body()).unwrap();
+        assert_eq!((thumb.width(), thumb.height()), (128, 64));
+        // An unknown Item is a code.
+        assert_eq!(
+            make_thumbnail(&state.scheduler, &state.previewer, 2, 100),
+            Err(Coded::new("preview_not_found"))
+        );
+    }
+
+    #[test]
     fn a_url_with_anything_but_a_live_token_is_a_404() {
-        let state = state_with_item(std::path::Path::new("/nowhere/a.txt"), true);
+        let state = state_with_item(std::path::Path::new("/nowhere/a.txt"), true, None);
         for uri in [
             "kipple-preview://localhost/../../etc/hosts",
             "kipple-preview://localhost/",
@@ -295,7 +415,7 @@ mod tests {
 
     #[test]
     fn refusals_become_codes() {
-        let state = state_with_item(std::path::Path::new("/nowhere/a.txt"), false);
+        let state = state_with_item(std::path::Path::new("/nowhere/a.txt"), false, None);
         assert_eq!(open(&state, 1).unwrap_err(), Coded::new("preview_offline"));
         assert_eq!(
             open(&state, 2).unwrap_err(),

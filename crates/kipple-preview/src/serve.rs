@@ -16,7 +16,8 @@ use kipple_core::item::{ItemId, ItemKind};
 use kipple_platform::{Placeholders, PortError, ProtectedPaths};
 
 use crate::kind::{PreviewKind, kind_of, looks_like_text, mime_of};
-use crate::token::{TOKEN_IDLE_TTL, TokenStore};
+use crate::thumbs::{Thumbnailer, bucket};
+use crate::token::{Grant, TOKEN_IDLE_TTL, TokenStore};
 
 /// Largest slice of a file in one response. Players ask for open-ended ranges (`bytes=0-`):
 /// answering a part keeps memory flat, and they come back for the rest.
@@ -113,18 +114,54 @@ impl Response {
     }
 }
 
+/// Where the bytes of a response come from.
+enum Source {
+    File(File),
+    /// A thumbnail, from the cache.
+    Bytes(Vec<u8>),
+}
+
+impl Source {
+    fn read(&mut self, start: u64, length: u64) -> std::io::Result<Vec<u8>> {
+        match self {
+            Self::File(file) => {
+                let mut body = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
+                file.seek(SeekFrom::Start(start))?;
+                file.by_ref().take(length).read_to_end(&mut body)?;
+                Ok(body)
+            }
+            Self::Bytes(bytes) => {
+                let from = usize::try_from(start)
+                    .unwrap_or(usize::MAX)
+                    .min(bytes.len());
+                let to = usize::try_from(start + length)
+                    .unwrap_or(usize::MAX)
+                    .min(bytes.len());
+                Ok(bytes[from..to].to_vec())
+            }
+        }
+    }
+}
+
 /// A file that passed every check, open and measured.
 struct Ready {
-    file: File,
+    source: Source,
     size: u64,
     kind: PreviewKind,
     mime: &'static str,
+}
+
+/// An item that passed every check that needs no read of the file.
+struct Checked {
+    path: PathBuf,
+    name: Option<String>,
 }
 
 pub struct Previewer {
     catalog: Arc<dyn Catalog>,
     placeholders: Arc<dyn Placeholders>,
     protected: ProtectedPaths,
+    thumbnailer: Option<Arc<Thumbnailer>>,
     tokens: Mutex<TokenStore>,
 }
 
@@ -153,8 +190,16 @@ impl Previewer {
             catalog,
             placeholders,
             protected,
+            thumbnailer: None,
             tokens: Mutex::new(TokenStore::new(ttl)),
         }
+    }
+
+    /// Turns on thumbnails (`thumbnail`, and the scheme serving them).
+    #[must_use]
+    pub fn with_thumbnailer(mut self, thumbnailer: Arc<Thumbnailer>) -> Self {
+        self.thumbnailer = Some(thumbnailer);
+        self
     }
 
     fn tokens(&self) -> MutexGuard<'_, TokenStore> {
@@ -164,13 +209,46 @@ impl Previewer {
     /// `preview.open`: checks the Item and issues a token for it.
     pub fn open(&self, id: ItemId) -> Result<Opened, Refusal> {
         let ready = self.check_and_open(id)?;
-        let token = self.tokens().issue(id, Instant::now());
+        let token = self.tokens().issue(
+            Grant {
+                item: id,
+                thumbnail: None,
+            },
+            Instant::now(),
+        );
         Ok(Opened {
             token,
             kind: ready.kind,
             mime: ready.mime,
             size: ready.size,
         })
+    }
+
+    /// `preview.thumbnail`: a token for a PNG thumbnail of the Item, about `size` pixels, or
+    /// `None` when no provider has one (the UI draws an icon). Makes the thumbnail now (OS
+    /// generator, then our decoders) so that fetching it is a cache hit; the caller runs this
+    /// as a low-priority job. A placeholder is refused before anything reads it.
+    pub fn thumbnail(&self, id: ItemId, size: u32) -> Result<Option<Opened>, Refusal> {
+        let (Some(thumbnailer), size) = (&self.thumbnailer, bucket(size)) else {
+            return Ok(None);
+        };
+        let checked = self.check(id)?;
+        let Some(png) = thumbnailer.thumbnail(&checked.path, size) else {
+            return Ok(None);
+        };
+        let token = self.tokens().issue(
+            Grant {
+                item: id,
+                thumbnail: Some(size),
+            },
+            Instant::now(),
+        );
+        Ok(Some(Opened {
+            token,
+            kind: PreviewKind::Image,
+            mime: "image/png",
+            size: png.len() as u64,
+        }))
     }
 
     /// Answers one request of the scheme. `token` is the first path segment of the URL and
@@ -186,50 +264,32 @@ impl Previewer {
         };
         // Everything is checked again: the file may have become a placeholder, moved into a
         // protected folder or gone offline since the token was issued.
-        let mut ready = match self.check_and_open(grant.item) {
-            Ok(ready) => ready,
-            Err(refusal) => return refused(refusal),
+        let ready = match grant.thumbnail {
+            None => self.check_and_open(grant.item),
+            Some(size) => self.cached_thumbnail(grant.item, size),
         };
-        let wanted = match range.map(|r| parse_range(r, ready.size)) {
-            None | Some(RangeSpec::Ignore) => None,
-            Some(RangeSpec::Unsatisfiable) => return not_satisfiable(ready.size),
-            Some(RangeSpec::Bytes(start, end)) => Some((start, end)),
-        };
-        let (start, end, partial) = match wanted {
-            Some((start, end)) => (start, end.min(start + MAX_CHUNK - 1), true),
-            None if ready.size <= MAX_WHOLE => (0, ready.size.saturating_sub(1), false),
-            None => (0, MAX_CHUNK - 1, true),
-        };
-        let length = if ready.size == 0 { 0 } else { end - start + 1 };
-        let mut response = plain(if partial { 206 } else { 200 }, Vec::new());
-        response
-            .headers
-            .push(("Content-Type", ready.mime.to_string()));
-        response
-            .headers
-            .push(("Content-Length", length.to_string()));
-        if partial {
-            response.headers.push((
-                "Content-Range",
-                format!("bytes {start}-{end}/{}", ready.size),
-            ));
+        match ready {
+            Ok(ready) => answer(method, ready, range),
+            Err(refusal) => refused(refusal),
         }
-        if method == "GET" && length > 0 {
-            let mut body = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
-            let read = ready
-                .file
-                .seek(SeekFrom::Start(start))
-                .and_then(|_| ready.file.by_ref().take(length).read_to_end(&mut body));
-            if read.is_err() {
-                return refused(Refusal::Unreadable);
-            }
-            response.body = body;
-        }
-        response
     }
 
-    /// Every check, in the order that keeps cloud files safe, then the open.
-    fn check_and_open(&self, id: ItemId) -> Result<Ready, Refusal> {
+    fn cached_thumbnail(&self, id: ItemId, size: u32) -> Result<Ready, Refusal> {
+        let thumbnailer = self.thumbnailer.as_ref().ok_or(Refusal::Unsupported)?;
+        let checked = self.check(id)?;
+        let png = thumbnailer
+            .thumbnail(&checked.path, size)
+            .ok_or(Refusal::NotFound)?;
+        Ok(Ready {
+            size: png.len() as u64,
+            source: Source::Bytes(png),
+            kind: PreviewKind::Image,
+            mime: "image/png",
+        })
+    }
+
+    /// Every check that needs no read of the file, in the order that keeps cloud files safe.
+    fn check(&self, id: ItemId) -> Result<Checked, Refusal> {
         let target = self.catalog.target(id).ok_or(Refusal::NotFound)?;
         if target.kind != ItemKind::File {
             return Err(Refusal::NotAFile);
@@ -266,9 +326,21 @@ impl Previewer {
         if !meta.is_file() {
             return Err(Refusal::NotAFile);
         }
-        let name = target.path.file_name().map(|n| n.to_string_lossy());
+        let name = target
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned());
+        Ok(Checked {
+            path: target.path,
+            name,
+        })
+    }
+
+    /// [`Self::check`], then the open: the only place a file's content is read.
+    fn check_and_open(&self, id: ItemId) -> Result<Ready, Refusal> {
+        let Checked { path, name } = self.check(id)?;
         let known = name.as_deref().and_then(kind_of);
-        let mut file = open_without_recall(&target.path).map_err(|_| Refusal::Unreadable)?;
+        let mut file = open_without_recall(&path).map_err(|_| Refusal::Unreadable)?;
         let size = file.metadata().map_err(|_| Refusal::Unreadable)?.len();
         let kind = match known {
             Some(kind) => kind,
@@ -284,14 +356,48 @@ impl Previewer {
                 PreviewKind::Text
             }
         };
-        let mime = mime_of(kind, name.as_deref().unwrap_or_default());
         Ok(Ready {
-            file,
+            source: Source::File(file),
             size,
             kind,
-            mime,
+            mime: mime_of(kind, name.as_deref().unwrap_or_default()),
         })
     }
+}
+
+/// The response for a checked, open source: whole, or the range asked for.
+fn answer(method: &str, mut ready: Ready, range: Option<&str>) -> Response {
+    let wanted = match range.map(|r| parse_range(r, ready.size)) {
+        None | Some(RangeSpec::Ignore) => None,
+        Some(RangeSpec::Unsatisfiable) => return not_satisfiable(ready.size),
+        Some(RangeSpec::Bytes(start, end)) => Some((start, end)),
+    };
+    let (start, end, partial) = match wanted {
+        Some((start, end)) => (start, end.min(start + MAX_CHUNK - 1), true),
+        None if ready.size <= MAX_WHOLE => (0, ready.size.saturating_sub(1), false),
+        None => (0, MAX_CHUNK - 1, true),
+    };
+    let length = if ready.size == 0 { 0 } else { end - start + 1 };
+    let mut response = plain(if partial { 206 } else { 200 }, Vec::new());
+    response
+        .headers
+        .push(("Content-Type", ready.mime.to_string()));
+    response
+        .headers
+        .push(("Content-Length", length.to_string()));
+    if partial {
+        response.headers.push((
+            "Content-Range",
+            format!("bytes {start}-{end}/{}", ready.size),
+        ));
+    }
+    if method == "GET" && length > 0 {
+        match ready.source.read(start, length) {
+            Ok(body) => response.body = body,
+            Err(_) => return refused(Refusal::Unreadable),
+        }
+    }
+    response
 }
 
 /// Opens for reading. On Windows, `FILE_FLAG_OPEN_NO_RECALL` makes a cloud file fail instead of

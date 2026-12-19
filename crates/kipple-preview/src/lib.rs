@@ -6,6 +6,7 @@
 
 pub mod kind;
 pub mod serve;
+pub mod thumbs;
 pub mod token;
 
 pub use kind::PreviewKind;

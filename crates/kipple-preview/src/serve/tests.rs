@@ -421,3 +421,100 @@ fn a_file_with_an_unknown_name_is_text_only_if_it_looks_like_text() {
         Refusal::Unsupported
     );
 }
+
+// --- Thumbnails ---
+
+use crate::thumbs::{DEFAULT_CAP, ThumbCache, Thumbnailer};
+use kipple_platform::fake::FakeThumbnails;
+
+const OS_PNG: &[u8] = b"\x89PNG fake thumbnail";
+
+/// A world whose previewer makes thumbnails with a fake OS generator that has a thumbnail for
+/// each file name in `known` (files created by `w.file` in the `docs` folder).
+fn thumb_world(known: &[&str]) -> (World, Arc<FakeThumbnails>) {
+    let mut w = world();
+    let docs = w.dir.path().join("docs");
+    let native = Arc::new(FakeThumbnails {
+        thumbnails: Some(
+            known
+                .iter()
+                .map(|name| (docs.join(name), OS_PNG.to_vec()))
+                .collect(),
+        ),
+        ..Default::default()
+    });
+    let cache = ThumbCache::open(w.dir.path().join("own/thumbs"), DEFAULT_CAP).unwrap();
+    w.previewer = Previewer::new(
+        w.catalog.clone(),
+        Arc::new(SharedPlaceholders(w.placeholders.clone())),
+        protected(w.dir.path()),
+    )
+    .with_thumbnailer(Arc::new(Thumbnailer::new(native.clone(), cache)));
+    (w, native)
+}
+
+fn native_calls(native: &FakeThumbnails) -> usize {
+    native.calls.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[test]
+fn a_thumbnail_token_serves_the_png_with_the_same_headers() {
+    let (w, _) = thumb_world(&["photo.heic"]);
+    w.file(1, "photo.heic", b"x");
+    let opened = w.previewer.thumbnail(ItemId(1), 100).unwrap().unwrap();
+    assert_eq!(
+        (opened.mime, opened.kind),
+        ("image/png", PreviewKind::Image)
+    );
+    assert_eq!(opened.size, OS_PNG.len() as u64);
+    let r = w.previewer.respond("GET", &opened.token, None);
+    assert_eq!(r.status, 200);
+    assert_eq!(r.header("content-type"), Some("image/png"));
+    assert_eq!(r.header("x-content-type-options"), Some("nosniff"));
+    assert_eq!(r.body, OS_PNG);
+    let r = w.previewer.respond("GET", &opened.token, Some("bytes=0-3"));
+    assert_eq!((r.status, r.body.as_slice()), (206, &OS_PNG[..4]));
+}
+
+#[test]
+fn a_file_without_any_thumbnail_is_none_not_a_refusal() {
+    let (w, _) = thumb_world(&[]);
+    w.file(1, "blob.dat", &[0, 1, 2, 3]);
+    assert_eq!(w.previewer.thumbnail(ItemId(1), 128), Ok(None));
+}
+
+#[test]
+fn a_placeholder_is_never_given_to_a_thumbnail_generator() {
+    let (w, native) = thumb_world(&["cloud.jpg", "cloud2.jpg"]);
+    let path = w.file(1, "cloud.jpg", b"x");
+    w.mark_placeholder(path);
+    assert_eq!(
+        w.previewer.thumbnail(ItemId(1), 128),
+        Err(Refusal::Placeholder)
+    );
+    // The index's flag counts too.
+    w.file(2, "cloud2.jpg", b"x");
+    w.edit(2, |t| t.is_placeholder = true);
+    assert_eq!(
+        w.previewer.thumbnail(ItemId(2), 128),
+        Err(Refusal::Placeholder)
+    );
+    assert_eq!(native_calls(&native), 0);
+}
+
+#[test]
+fn a_thumbnail_token_is_checked_again_on_every_request() {
+    let (w, _) = thumb_world(&["p.png"]);
+    let path = w.file(1, "p.png", b"x");
+    let token = w.previewer.thumbnail(ItemId(1), 64).unwrap().unwrap().token;
+    assert_eq!(w.previewer.respond("GET", &token, None).status, 200);
+    w.mark_placeholder(path);
+    assert_eq!(w.previewer.respond("GET", &token, None).status, 403);
+}
+
+#[test]
+fn a_previewer_without_a_thumbnailer_has_no_thumbnails() {
+    let w = world();
+    w.file(1, "a.png", b"x");
+    assert_eq!(w.previewer.thumbnail(ItemId(1), 64), Ok(None));
+}

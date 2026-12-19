@@ -430,6 +430,11 @@ impl Scans {
         Ok(Self { shared, scheduler })
     }
 
+    /// The scheduler scans and other background work (thumbnails) run on.
+    pub fn scheduler(&self) -> Arc<Scheduler> {
+        Arc::clone(&self.scheduler)
+    }
+
     /// Queues a scan of each enabled, online Location that isn't being scanned already; paused
     /// until [`Scans::resume`] if the scans are.
     pub fn start(&self, locations: &[Location]) {
