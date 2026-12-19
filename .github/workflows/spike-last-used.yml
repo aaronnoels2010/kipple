@@ -1,0 +1,95 @@
+# Spike S3 (K-2.8): the cost of the last-used signals on Linux, Windows and macOS runners.
+# Manual: Actions → "Spike S3 · last-used benchmark" → Run workflow. It also runs when this file
+# changes on the mvp branch, so the numbers show up without a visit to the UI.
+name: Spike S3 · last-used benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [mvp]
+    paths:
+      - ".github/workflows/spike-last-used.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        shell: bash
+        run: rustup toolchain install
+      - name: Build kipple-cli
+        shell: bash
+        run: cargo build -p kipple-cli --release --locked
+
+      # 500 files the user "opened": empty files in a folder, and the lists the desktop keeps.
+      - name: Sample signals (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          dir="$RUNNER_TEMP/used"
+          mkdir -p "$dir" "$HOME/.local/share/RecentDocuments"
+          for i in $(seq 1 500); do : > "$dir/file-$i.txt"; done
+          {
+            echo '<?xml version="1.0" encoding="UTF-8"?><xbel version="1.0">'
+            for i in $(seq 1 500); do
+              echo "<bookmark href=\"file://$dir/file-$i.txt\" modified=\"2026-01-01T00:00:00Z\" visited=\"2026-06-01T00:00:00Z\"/>"
+            done
+            echo '</xbel>'
+          } > "$HOME/.local/share/recently-used.xbel"
+          for i in $(seq 1 200); do
+            printf '[Desktop Entry]\nType=Link\nURL=file://%s/file-%s.txt\n' "$dir" "$i" > "$HOME/.local/share/RecentDocuments/f$i.desktop"
+          done
+          echo "LAST_USED_DIR=$dir" >> "$GITHUB_ENV"
+      - name: Sample signals (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'used'
+          $recent = Join-Path $env:APPDATA 'Microsoft\Windows\Recent'
+          New-Item -ItemType Directory -Force $dir, $recent | Out-Null
+          $shell = New-Object -ComObject WScript.Shell
+          1..200 | ForEach-Object {
+            $file = Join-Path $dir "file-$_.txt"
+            New-Item -ItemType File -Force $file | Out-Null
+            $lnk = $shell.CreateShortcut((Join-Path $recent "file-$_.txt.lnk"))
+            $lnk.TargetPath = $file
+            $lnk.Save()
+          }
+          "LAST_USED_DIR=$dir" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Sample folder (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          # Hosted runners keep Spotlight off or empty: this measures the query's cost on a
+          # folder nobody opened files from, plus the home folder.
+          echo "LAST_USED_DIR=$HOME" >> "$GITHUB_ENV"
+
+      - name: Run benchmark
+        shell: bash
+        run: |
+          mkdir -p out
+          {
+            echo "## S3 last-used benchmark on ${{ matrix.os }}"
+            echo '```'
+            ./target/release/kipple-cli bench --files 100000 --last-used-in "$LAST_USED_DIR"
+            echo '```'
+          } | tee out/results-${{ matrix.os }}.md
+      - name: Job summary
+        if: always()
+        shell: bash
+        run: cat out/results-*.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: last-used-bench-${{ matrix.os }}
+          path: out/results-*.md

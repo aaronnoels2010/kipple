@@ -255,6 +255,13 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - The `LastUsed` adapters work: batched Spotlight on macOS, Recent `.lnk` on Windows, `recently-used.xbel` and KDE on Linux.
     - `last_used_at` and `last_used_source` are filled.
     - Benchmark results on 100k files are recorded, with a fallback when a signal is too slow.
+  - **Notes:** port `LastUsed` (`last_used_under(root)`: one call per folder, several signals per file allowed). The enrich job calls it once per slice and keeps the newest. S3 report: `spikes/s3-last-used/README.md`. Windows and Linux code compiles and is unit-tested on every OS, but only runs in CI.
+  - **Left for later tasks:**
+    - **K-2.9 / detectors:** show and sort by `max(last_used_at, modified_at)`, computed when reading; `last_used_source` NULL means the modified time applied. `atime` is not stored; `DirEntry` can carry it later at no extra call.
+    - **K-2.10:** record "opened in Kipple" with `LastUsedSource::Kipple` in `last_used_at`; the newest-wins rule in `apply_enrichment` keeps it against older OS signals. There is no method for that write yet.
+    - A last-used time is read only when an Item is enriched. A refresh of the signals for already enriched Items (for example when a Location is opened) is open.
+    - Spotlight is asked once per slice; if a Location with hundreds of signals makes that slow, hold one snapshot per pass in the app.
+    - Windows and Linux numbers for S3: run "Spike S3 · last-used benchmark" and fill in the report. Not verified on real systems: shortcuts made by Explorer (the contract test makes one with `WScript.Shell`), `.lnk` files whose LinkInfo has no local path (network or shell-folder targets are skipped), and paths in `recently-used.xbel` that go through symlinks.
 - [ ] **K-2.9 Browse UI** · M
   - **Done when:**
     - Virtualised list and grid views work, with sort, filters (type, size, date, status) and search (`items.search`).
