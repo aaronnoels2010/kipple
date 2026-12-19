@@ -14,6 +14,7 @@ mod trash;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use kipple_core::detect::InstalledApp;
 use kipple_core::enrichment::LastUsedSignal;
 use kipple_core::identity::{FileId, VolumeId};
 use kipple_core::location::VolumeCaps;
@@ -21,9 +22,10 @@ use kipple_core::time::Timestamp;
 
 pub use fsops::{FileOps, NativeFileOps};
 pub use os::{
-    NativeDirectories, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,
-    NativeScreenshots, NativeSyncRoots, NativeThumbnails, NativeTrash, NativeVolumes, canonical,
-    never_download_placeholders, open_for_read, path_of_open_file, peak_memory, system_drive,
+    NativeDirectories, NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed,
+    NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeThumbnails, NativeTrash,
+    NativeVolumes, canonical, never_download_placeholders, open_for_read, path_of_open_file,
+    peak_memory, system_drive,
 };
 pub use protected::ProtectedPaths;
 pub use trash::{
@@ -153,6 +155,15 @@ pub trait Thumbnails: Send + Sync {
     /// back to its own decoders. `Unsupported`: this machine has no generator service at all.
     /// Opens the file: callers check [`Placeholders`] first, a cloud file would be downloaded.
     fn thumbnail(&self, path: &Path, size: u32) -> PortResult<Option<Vec<u8>>>;
+}
+
+pub trait InstalledApps: Send + Sync {
+    /// The apps the OS says are installed, one entry per app ID: bundle IDs in `/Applications`
+    /// and `~/Applications` (macOS), the `Uninstall` registry keys of the machine and the user
+    /// (Windows), the dpkg and rpm databases, Flatpak apps and `.desktop` files (Linux). Reads
+    /// the OS's lists only, never an app's files. A source that can't be read gives fewer apps,
+    /// not an error: `installer_old` then treats fewer installers as "app installed".
+    fn installed_apps(&self) -> PortResult<Vec<InstalledApp>>;
 }
 
 /// Who syncs a folder.

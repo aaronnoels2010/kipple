@@ -4,17 +4,19 @@
 
 use std::path::{Path, PathBuf};
 
+use kipple_core::detect::InstalledApp;
 use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
 use kipple_core::identity::VolumeId;
 use kipple_core::location::{StorageKind, TrashSupport, VolumeCaps};
 use kipple_platform::fake::{
-    FakeDownloadOrigins, FakeLastUsed, FakePlaceholders, FakeScreenshots, FakeSyncRoots,
-    FakeVolumes,
+    FakeDownloadOrigins, FakeInstalledApps, FakeLastUsed, FakePlaceholders, FakeScreenshots,
+    FakeSyncRoots, FakeVolumes,
 };
 use kipple_platform::{
-    DownloadOrigins, LastUsed, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,
-    NativeScreenshots, NativeSyncRoots, NativeVolumes, Placeholders, PortError, Screenshots,
-    SyncProvider, SyncRoot, SyncRoots, VolumeInfo, Volumes, sync_root_of,
+    DownloadOrigins, InstalledApps, LastUsed, NativeDownloadOrigins, NativeInstalledApps,
+    NativeLastUsed, NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeVolumes,
+    Placeholders, PortError, Screenshots, SyncProvider, SyncRoot, SyncRoots, VolumeInfo, Volumes,
+    sync_root_of,
 };
 
 fn home() -> PathBuf {
@@ -705,4 +707,95 @@ fn windows_reads_the_target_of_a_recent_shortcut() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// What every `InstalledApps` must do: one entry per ID, each with an ID and a name.
+fn installed_apps_contract(port: &dyn InstalledApps) -> Vec<InstalledApp> {
+    let apps = port.installed_apps().expect("the list");
+    let mut ids: Vec<_> = apps.iter().map(|a| a.id.as_str()).collect();
+    ids.sort_unstable();
+    let before = ids.len();
+    ids.dedup();
+    assert_eq!(ids.len(), before, "one entry per app ID");
+    for app in &apps {
+        assert!(!app.id.is_empty() && !app.name.trim().is_empty(), "{app:?}");
+    }
+    apps
+}
+
+#[test]
+fn fake_installed_apps_meet_the_contract() {
+    let app = InstalledApp {
+        id: "com.example.app".into(),
+        name: "Example".into(),
+        version: Some("1.0".into()),
+    };
+    let fake = FakeInstalledApps {
+        apps: Some(vec![app.clone()]),
+    };
+    assert_eq!(installed_apps_contract(&fake), [app]);
+    let none = FakeInstalledApps::default();
+    assert!(matches!(none.installed_apps(), Err(PortError::Unsupported)));
+}
+
+/// The real OS list: a machine has apps, whatever else it has.
+#[test]
+fn native_installed_apps_meet_the_contract() {
+    let apps = installed_apps_contract(&NativeInstalledApps::new(home()));
+    assert!(!apps.is_empty(), "this machine has installed apps");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_reads_bundle_ids_from_app_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("Vendor/Slack.app/Contents");
+    #[allow(clippy::disallowed_methods)] // test fixture
+    {
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            app.join("Info.plist"),
+            r#"<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.tinyspeck.slackmacgap</string><key>CFBundleName</key><string>Slack</string></dict></plist>"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.path().join("Broken.app/Contents")).unwrap();
+    }
+    let native = NativeInstalledApps::with_roots(vec![dir.path().to_path_buf(), "/nowhere".into()]);
+    let apps = installed_apps_contract(&native);
+    assert_eq!(apps.len(), 1, "an app without an Info.plist is skipped");
+    assert_eq!(
+        (apps[0].id.as_str(), apps[0].name.as_str()),
+        ("com.tinyspeck.slackmacgap", "Slack")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_reads_dpkg_flatpak_and_desktop_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    #[allow(clippy::disallowed_methods)] // test fixture
+    {
+        std::fs::write(
+            root.join("status"),
+            "Package: vlc\nStatus: install ok installed\nVersion: 3.0\n\nPackage: gone\nStatus: deinstall ok config-files\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("flatpak/org.gimp.GIMP")).unwrap();
+        std::fs::create_dir_all(root.join("apps")).unwrap();
+        std::fs::write(
+            root.join("apps/org.mozilla.firefox.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Firefox\n",
+        )
+        .unwrap();
+    }
+    let native = NativeInstalledApps::with_sources(
+        root.join("status"),
+        vec![root.join("flatpak")],
+        vec![root.join("apps"), root.join("missing")],
+    );
+    let apps = installed_apps_contract(&native);
+    let mut ids: Vec<_> = apps.iter().map(|a| a.id.as_str()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["org.gimp.GIMP", "org.mozilla.firefox", "vlc"]);
 }

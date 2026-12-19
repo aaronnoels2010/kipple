@@ -23,6 +23,7 @@ mod thumbnailer_files;
 mod thumbnailers;
 
 mod handles;
+mod installed;
 mod recent_files;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod screenshot_names;
@@ -33,13 +34,13 @@ mod trash_native;
 pub use handles::{open_for_read, path_of_open_file};
 #[cfg(target_os = "linux")]
 pub use linux::{
-    NativeDownloadOrigins, NativeLastUsed, NativePlaceholders, NativeScreenshots, NativeSyncRoots,
-    NativeVolumes,
+    NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed, NativePlaceholders,
+    NativeScreenshots, NativeSyncRoots, NativeVolumes,
 };
 #[cfg(target_os = "macos")]
 pub use macos::{
-    NativeDownloadOrigins, NativeLastUsed, NativePlaceholders, NativeScreenshots, NativeSyncRoots,
-    NativeVolumes,
+    NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed, NativePlaceholders,
+    NativeScreenshots, NativeSyncRoots, NativeVolumes,
 };
 #[cfg(target_os = "macos")]
 pub use quicklook::NativeThumbnails;
@@ -54,8 +55,8 @@ pub use unix::NativeDirectories;
 pub(crate) use windows::verbatim;
 #[cfg(windows)]
 pub use windows::{
-    NativeDirectories, NativeDownloadOrigins, NativeLastUsed, NativePlaceholders,
-    NativeScreenshots, NativeSyncRoots, NativeVolumes,
+    NativeDirectories, NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed,
+    NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeVolumes,
 };
 
 /// The most memory this process has had resident at once, in bytes: for benchmarks.

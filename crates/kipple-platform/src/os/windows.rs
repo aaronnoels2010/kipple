@@ -7,6 +7,7 @@ use std::io;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use kipple_core::detect::InstalledApp;
 use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
 use kipple_core::identity::{FileId, VolumeId};
 use kipple_core::location::{StorageKind, TrashSupport, VolumeCaps};
@@ -26,14 +27,14 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetVolumePathNameW, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_LOCAL_MACHINE, KEY_READ, REG_SZ, RegCloseKey, RegEnumKeyExW, RegEnumValueW,
-    RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_SZ,
+    RegCloseKey, RegEnumKeyExW, RegEnumValueW, RegOpenKeyExW, RegQueryValueExW,
 };
 use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOTE, DRIVE_REMOVABLE};
 
 use crate::{
-    DirEntry, Directories, DownloadOrigins, EntryKind, LastUsed, Placeholders, PortResult,
-    Screenshots, SyncRoot, SyncRoots, VolumeInfo, Volumes,
+    DirEntry, Directories, DownloadOrigins, EntryKind, InstalledApps, LastUsed, Placeholders,
+    PortResult, Screenshots, SyncRoot, SyncRoots, VolumeInfo, Volumes,
 };
 
 #[derive(Debug, Default, Clone)]
@@ -270,6 +271,101 @@ impl Key {
             }
         }
         values
+    }
+}
+
+impl Key {
+    /// The string value `name` (REG_SZ or REG_EXPAND_SZ, unexpanded).
+    fn string_value(&self, name: &str) -> Option<String> {
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let mut data = [0u16; 1024];
+        let mut data_len = (data.len() * 2) as u32;
+        let mut kind = 0u32;
+        // SAFETY: `name` is NUL-terminated and `data` holds `data_len` bytes.
+        let status = unsafe {
+            RegQueryValueExW(
+                self.0,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                data.as_mut_ptr().cast(),
+                &mut data_len,
+            )
+        };
+        if status != ERROR_SUCCESS || !matches!(kind, REG_SZ | REG_EXPAND_SZ) {
+            return None;
+        }
+        let units = (data_len as usize / 2).min(data.len());
+        let text = String::from_utf16_lossy(&data[..units]);
+        Some(text.trim_end_matches('\0').to_owned())
+    }
+
+    fn dword_value(&self, name: &str) -> Option<u32> {
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        let mut value = 0u32;
+        let mut len = 4u32;
+        let mut kind = 0u32;
+        // SAFETY: `name` is NUL-terminated and `value` has the 4 bytes `len` says.
+        let status = unsafe {
+            RegQueryValueExW(
+                self.0,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                std::ptr::addr_of_mut!(value).cast(),
+                &mut len,
+            )
+        };
+        (status == ERROR_SUCCESS && kind == REG_DWORD).then_some(value)
+    }
+
+    fn has_value(&self, name: &str) -> bool {
+        self.string_value(name).is_some_and(|v| !v.is_empty())
+    }
+}
+
+/// The apps in the `Uninstall` registry keys: the machine's (64-bit and 32-bit views) and the
+/// current user's. `DisplayName` is the name Settings → Apps shows; system components and
+/// updates are left out.
+#[derive(Debug, Default, Clone)]
+pub struct NativeInstalledApps;
+
+impl NativeInstalledApps {
+    /// `home` is only needed on Linux and macOS; same signature everywhere.
+    pub fn new(_home: PathBuf) -> Self {
+        Self
+    }
+}
+
+impl InstalledApps for NativeInstalledApps {
+    fn installed_apps(&self) -> PortResult<Vec<InstalledApp>> {
+        const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+        const UNINSTALL_32: &str =
+            r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+        let mut apps = Vec::new();
+        for (hive, path) in [
+            (HKEY_LOCAL_MACHINE, UNINSTALL),
+            (HKEY_LOCAL_MACHINE, UNINSTALL_32),
+            (HKEY_CURRENT_USER, UNINSTALL),
+        ] {
+            // No key: nothing installed that way (a user who installed nothing for themselves).
+            let Some(root) = Key::open(hive, path) else {
+                continue;
+            };
+            for id in root.subkeys() {
+                let Some(entry) = Key::open(root.0, &id) else {
+                    continue;
+                };
+                apps.extend(super::installed::uninstall_entry(
+                    &id,
+                    entry.string_value("DisplayName"),
+                    entry.string_value("DisplayVersion"),
+                    entry.dword_value("SystemComponent") == Some(1),
+                    entry.has_value("ParentKeyName"),
+                ));
+            }
+        }
+        Ok(super::installed::unique(apps))
     }
 }
 

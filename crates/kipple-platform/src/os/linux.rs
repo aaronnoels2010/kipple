@@ -6,14 +6,15 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use kipple_core::detect::InstalledApp;
 use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
 use kipple_core::identity::VolumeId;
 use kipple_core::location::{StorageKind, TrashSupport, VolumeCaps};
 use kipple_core::time::Timestamp;
 
 use crate::{
-    DownloadOrigins, LastUsed, Placeholders, PortError, PortResult, Screenshots, SyncRoot,
-    SyncRoots, VolumeInfo, Volumes,
+    DownloadOrigins, InstalledApps, LastUsed, Placeholders, PortError, PortResult, Screenshots,
+    SyncRoot, SyncRoots, VolumeInfo, Volumes,
 };
 
 #[derive(Debug, Clone)]
@@ -398,5 +399,106 @@ mod tests {
             (mounts[2].fs_type.as_str(), mounts[2].source.as_str()),
             ("cifs", "//nas/share")
         );
+    }
+}
+
+/// What the package managers and desktop say is installed: the dpkg database
+/// (`/var/lib/dpkg/status`), rpm (asked with `rpm -qa`, only where rpm's database exists),
+/// Flatpak apps (one folder per app ID), and `.desktop` files, which also cover Snap and
+/// AppImage launchers. Every source is best effort: a missing one is a distribution without it.
+#[derive(Debug, Clone)]
+pub struct NativeInstalledApps {
+    dpkg_status: PathBuf,
+    flatpak_dirs: Vec<PathBuf>,
+    desktop_dirs: Vec<PathBuf>,
+    /// Ask `rpm` too (only where its database is).
+    rpm: bool,
+}
+
+impl NativeInstalledApps {
+    pub fn new(home: PathBuf) -> Self {
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+            .unwrap_or_else(|| home.join(".local/share"));
+        Self {
+            dpkg_status: "/var/lib/dpkg/status".into(),
+            flatpak_dirs: vec!["/var/lib/flatpak/app".into(), data.join("flatpak/app")],
+            desktop_dirs: vec![
+                "/usr/share/applications".into(),
+                "/usr/local/share/applications".into(),
+                "/var/lib/snapd/desktop/applications".into(),
+                "/var/lib/flatpak/exports/share/applications".into(),
+                data.join("applications"),
+                data.join("flatpak/exports/share/applications"),
+            ],
+            rpm: ["/var/lib/rpm", "/usr/lib/sysimage/rpm"]
+                .iter()
+                .any(|db| Path::new(db).is_dir()),
+        }
+    }
+
+    /// Reads only these sources (tests): no rpm.
+    pub fn with_sources(
+        dpkg_status: PathBuf,
+        flatpak_dirs: Vec<PathBuf>,
+        desktop_dirs: Vec<PathBuf>,
+    ) -> Self {
+        Self {
+            dpkg_status,
+            flatpak_dirs,
+            desktop_dirs,
+            rpm: false,
+        }
+    }
+}
+
+fn rpm_packages() -> Vec<InstalledApp> {
+    let output = std::process::Command::new("rpm")
+        .args(["-qa", "--qf", "%{NAME}\t%{VERSION}\n"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
+    match output {
+        Ok(out) if out.status.success() => {
+            super::installed::parse_rpm_list(&String::from_utf8_lossy(&out.stdout))
+        }
+        _ => Vec::new(),
+    }
+}
+
+impl InstalledApps for NativeInstalledApps {
+    fn installed_apps(&self) -> PortResult<Vec<InstalledApp>> {
+        let mut apps = Vec::new();
+        if let Some(status) = read_text(&self.dpkg_status) {
+            apps.extend(super::installed::parse_dpkg_status(&status));
+        }
+        if self.rpm {
+            apps.extend(rpm_packages());
+        }
+        for dir in &self.flatpak_dirs {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if let Some(id) = entry.file_name().to_str().filter(|_| entry.path().is_dir()) {
+                    apps.push(InstalledApp {
+                        id: id.to_owned(),
+                        name: id.rsplit('.').next().unwrap_or(id).to_owned(),
+                        version: None,
+                    });
+                }
+            }
+        }
+        for dir in &self.desktop_dirs {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let stem = path.file_stem().and_then(|s| s.to_str());
+                if let Some((stem, text)) = stem
+                    .filter(|_| path.extension().is_some_and(|e| e == "desktop"))
+                    .zip(read_text(&path))
+                {
+                    apps.extend(super::installed::parse_desktop_entry(stem, &text));
+                }
+            }
+        }
+        Ok(super::installed::unique(apps))
     }
 }

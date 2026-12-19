@@ -6,13 +6,14 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use kipple_core::detect::InstalledApp;
 use kipple_core::enrichment::LastUsedSignal;
 use kipple_core::identity::VolumeId;
 use kipple_core::location::{StorageKind, TrashSupport, VolumeCaps};
 
 use crate::{
-    DownloadOrigins, LastUsed, Placeholders, PortResult, Screenshots, SyncProvider, SyncRoot,
-    SyncRoots, VolumeInfo, Volumes,
+    DownloadOrigins, InstalledApps, LastUsed, Placeholders, PortResult, Screenshots, SyncProvider,
+    SyncRoot, SyncRoots, VolumeInfo, Volumes,
 };
 
 #[derive(Debug, Default, Clone)]
@@ -293,5 +294,108 @@ impl NativeLastUsed {
 impl LastUsed for NativeLastUsed {
     fn last_used_under(&self, root: &Path) -> PortResult<Vec<(PathBuf, LastUsedSignal)>> {
         Ok(super::spotlight::last_used_under(root))
+    }
+}
+
+/// The apps in `/Applications` and `~/Applications` (one level of folders deep, for
+/// `/Applications/Utilities` and vendor folders), by the bundle ID, name and version in each
+/// app's `Contents/Info.plist`.
+#[derive(Debug, Clone)]
+pub struct NativeInstalledApps {
+    roots: Vec<PathBuf>,
+}
+
+impl NativeInstalledApps {
+    pub fn new(home: PathBuf) -> Self {
+        Self::with_roots(vec!["/Applications".into(), home.join("Applications")])
+    }
+
+    /// Reads the apps in these folders instead (tests).
+    pub fn with_roots(roots: Vec<PathBuf>) -> Self {
+        Self { roots }
+    }
+}
+
+/// An app from the bytes of its `Info.plist`; `folder_name` (`Slack.app`) names it when the
+/// plist doesn't. Apps without a bundle ID aren't installed apps.
+fn app_from_info_plist(folder_name: &str, plist_bytes: &[u8]) -> Option<InstalledApp> {
+    let value = plist::Value::from_reader(io::Cursor::new(plist_bytes)).ok()?;
+    let dict = value.as_dictionary()?;
+    let text = |key: &str| {
+        dict.get(key)
+            .and_then(plist::Value::as_string)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let id = text("CFBundleIdentifier")?;
+    let name = text("CFBundleDisplayName")
+        .or_else(|| text("CFBundleName"))
+        .unwrap_or_else(|| folder_name.strip_suffix(".app").unwrap_or(folder_name));
+    Some(InstalledApp {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        version: text("CFBundleShortVersionString").map(str::to_owned),
+    })
+}
+
+fn read_app(bundle: &Path) -> Option<InstalledApp> {
+    let name = bundle.file_name()?.to_string_lossy();
+    let bytes = std::fs::read(bundle.join("Contents/Info.plist")).ok()?;
+    app_from_info_plist(&name, &bytes)
+}
+
+impl InstalledApps for NativeInstalledApps {
+    fn installed_apps(&self) -> PortResult<Vec<InstalledApp>> {
+        let mut apps = Vec::new();
+        for root in &self.roots {
+            // A missing folder (`~/Applications` usually is) has no apps.
+            for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let is_app = path.extension().is_some_and(|e| e == "app");
+                if is_app {
+                    apps.extend(read_app(&path));
+                } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    for inner in std::fs::read_dir(&path).into_iter().flatten().flatten() {
+                        let inner = inner.path();
+                        if inner.extension().is_some_and(|e| e == "app") {
+                            apps.extend(read_app(&inner));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(super::installed::unique(apps))
+    }
+}
+
+#[cfg(test)]
+mod installed_tests {
+    use super::*;
+
+    #[test]
+    fn an_info_plist_gives_the_bundle_id_name_and_version() {
+        let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.tinyspeck.slackmacgap</string>
+<key>CFBundleName</key><string>Slack</string>
+<key>CFBundleShortVersionString</key><string>4.36.140</string>
+</dict></plist>"#;
+        let app = app_from_info_plist("Slack.app", xml).unwrap();
+        assert_eq!(app.id, "com.tinyspeck.slackmacgap");
+        assert_eq!(
+            (app.name.as_str(), app.version.as_deref()),
+            ("Slack", Some("4.36.140"))
+        );
+        // Without a name key the folder's name is used; without a bundle ID it is no app.
+        let bare = br#"<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>x.y</string></dict></plist>"#;
+        assert_eq!(
+            app_from_info_plist("Odd Name.app", bare).unwrap().name,
+            "Odd Name"
+        );
+        assert_eq!(
+            app_from_info_plist("A.app", b"<plist version=\"1.0\"><dict/></plist>"),
+            None
+        );
+        assert_eq!(app_from_info_plist("A.app", b"not a plist"), None);
     }
 }

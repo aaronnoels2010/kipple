@@ -4,11 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use kipple_core::detect::InstalledApp;
 use kipple_core::enrichment::LastUsedSignal;
 
 use crate::{
-    DownloadOrigins, LastUsed, Placeholders, PortError, PortResult, Screenshots, SyncRoot,
-    SyncRoots, Thumbnails, VolumeInfo, Volumes,
+    DownloadOrigins, InstalledApps, LastUsed, Placeholders, PortError, PortResult, Screenshots,
+    SyncRoot, SyncRoots, Thumbnails, VolumeInfo, Volumes,
 };
 
 /// Volumes by mount point: a path belongs to the longest mount point it lies within.
@@ -124,5 +125,17 @@ impl Thumbnails for FakeThumbnails {
         self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let known = self.thumbnails.as_ref().ok_or(PortError::Unsupported)?;
         Ok(known.get(path).cloned())
+    }
+}
+
+/// A fixed list of installed apps; `None` makes the port `Unsupported`.
+#[derive(Debug, Default, Clone)]
+pub struct FakeInstalledApps {
+    pub apps: Option<Vec<InstalledApp>>,
+}
+
+impl InstalledApps for FakeInstalledApps {
+    fn installed_apps(&self) -> PortResult<Vec<InstalledApp>> {
+        self.apps.clone().ok_or(PortError::Unsupported)
     }
 }
