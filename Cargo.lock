@@ -2319,6 +2319,7 @@ name = "kipple-core"
 version = "0.0.1-2"
 dependencies = [
  "proptest",
+ "regex",
  "serde",
  "serde_json",
  "unicode-normalization",

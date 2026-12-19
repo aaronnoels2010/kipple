@@ -15,4 +15,5 @@ pub mod open_risk;
 pub mod path_serde;
 pub mod paths;
 pub mod plan;
+pub mod rename;
 pub mod time;

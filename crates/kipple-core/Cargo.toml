@@ -13,6 +13,10 @@ publish = false
 serde = { version = "=1.0.230", features = ["derive"] }
 # NFC/NFD: names are compared and written in NFC (names.rs). Pure, no I/O.
 unicode-normalization = "=0.1.26"
+# Batch rename: find & replace with a regular expression (FUNCTIONAL_PLAN §5). Linear-time matching
+# (no backtracking, so a hostile pattern can't hang the preview); no I/O. Only std + Unicode
+# tables are enabled.
+regex = { version = "=1.13.1", default-features = false, features = ["std", "unicode"] }
 
 [dev-dependencies]
 proptest = "=1.12.0"

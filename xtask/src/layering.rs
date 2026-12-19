@@ -210,7 +210,7 @@ pub fn kipple_rules() -> Rules {
         // Pure, I/O-free crates only. Adding one is a deliberate, reviewed change.
         external_allowlist: BTreeMap::from([(
             "kipple-core",
-            &["serde", "thiserror", "unicode-normalization"][..],
+            &["serde", "thiserror", "unicode-normalization", "regex"][..],
         )]),
         ignored: &["xtask"],
     }
