@@ -227,3 +227,17 @@ fn a_folder_can_be_synced_and_a_missing_one_says_so() {
         );
     }
 }
+
+#[test]
+fn dots_are_resolved_in_the_text_like_win32_does() {
+    use std::path::{Path, PathBuf};
+    let clean = |p: &str| super::without_dots(Path::new(p));
+    assert_eq!(
+        clean("/r/real/../real/f.txt"),
+        PathBuf::from("/r/real/f.txt")
+    );
+    assert_eq!(clean("/r/./a/./b"), PathBuf::from("/r/a/b"));
+    assert_eq!(clean("/../a"), PathBuf::from("/a"));
+    assert_eq!(clean("/a/b/../../.."), PathBuf::from("/"));
+    assert_eq!(clean("a/../../b"), PathBuf::from("../b"));
+}

@@ -369,7 +369,10 @@ impl<'a> PlanStore<'a> {
                 })
             }
             Err(ExecutorError::State(e)) => Err(PlanError::State(e)),
-            Err(ExecutorError::Crashed) => Err(PlanError::Crashed),
+            // `apply` never says these: they belong to resume, rollback and undo (K-4.7, K-4.8).
+            Err(
+                ExecutorError::Crashed | ExecutorError::NotResumable | ExecutorError::NotUndoable,
+            ) => Err(PlanError::Crashed),
         }
     }
 }

@@ -9,7 +9,7 @@ pub mod jobs;
 pub mod locations;
 pub mod plans;
 pub mod platform_facts;
-pub mod rename;
 pub mod recovery;
+pub mod rename;
 pub mod scan;
 pub mod validator;

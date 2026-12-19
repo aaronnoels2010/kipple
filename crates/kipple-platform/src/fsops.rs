@@ -135,6 +135,9 @@ fn stat(path: &Path) -> io::Result<DirEntry> {
 fn stat(path: &Path) -> io::Result<DirEntry> {
     use crate::{Directories, NativeDirectories, PortError};
 
+    // The verbatim form the Win32 calls here use takes `..` and `.` literally; Win32 and std
+    // resolve them in the text for an ordinary path, and so must this.
+    let path = &without_dots(path);
     match crate::os::stat_path(path) {
         Ok(entry) => return Ok(entry),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
@@ -152,6 +155,34 @@ fn stat(path: &Path) -> io::Result<DirEntry> {
         .into_iter()
         .find(|entry| entry.name == name)
         .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+}
+
+/// `path` with `.` removed and `..` applied to the component before it, in the text (links are
+/// not looked at: this is what Win32 does to an ordinary path). A `..` at the root stays at it.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+fn without_dots(path: &Path) -> std::path::PathBuf {
+    use std::path::Component;
+
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Only a real folder name is popped, never the root or prefix.
+                let pops = matches!(out.components().next_back(), Some(Component::Normal(_)));
+                if pops {
+                    out.pop();
+                } else if !matches!(
+                    out.components().next_back(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// The no-overwrite move of the OS this runs on.
