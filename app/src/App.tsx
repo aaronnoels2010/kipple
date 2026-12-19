@@ -6,6 +6,7 @@ import { FormattedMessage } from "react-intl";
 import { EmptyState } from "./components/EmptyState";
 import { BrowseProvider, useBrowseState } from "./features/browse/BrowseProvider";
 import { BrowseScreen } from "./features/browse/BrowseScreen";
+import { RenameScreen } from "./features/rename/RenameScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { CheatSheet } from "./shell/CheatSheet";
 import { section, type SectionId } from "./shell/sections";
@@ -39,6 +40,7 @@ function Shell() {
   const { state: browse, update: updateBrowse } = useBrowseState();
   const [nav, setNav] = useState<Navigation>({ section: "overview", focusTitle: false });
   const [helpOpen, setHelpOpen] = useState(false);
+  const [renameIds, setRenameIds] = useState<number[]>([]);
   const searchRef = useRef<HTMLInputElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
 
@@ -84,7 +86,14 @@ function Shell() {
             <FormattedMessage id={label} />
           </h1>
           {nav.section === "browse" ? (
-            <BrowseScreen />
+            <BrowseScreen
+              onRename={(ids) => {
+                setRenameIds(ids);
+                goTo("rename");
+              }}
+            />
+          ) : nav.section === "rename" ? (
+            <RenameScreen itemIds={renameIds} />
           ) : empty ? (
             <div className="grid flex-1 place-content-center">
               <EmptyState

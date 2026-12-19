@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useCallback, useMemo, useState } from "react";
-import { FolderSearch, ExternalLink } from "lucide-react";
+import { FolderSearch, ExternalLink, PencilLine } from "lucide-react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { EmptyState } from "../../components/EmptyState";
@@ -15,10 +15,12 @@ import { Toolbar } from "./Toolbar";
 import { BackendError, useItems } from "./useItems";
 import { useLocations } from "./useLocations";
 import { useOpenItem } from "./useOpenItem";
+import { InlineRename } from "../rename/InlineRename";
 import { useScans } from "./useScans";
 
 /** Browse (K-2.9): every Item in the index, filtered, sorted and searched, as a list or a grid. */
-export function BrowseScreen() {
+/** `onRename` sends Items to the Rename screen. */
+export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => void } = {}) {
   const intl = useIntl();
   const { state, update } = useBrowseState();
   const locations = useLocations();
@@ -27,6 +29,7 @@ export function BrowseScreen() {
   const [selectedId, setSelectedId] = useState<number>();
   const [quickLook, setQuickLook] = useState(false);
   const opener = useOpenItem();
+  const [renaming, setRenaming] = useState<number>();
 
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
@@ -86,6 +89,11 @@ export function BrowseScreen() {
       className="flex min-h-0 flex-1 flex-col gap-3"
       onKeyDown={(e) => {
         if (e.key === "Escape" && quickLook) setQuickLook(false);
+        // F2 renames the selected Item in place (K-6.5), wherever the focus is in the list.
+        if (e.key === "F2" && selectedId !== undefined && !(e.target instanceof HTMLInputElement)) {
+          e.preventDefault();
+          setRenaming(selectedId);
+        }
       }}
     >
       <Toolbar />
@@ -104,10 +112,26 @@ export function BrowseScreen() {
           <QuickLook itemId={selectedId} onOpenDefault={() => void opener.open(selectedId)} onClose={() => setQuickLook(false)} />
         )}
       </div>
+      {renaming !== undefined && items.find((i) => i.id === renaming) && (
+        <InlineRename key={renaming} item={items.find((i) => i.id === renaming)!} onClose={() => setRenaming(undefined)} />
+      )}
       {selectedId !== undefined && (
         <div role="toolbar" aria-label={intl.formatMessage({ id: "open.actions" })} className="flex gap-2">
           <ActionButton icon={ExternalLink} label="open.action.open" keys="Enter" onClick={() => void opener.open(selectedId)} />
           <ActionButton icon={FolderSearch} label="open.action.reveal" keys="R" onClick={() => void opener.reveal(selectedId)} />
+          <ActionButton icon={PencilLine} label="rename.action.rename" keys="F2" onClick={() => setRenaming(selectedId)} />
+        </div>
+      )}
+      {onRename && items.length > 0 && (
+        <div>
+          <button
+            type="button"
+            onClick={() => onRename(items.map((i) => i.id))}
+            className="inline-flex h-[34px] items-center gap-2 rounded-md border border-border bg-surface px-3 font-semibold shadow-1 hover:bg-surface-2"
+          >
+            <PencilLine size={16} strokeWidth={1.9} aria-hidden="true" />
+            <FormattedMessage id="rename.action.renameListed" values={{ count: items.length }} />
+          </button>
         </div>
       )}
       <ConfirmOpenDialog request={opener.pending} onConfirm={opener.confirm} onCancel={opener.cancel} />
