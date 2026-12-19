@@ -475,16 +475,20 @@ The safety foundation. **This slice gets the most thorough tests.**
     - These steps work: replace (plain/regex), prefix/suffix, sequence, case, date tokens (`{created}`, `{modified}`, `{exif.date}`), trim, normalise and change extension.
     - The engine is a pure function.
     - **Property tests** cover no collisions after validation, stability, and extensions being preserved.
+  - **Notes:** `kipple_core::rename` (`Step`, `rename()`, `operations()`); step JSON is tagged `{"type": "replace" | "remove" | "prefix" | "suffix" | "sequence" | "case" | "date" | "trim" | "normalise" | "extension", …}`. Regex uses the `regex` crate (linear time, size-limited; added to the core allowlist in `xtask layering`); `{created}`-style tokens are the `date` step (`%Y %y %m %d %H %M %S`), not text tokens in a prefix. The time zone is the caller's `utc_offset_secs` (core reads no clock or zone). A name nobody changes keeps its form (macOS NFD); a changed one is written NFC. Rows are in item order; the counter follows that order. A row with any issue is skipped, and a skipped row keeps its old name, so whoever wanted that name is skipped too (`duplicate_in_batch`). A swap or loop (`a`→`b`, `b`→`a`) is refused as `rename_cycle`: a batch makes no temporary names. `RenameRow.order` puts a row after the one whose old name it takes (`a`→`b`, `b`→`c` runs `b` first).
 - [ ] **K-6.2 Preview & plan** · S
   - **Done when:** `rename.preview` is debounced and returns new names plus issues, and `plans.rename` creates the plan.
+  - **Notes (preview done, plan part waits for K-4.4):** Tauri command `rename_preview(item_ids, steps, utc_offset_minutes)` → `RenamePreview { rows, step_errors, apply_count, skip_count }`; the I/O (group by folder, volume rules, folder listing) is `kipple_engine::rename::preview`. The UI debounces (about 50 ms) and sends its zone offset (`-new Date().getTimezoneOffset()`; one offset for all dates, so a date across a DST change can be an hour off). Error codes: `rename_folder_unreadable`, `rename_too_many_items`, `item_not_found`. **K-4.4:** `plans.rename(item_ids, steps)` must re-run the same `preview` (never trust a UI preview), refuse a plan while `step_errors` is not empty, load each item's `Source` from the index, and build the plan from `kipple_core::rename::operations(&sources, &rows)` (applied rows only, already in run order). The Validator and the Executor still re-check everything; a case-only row (`case_only`) needs the two-step rename. Rows with issues are the "skip M" count.
 - [ ] **K-6.3 Rename UI** · M
   - **Done when:**
     - The step pipeline supports drag to reorder.
     - The live before → after table highlights the changed part.
     - **Conflict and invalid-name rows** are marked.
     - The action bar reads "Rename N, skip M".
+  - **Notes:** the UI needs a locale string per issue code: `invalid_name` problems (`empty`, `dot_name`, `illegal_char` {char}, `reserved_name` {name}, `trailing_dot`, `trailing_space`, `too_long` {max}, `path_too_long` {max}, `not_unicode`, `not_normalised`), `duplicate_in_batch`, `exists_in_folder`, `missing_date`, `rename_cycle`; and per step error code (`empty_find`, `bad_regex`, `bad_date_format`, `bad_extension`). Highlight the changed part by diffing `old_name` and `new_name` in the UI. The preview returns every row, so a 10k table needs virtualisation. Sequence start/step/digits are numbers in `StepView`.
 - [ ] **K-6.4 Presets** · S
   - **Done when:** `config/rename-presets.json` has a versioned schema, presets can be saved and loaded, and "Holiday photos" ships as a built-in example.
+  - **Notes:** a preset is a name plus `Vec<kipple_core::rename::Step>` (serde, tagged by `type`; every field but the tag may be defaulted, so old presets keep loading when a step gains an optional field). Add a `version` and migrate on load. "Holiday photos" can be `date` (exif_date, `%Y-%m-%d`, start, `_`) + `replace` + `sequence` (3 digits, end) with `case` as needed. A preset never stores paths or item IDs.
 - [ ] **K-6.5 Single inline rename** · S
   - **Done when:** `F2` / `Enter` renames inline, with the extension protected and live OS validation.
 

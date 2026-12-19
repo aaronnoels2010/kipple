@@ -7,5 +7,6 @@ pub mod enrich;
 pub mod executor;
 pub mod jobs;
 pub mod locations;
+pub mod rename;
 pub mod scan;
 pub mod validator;

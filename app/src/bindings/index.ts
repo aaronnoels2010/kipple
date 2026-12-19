@@ -71,6 +71,11 @@ export const commands = {
 	/**  `Some(token)` confirms a request an earlier call returned. */
 	itemsOpen: (id: number, token: string | null) => typedError<OpenOutcome, Coded>(__TAURI_INVOKE("items_open", { id, token })),
 	itemsReveal: (id: number) => typedError<null, Coded>(__TAURI_INVOKE("items_reveal", { id })),
+	/**
+	 *  The before → after names `steps` give the Items `item_ids`, with the codes of what stops
+	 *  each. `utc_offset_minutes` is the UI's local time zone (minutes east of UTC), for date steps.
+	 */
+	renamePreview: (itemIds: number[], steps: StepView[], utcOffsetMinutes: number) => typedError<RenamePreview, Coded>(__TAURI_INVOKE("rename_preview", { itemIds, steps, utcOffsetMinutes })),
 };
 
 /** Events */
@@ -99,6 +104,8 @@ export type AppearanceChanged = {
 	appearance: Appearance,
 };
 
+export type CaseStyleView = "lower" | "upper" | "title" | "kebab" | "snake";
+
 /**
  *  Something the UI should show, as a stable code plus parameters. The frontend turns it into
  *  a translated sentence (`locales/{en,nl}`); the backend never formats text itself.
@@ -107,6 +114,8 @@ export type Coded = {
 	code: string,
 	params: { [key in string]: Param },
 };
+
+export type DateSourceView = "created" | "modified" | "exif_date";
 
 /**  The default user folders Kipple offers (FUNCTIONAL_PLAN §1). */
 export type DefaultFolder = "desktop" | "downloads" | "documents" | "pictures" | "music" | "videos";
@@ -200,6 +209,8 @@ export type LocationView = {
 	can_trash: boolean,
 };
 
+export type NormaliseModeView = "nfc" | "strip_accents";
+
 /**  What the UI asks the user before a risky open. */
 export type OpenConfirmation = {
 	/**  Send this back with `items_open` to confirm. Valid once, for this Item only. */
@@ -230,6 +241,8 @@ export type PageRequest = {
  */
 export type Param = string | number | null | boolean;
 
+export type PositionView = "start" | "end";
+
 /**  What the UI gets from `preview_open`: enough to pick a renderer and fetch the content. */
 export type PreviewOpened = {
 	url: string,
@@ -238,6 +251,31 @@ export type PreviewOpened = {
 	mime: string,
 	/**  In bytes (`f64`: specta has no 64-bit integers). */
 	size: number | null,
+};
+
+export type RenamePreview = {
+	/**  In the order the IDs came in. */
+	rows: RenameRowView[],
+	step_errors: StepErrorView[],
+	/**  "Rename N": rows that change and have no issue. */
+	apply_count: number,
+	/**  "skip M": rows that change but have an issue. */
+	skip_count: number,
+};
+
+/**  One Item of the preview. */
+export type RenameRowView = {
+	item_id: number,
+	old_name: string,
+	new_name: string,
+	changed: boolean,
+	/**  Only letter case (or Unicode form) changes, on a volume that ignores it. */
+	case_only: boolean,
+	/**
+	 *  What stops the row (`duplicate_in_batch`, `exists_in_folder`, `illegal_char`…). A row with
+	 *  any is skipped when the batch is applied.
+	 */
+	issues: Coded[],
 };
 
 export type ScanPhase = "queued" | "running" | "paused" | "done" | "cancelled" | "failed";
@@ -262,6 +300,8 @@ export type ScanView = {
 	failure: string | null,
 };
 
+export type ScopeView = "stem" | "extension" | "name";
+
 export type SortField = "name" | "size" | "modified" | "last_used";
 
 export type SortSpec = {
@@ -270,6 +310,21 @@ export type SortSpec = {
 };
 
 export type StatusFilter = "hidden" | "placeholder" | "offline";
+
+/**
+ *  A step that can't run: its place in the list and a code (`empty_find`, `bad_regex`,
+ *  `bad_date_format`, `bad_extension`). While one exists, no row changes.
+ */
+export type StepErrorView = {
+	index: number,
+	code: string,
+};
+
+/**
+ *  One rename step, as the UI writes it (the same shape as `kipple_core::rename::Step`, which
+ *  presets and plans store).
+ */
+export type StepView = { type: "replace"; find: string; with: string; regex?: boolean; match_case?: boolean; scope: ScopeView } | { type: "remove"; chars: string; scope: ScopeView } | { type: "prefix"; text: string } | { type: "suffix"; text: string } | { type: "sequence"; start: number; by: number; digits: number; position: PositionView; separator: string } | { type: "case"; style: CaseStyleView; scope: ScopeView } | { type: "date"; source: DateSourceView; format: string; position: PositionView; separator: string } | { type: "trim" } | { type: "normalise"; mode: NormaliseModeView } | { type: "extension"; to: string };
 
 export type Theme = "light" | "dark";
 

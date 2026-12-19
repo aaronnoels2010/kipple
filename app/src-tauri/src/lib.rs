@@ -14,6 +14,7 @@ mod own_files;
 mod portable;
 mod preview;
 mod redact;
+mod rename;
 mod scans;
 mod settings;
 

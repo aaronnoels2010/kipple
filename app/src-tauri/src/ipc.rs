@@ -29,13 +29,16 @@ impl Coded {
 /// TypeScript type includes `null`. Only pass finite numbers.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(untagged)]
-#[expect(
-    dead_code,
-    reason = "exported to TypeScript now; the first commands returning Coded arrive with the scanner"
-)]
 pub enum Param {
     Text(String),
     Number(f64),
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "exported to TypeScript now; the first command with a flag parameter comes later"
+        )
+    )]
     Bool(bool),
 }
 
@@ -93,6 +96,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::preview::preview_thumbnail,
             crate::open::items_open,
             crate::open::items_reveal,
+            crate::rename::rename_preview,
         ])
         .events(tauri_specta::collect_events![
             crate::appearance::AppearanceChanged,

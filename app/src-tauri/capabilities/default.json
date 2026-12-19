@@ -27,6 +27,7 @@
     "allow-preview-thumbnail",
     "allow-items-open",
     "allow-items-reveal",
+    "allow-rename-preview",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]
