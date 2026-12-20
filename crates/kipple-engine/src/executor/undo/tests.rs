@@ -45,7 +45,17 @@ fn volumes() -> FakeVolumes {
         stable_file_ids: true,
         storage: StorageKind::Ssd,
     };
-    FakeVolumes::single("v1", PathBuf::from("/"), caps)
+    FakeVolumes::single("v1", at("/"), caps)
+}
+
+/// `path` under the volume root: `/` here, `C:\` on Windows (where `/` isn't absolute, so no
+/// volume holds it).
+fn at(path: &str) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(format!("C:{}", path.replace('/', "\\")))
+    } else {
+        PathBuf::from(path)
+    }
 }
 
 /// What is at the place now: file `ID`, born at `born`, with `stamp`.
@@ -78,7 +88,7 @@ fn identity(path: &str) -> Identity {
     Identity {
         volume: VolumeId("v1".into()),
         file: Some(FileId(ID)),
-        path: path.into(),
+        path: at(path),
     }
 }
 
@@ -89,8 +99,8 @@ fn entry(op_kind: OpKind, undo: &UndoInfo) -> EntryRow {
         seq: 0,
         op_kind,
         step: String::new(),
-        src_path: Some("/a/c.txt".into()),
-        dst_path: Some("/a/c2.txt".into()),
+        src_path: Some(at("/a/c.txt")),
+        dst_path: Some(at("/a/c2.txt")),
         tmp_path: None,
         status: EntryStatus::Done,
         identity_json: None,
@@ -118,7 +128,7 @@ fn undo_move(stamp: Option<ContentStamp>, now: DirEntry) -> Result<bool, UndoSki
     };
     match undoer.inverse(&[&row])? {
         Some((UndoStep::Op(Operation::Move { to, .. }), changed)) => {
-            assert_eq!(to, PathBuf::from("/a/c.txt"));
+            assert_eq!(to, at("/a/c.txt"));
             Ok(changed)
         }
         other => panic!("not a move back: {other:?}"),
@@ -189,7 +199,7 @@ fn undo_create(born: Option<i64>) -> Result<(), UndoSkipReason> {
         identity: Some(identity("/a/new")),
     };
     let row = EntryRow {
-        dst_path: Some("/a/new".into()),
+        dst_path: Some(at("/a/new")),
         ..entry(OpKind::CreateDir, &undo)
     };
     let (files, volumes) = (OneEntry(found(EntryKind::Dir, born, &left(0))), volumes());
