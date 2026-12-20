@@ -54,11 +54,16 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
   const [trashing, setTrashing] = useState<number[] | null>(null);
   const closeTrash = useCallback(() => setTrashing(null), []);
 
+  // The loaded pages only (at most MAX_PAGES): `offset` Items come before them.
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const offset = query.data?.pageParams[0]?.start ?? 0;
+  const { hasNextPage, isFetchingNextPage, fetchNextPage, hasPreviousPage, isFetchingPreviousPage, fetchPreviousPage } = query;
   const loadMore = useCallback(() => {
     if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
   }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  const loadPrevious = useCallback(() => {
+    if (hasPreviousPage && !isFetchingPreviousPage) void fetchPreviousPage();
+  }, [hasPreviousPage, isFetchingPreviousPage, fetchPreviousPage]);
 
   const view = {
     items,
@@ -67,8 +72,11 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     onOpen: (id: number) => void opener.open(id),
     onReveal: (id: number) => void opener.reveal(id),
     onQuickLook: () => setQuickLook((open) => !open),
+    offset,
     hasMore: Boolean(hasNextPage),
     loadMore,
+    hasPrevious: Boolean(hasPreviousPage),
+    loadPrevious,
     label: intl.formatMessage({ id: "browse.list" }),
     drag: move && {
       onDragStart: (e: DragEvent, item: ItemView) => move.startDrag(e, [item]),

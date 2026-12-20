@@ -47,12 +47,14 @@ fn run(command: Command) -> Result<Vec<(&'static str, u64)>, CliError> {
             files,
             keep,
             last_used_in,
+            trash,
         } => {
-            let r = bench(files, keep.as_deref(), last_used_in.as_deref())?;
+            let r = bench(files, keep.as_deref(), last_used_in.as_deref(), trash)?;
             let mut lines = vec![
                 ("files", r.files),
                 ("items", r.first_scan.summary.items),
                 ("first_scan_ms", ms(r.first_scan.took)),
+                ("optimize_ms", ms(r.optimize)),
                 ("rescan_ms", ms(r.rescan.took)),
                 ("rescan_written", written(&r.rescan)),
                 ("changed", r.changed),
@@ -106,7 +108,21 @@ fn run(command: Command) -> Result<Vec<(&'static str, u64)>, CliError> {
                 ("plan_ops", more.plan_ops),
                 ("plan_validate_ms", ms(more.plan_validate)),
                 ("plan_build_ms", ms(more.plan_build)),
+                ("preview_text_ms", ms(r.preview.text)),
+                ("preview_image_ms", ms(r.preview.image)),
+                ("preview_pdf_ms", ms(r.preview.pdf)),
+                ("preview_video_ms", ms(r.preview.video)),
+                ("preview_worst_ms", ms(r.preview.worst())),
             ]);
+            if let Some(t) = r.trash {
+                lines.extend([
+                    ("trash_ops", t.ops),
+                    ("trash_done", t.done),
+                    ("trash_ms", ms(t.took)),
+                    ("trash_restored", t.restored),
+                    ("trash_restore_ms", ms(t.restore_took)),
+                ]);
+            }
             if let Some((took, signals)) = r.last_used.folder {
                 lines.push(("last_used_dir_ms", ms(took)));
                 lines.push(("last_used_dir_signals", signals));

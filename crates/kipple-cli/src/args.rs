@@ -6,7 +6,7 @@ use std::path::PathBuf;
 pub const USAGE: &str = "\
 usage: kipple-cli gen-tree <dir> [--files N]
        kipple-cli scan <dir> [--index PATH]
-       kipple-cli bench [--files N] [--keep DIR] [--last-used-in DIR]";
+       kipple-cli bench [--files N] [--keep DIR] [--last-used-in DIR] [--trash N]";
 
 /// Files `gen-tree` and `bench` make when `--files` isn't given: the S4 benchmark size.
 pub const DEFAULT_FILES: u64 = 100_000;
@@ -27,6 +27,9 @@ pub enum Command {
         /// A folder to ask the OS for last-used signals as well (spike S3): the generated
         /// tree was never opened by anyone, so it has none.
         last_used_in: Option<PathBuf>,
+        /// Files to move to the real Trash and back (0: none). It uses the Trash of whoever
+        /// runs it, so it is off unless asked for.
+        trash: u64,
     },
 }
 
@@ -49,7 +52,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, UsageEr
     let allowed: &[&str] = match command.as_str() {
         "gen-tree" => &["--files"],
         "scan" => &["--index"],
-        "bench" => &["--files", "--keep", "--last-used-in"],
+        "bench" => &["--files", "--keep", "--last-used-in", "--trash"],
         _ => return Err(usage("unknown command")),
     };
     if flags.iter().any(|(flag, _)| !allowed.contains(flag)) {
@@ -73,6 +76,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, UsageEr
             files,
             keep: flag("--keep").map(PathBuf::from),
             last_used_in: flag("--last-used-in").map(PathBuf::from),
+            trash: match flag("--trash") {
+                Some(n) => n.parse().map_err(|_| usage("--trash wants a number"))?,
+                None => 0,
+            },
         }),
         (_, []) => Err(usage(format!("{command} needs a folder"))),
         _ => Err(usage(format!("{command}: too many arguments"))),
@@ -151,12 +158,15 @@ mod tests {
                 "--files",
                 "5",
                 "--last-used-in",
-                "h"
+                "h",
+                "--trash",
+                "7"
             ]),
             Ok(Command::Bench {
                 files: 5,
                 keep: Some("k".into()),
-                last_used_in: Some("h".into())
+                last_used_in: Some("h".into()),
+                trash: 7
             })
         );
         assert_eq!(
@@ -164,7 +174,8 @@ mod tests {
             Ok(Command::Bench {
                 files: DEFAULT_FILES,
                 keep: None,
-                last_used_in: None
+                last_used_in: None,
+                trash: 0
             })
         );
     }
@@ -182,6 +193,7 @@ mod tests {
             &["gen-tree", "a", "--files", "-1"],
             &["gen-tree", "a", "--files", "1", "--files", "2"],
             &["bench", "--keep"],
+            &["bench", "--trash", "all"],
             &["scan", "a", "--index", "--files"],
         ] {
             assert!(p(args).is_err(), "{args:?}");

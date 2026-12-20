@@ -556,7 +556,7 @@ All results are **codes + parameters** ([ADR-0004](adr/0004-i18n-codes-not-text.
 | Contract | Each platform adapter on its real OS | CI matrix: macOS, Windows, Ubuntu |
 | Frontend | Components and hooks with mocked bindings | Vitest, Testing Library |
 | E2E | Scan → review → trash → undo; batch rename; conflict resolution | Playwright against the UI with an IPC mock; `tauri-driver` smoke tests on Linux/Windows (no macOS support) |
-| Performance | Synthetic 100k / 1M trees: scan, re-scan, search, idle memory | `criterion`, `kipple-cli bench`, run nightly |
+| Performance | Synthetic 100k / 1M trees: scan, re-scan, browse, search, preview, thumbnails, plans, Trash; idle memory of the app. Numbers and margins: [PERFORMANCE.md](PERFORMANCE.md) | `kipple-cli bench`, `cargo xtask bench-compare` against `bench/baseline.json`, nightly (`bench-nightly.yml`) |
 | i18n | Missing or unused keys, pseudo-locale snapshot, Rust catalog in sync | CI script |
 
 ### Installers & release

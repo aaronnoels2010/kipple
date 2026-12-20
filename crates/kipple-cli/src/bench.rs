@@ -2,7 +2,8 @@
 //! `bench`: the K-2.6 scan benchmark (targets from spike S4, K-0.5) on a generated tree: first
 //! scan, rescan without changes, rescan after about 1% of the files changed, and one search; then
 //! the enrich pass over the whole tree with the OS's last-used signals (spike S3, K-2.8), timed
-//! apart from the rest of the pass.
+//! apart from the rest of the pass. Then browse, search, thumbnails, plans and preview opening
+//! (K-8.4), and with `--trash N` a real Trash of N files and its Undo.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -27,6 +28,8 @@ use kipple_platform::{
 
 use crate::CliError;
 use crate::bench_more::{More, run as run_more};
+use crate::bench_preview::PreviewReport;
+use crate::bench_trash::TrashReport;
 use crate::scan::run_scan;
 use crate::tree::{ensure_missing_or_empty, fill_some, gen_tree, touch_some};
 
@@ -83,6 +86,8 @@ pub struct DetectTotals {
 pub struct Report {
     pub files: u64,
     pub first_scan: Timed,
+    /// `IndexDb::optimize` after the first scan, as the app runs it.
+    pub optimize: Duration,
     pub rescan: Timed,
     /// How many files changed before the last rescan.
     pub changed: u64,
@@ -93,7 +98,10 @@ pub struct Report {
     pub last_used: LastUsedReport,
     /// Browse, search, thumbnails and plans (K-8.4).
     pub more: More,
+    pub preview: PreviewReport,
     pub detect: DetectReport,
+    /// `--trash N`: N files to the Trash and back.
+    pub trash: Option<TrashReport>,
     /// The most memory the process has had resident at once, in bytes. It's the process's
     /// peak so far: a run after a bigger one in the same process reports the bigger one's.
     pub peak_memory: Option<u64>,
@@ -105,6 +113,7 @@ pub fn bench(
     files: u64,
     keep: Option<&Path>,
     last_used_in: Option<&Path>,
+    trash: u64,
 ) -> Result<Report, CliError> {
     let temp = tempfile::tempdir()?;
     let work = match keep {
@@ -119,6 +128,11 @@ pub fn bench(
     let mut setup = Setup::new(&root, &temp.path().join("index.db"))?;
 
     let first_scan = setup.scan()?;
+    // The app gathers query statistics after each scan (K-2.9): browse and search plans need
+    // them. Later scans find them up to date.
+    let started = Instant::now();
+    setup.index.optimize()?;
+    let optimize = started.elapsed();
     let rescan = setup.scan()?;
     let changed = touch_some(&root, 100)?;
     let changed_rescan = setup.scan()?;
@@ -133,11 +147,26 @@ pub fn bench(
         &setup.protected,
         temp.path(),
     )?;
+    let preview = crate::bench_preview::run(temp.path(), &setup.protected)?;
     let detect = setup.detect(&root)?;
+    // Last: it moves files of the tree (and puts them back).
+    let trash = (trash > 0)
+        .then(|| {
+            crate::bench_trash::run(
+                &setup.index,
+                &setup.location,
+                &setup.volumes,
+                &setup.protected,
+                temp.path(),
+                usize::try_from(trash).unwrap_or(usize::MAX),
+            )
+        })
+        .transpose()?;
 
     Ok(Report {
         files,
         first_scan,
+        optimize,
         rescan,
         changed,
         changed_rescan,
@@ -145,7 +174,9 @@ pub fn bench(
         enrich,
         last_used,
         more,
+        preview,
         detect,
+        trash,
         peak_memory: kipple_platform::peak_memory(),
     })
 }

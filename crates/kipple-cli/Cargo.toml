@@ -13,6 +13,7 @@ kipple-core = { path = "../kipple-core" }
 kipple-engine = { path = "../kipple-engine" }
 kipple-index = { path = "../kipple-index" }
 kipple-platform = { path = "../kipple-platform" }
+kipple-preview = { path = "../kipple-preview" }
 # A throwaway index for `scan` without `--index`, and the tree `bench` generates.
 tempfile = "=3.27.0"
 thiserror = "=2.0.21"

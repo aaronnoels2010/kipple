@@ -1,0 +1,53 @@
+{
+  "_comment": [
+    "Per-OS baselines for the nightly benchmark (.github/workflows/bench-nightly.yml), read by",
+    "'cargo xtask bench-compare'. entries.<os>.<files>.metrics: the *_ms and peak_*_mb lines of a",
+    "'kipple-cli bench' run. An OS or size without an entry is only reported, never fails; the",
+    "comparer prints the entry to paste. Margins and how to update: docs/PERFORMANCE.md.",
+    "Windows, Linux and every 1M entry: filled by the nightly run (paste what the comparer prints)."
+  ],
+  "entries": {
+    "macos": {
+      "100000": {
+        "source": "Apple M3 Max laptop, 16 cores, macOS 27.2, release build, warm cache (local, 2026-12-20). Replace with the macos-latest runner's numbers after the first nightly.",
+        "time_factor": 6,
+        "metrics": {
+          "browse_first_ms": 0,
+          "browse_rare_worst_ms": 21,
+          "browse_walk_worst_ms": 0,
+          "browse_worst_ms": 26,
+          "changed_rescan_ms": 623,
+          "detect_ms": 1183,
+          "detect_rescan_ms": 507,
+          "detector_archive_extracted_ms": 345,
+          "detector_download_incomplete_ms": 53,
+          "detector_duplicate_ms": 8,
+          "detector_empty_dir_ms": 148,
+          "detector_empty_file_ms": 490,
+          "detector_installer_old_ms": 86,
+          "detector_large_old_ms": 47,
+          "detector_screenshot_old_ms": 2,
+          "enrich_ms": 8957,
+          "first_scan_ms": 2853,
+          "hash_ms": 227,
+          "last_used_ms": 85,
+          "optimize_ms": 24,
+          "peak_before_detect_mb": 141,
+          "peak_memory_mb": 143,
+          "plan_build_ms": 297,
+          "plan_validate_ms": 243,
+          "preview_image_ms": 0,
+          "preview_pdf_ms": 1,
+          "preview_text_ms": 0,
+          "preview_video_ms": 2,
+          "preview_worst_ms": 2,
+          "rescan_ms": 298,
+          "search_common_ms": 16,
+          "search_ms": 18,
+          "search_rare_ms": 0,
+          "thumbnail_each_ms": 16
+        }
+      }
+    }
+  }
+}
