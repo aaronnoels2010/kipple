@@ -15,25 +15,32 @@ A 100k run takes about 50 s on an M3 Max, plus the build; 1M takes about 6.5 min
 
 ## Targets and numbers
 
-macOS: Apple M3 Max laptop (16 cores, 48 GB, macOS 27.2), release build, warm cache, 2026-12-20. Windows and Linux: **filled by the nightly run**: run the workflow, then copy each runner's numbers from its job summary into this table (and its entry into the baseline, see below).
+Laptop: Apple M3 Max (16 cores, 48 GB, macOS 27.2), release build, warm cache, 2026-12-20. Runners: GitHub-hosted `macos-latest`, `windows-latest` and `ubuntu-latest`, 100k files with 1,000 trashes, nightly run 50628011366 (2026-12-20); these are the numbers in `bench/baseline.json`. 1M on the runners: by hand (Run workflow), not yet run.
 
-| §0 target | Benchmark key(s) | macOS 100k | macOS 1M | Windows | Linux |
-|---|---|---|---|---|---|
-| Up to 1M files | the whole 1M run | – | ✅ completes, peak memory 145 MB (K-2.6 budget 150 MB) | filled by the nightly run (1M by hand) | filled by the nightly run (1M by hand) |
-| First scan of 100k files < 60 s | `first_scan_ms` | ✅ 2.9 s | 29.1 s (no target) | filled by the nightly run | filled by the nightly run |
-| Rescan of 100k unchanged files < 5 s | `rescan_ms` | ✅ 0.30 s | 5.2 s (no target) | filled by the nightly run | filled by the nightly run |
-| (rescan after 1% changed) | `changed_rescan_ms` | 0.62 s | 7.1 s | filled by the nightly run | filled by the nightly run |
-| List scroll, filtering < 100 ms | `browse_first_ms`, `browse_walk_worst_ms` (30 pages deep) | ✅ < 1 ms, < 1 ms | ✅ < 1 ms, < 1 ms | filled by the nightly run | filled by the nightly run |
-| | `browse_worst_ms` (first page of 8 filters × 4 sorts × 2 directions) | ✅ 26 ms | ⚠️ 297 ms, see below | filled by the nightly run | filled by the nightly run |
-| | `search_common_ms`, `search_rare_ms` (a page of a name search) | ✅ 16 ms, < 1 ms | ⚠️ 168 ms, < 1 ms, see below | filled by the nightly run | filled by the nightly run |
-| | Browse memory in the webview | ✅ ≤ 3,000 rows (≈ 1 MB) kept, see below | ✅ same | same code | same code |
-| Selection < 100 ms | – | not measured (UI only; tests use a layout-less DOM) | | | |
-| Quick preview < 300 ms | `preview_worst_ms` (backend: checks, token, first response; text 200 KB, PNG 3 MB, PDF 8 MB, first 16 MB of a 64 MB video) | ✅ 2 ms | ✅ 2 ms | filled by the nightly run | filled by the nightly run |
-| | `thumbnail_each_ms` (128 px of a 512 px PNG, OS generator then Kipple's decoder, cache miss) | 16 ms | 16 ms | filled by the nightly run | filled by the nightly run |
-| Idle memory in the tray < 200 MB | idle-memory job: `idle_rss_mb`, `idle_private_mb` | ✅ 163 MB RSS with the window open (the tray is v1), see "Idle memory" | | filled by the nightly run (idle-memory job) | filled by the nightly run (idle-memory job) |
-| (Trash 1,000 files and Undo) | `trash_ms`, `trash_restore_ms` | 1.1 s, 6.8 s (5k tree), see "Trash" | | filled by the nightly run | filled by the nightly run |
-| (plans) | `plan_validate_ms`, `plan_build_ms` (10,000 Trash operations) | 0.24 s, 0.30 s | 0.31 s, 0.37 s | filled by the nightly run | filled by the nightly run |
-| (background work) | `enrich_ms`, `hash_ms`, `detect_ms` | 9.0 s, 0.2 s, 1.2 s | 117 s, 4.9 s, 15.3 s | filled by the nightly run | filled by the nightly run |
+| §0 target | Benchmark key(s) | Laptop 100k | Laptop 1M | macOS runner | Windows runner | Linux runner |
+|---|---|---|---|---|---|---|
+| Up to 1M files | the whole 1M run | – | ✅ completes, peak memory 145 MB (K-2.6 budget 150 MB) | 1M by hand | 1M by hand | 1M by hand |
+| First scan of 100k files < 60 s | `first_scan_ms` | ✅ 2.9 s | 29.1 s (no target) | ✅ 2.9 s | ✅ 23.9 s | ✅ 2.1 s |
+| Rescan of 100k unchanged files < 5 s | `rescan_ms` | ✅ 0.30 s | 5.2 s (no target) | ✅ 0.79 s | ✅ 3.4 s | ✅ 0.58 s |
+| (rescan after 1% changed) | `changed_rescan_ms` | 0.62 s | 7.1 s | 0.88 s | 8.9 s | 0.74 s |
+| List scroll, filtering < 100 ms | `browse_first_ms`, `browse_walk_worst_ms` (30 pages deep) | ✅ < 1 ms, < 1 ms | ✅ < 1 ms, < 1 ms | ✅ < 1 ms, < 1 ms | ✅ < 1 ms, < 1 ms | ✅ < 1 ms, < 1 ms |
+| | `browse_worst_ms` (first page of 8 filters × 4 sorts × 2 directions) | ✅ 26 ms | ⚠️ 297 ms, see below | ✅ 57 ms | ✅ 33 ms | ✅ 33 ms |
+| | `search_common_ms`, `search_rare_ms` (a page of a name search) | ✅ 16 ms, < 1 ms | ⚠️ 168 ms, < 1 ms, see below | ✅ 20 ms, 1 ms | ✅ 16 ms, < 1 ms | ✅ 18 ms, < 1 ms |
+| | Browse memory in the webview | ✅ ≤ 3,000 rows (≈ 1 MB) kept, see below | ✅ same | same code | same code | same code |
+| Selection < 100 ms | – | not measured (UI only; tests use a layout-less DOM) | | | | |
+| Quick preview < 300 ms | `preview_worst_ms` (backend: checks, token, first response; text 200 KB, PNG 3 MB, PDF 8 MB, first 16 MB of a 64 MB video) | ✅ 2 ms | ✅ 2 ms | ✅ 22 ms | ✅ 5 ms | ✅ 15 ms |
+| | `thumbnail_each_ms` (128 px of a 512 px PNG, OS generator then Kipple's decoder, cache miss) | 16 ms | 16 ms | 42 ms | 18 ms | 36 ms |
+| Idle memory in the tray < 200 MB | idle-memory job: `idle_rss_mb`, `idle_private_mb` | ✅ 163 MB RSS with the window open (the tray is v1), see "Idle memory" | | ⚠️ 221 MB RSS, 71 MB private, window open, see "Idle memory" | ⚠️ 337 MB RSS, 109 MB private, window open | ⚠️ 591 MB RSS, 389 MB private, window open, software rendering |
+| (Trash 1,000 files and Undo) | `trash_ms`, `trash_restore_ms` | 1.1 s, 6.8 s (5k tree), see "Trash" | | 0.96 s, 1.5 s | 140 s, 4.8 s, see "Trash" | 2.1 s, 0.47 s |
+| (plans) | `plan_validate_ms`, `plan_build_ms` (10,000 Trash operations) | 0.24 s, 0.30 s | 0.31 s, 0.37 s | 0.31 s, 0.28 s | 0.53 s, 0.56 s | 0.13 s, 0.14 s |
+| (background work) | `enrich_ms`, `hash_ms`, `detect_ms` | 9.0 s, 0.2 s, 1.2 s | 117 s, 4.9 s, 15.3 s | 3.7 s, 11.1 s, 1.9 s | 36.5 s, 7.0 s, 5.5 s | 1.7 s, 0.1 s, 2.4 s |
+| (peak memory of the headless run) | `peak_memory_mb` | | 145 MB | 147 MB | 77 MB | 74 MB |
+
+The runners are noisy (the same image varies up to 2x between days) and share their disk with the tree the run just wrote, so read the runner columns as orders of magnitude, not as a comparison between OSes.
+
+### Hashing on the runners: background I/O
+
+`hash_ms` is 0.2 s on the laptop and 0.1 s on the Linux runner, but 11 s on the macOS runner and 7 s on the Windows runner, for the same 1,000 files (2 MB). Not a regression: the Hasher reads under `BackgroundIo` (`crates/kipple-engine/src/hash.rs`, `crates/kipple-platform/src/os/io_priority.rs`): `IOPOL_THROTTLE` on macOS and background mode on Windows put its reads behind every other disk access, and right after generating and scanning 100k files the runner's disk is still busy (writeback, Spotlight, Defender). Linux's idle I/O class has no effect on the runner's scheduler. That is the behaviour we want on a user's machine (hashing must not slow the user down); the baseline holds the runners' throttled numbers, so a change that makes hashing itself slower still shows. The detectors (`detector_*_ms`, about 60 to 120 ms on every runner) only failed the first nightly because the laptop baseline had them at a few milliseconds.
 
 What the headless numbers leave out: rendering in the webview (decoding a picture, pdf.js, a video player's start, laying out rows). The preview numbers are the backend half of opening one; the rest needs the real app (K-8.7 E2E).
 
@@ -49,13 +56,13 @@ The Browse list used to keep every page it loaded (`useInfiniteQuery` without `m
 
 ### Trash
 
-`kipple-cli bench --files 5000 --trash 1000` on the laptop: the Executor trashed 1,000 files in **1.1 s** (about 1.1 ms each, each Trash committed to the journal on its own, MVP_TASKS K-4.4) and the Undo put all 1,000 back in **6.8 s** (about 6.8 ms each). No §0 target covers it; the per-item commit is not the bottleneck at this size. The nightly runs the same 1,000 on each runner (`trash_*` keys, reported until a baseline has them).
+`kipple-cli bench --files 5000 --trash 1000` on the laptop: the Executor trashed 1,000 files in **1.1 s** (about 1.1 ms each, each Trash committed to the journal on its own, MVP_TASKS K-4.4) and the Undo put all 1,000 back in **6.8 s** (about 6.8 ms each). No §0 target covers it; the per-item commit is not the bottleneck at this size. The nightly runs the same 1,000 on each runner (`trash_*` keys): about 1 ms each on macOS and 2 ms on Linux, but **140 ms each on Windows** (140 s in all; the Undo takes 4.8 s). Likely cause: to record where each file went, the Windows backend lists the whole Recycle Bin before and after every move (`crate_trash::ids` and `find_new` in `crates/kipple-platform/src/os/trash_native.rs`), so each Trash costs more as the bin fills, quadratic over a batch. No §0 target covers it and a user rarely trashes 1,000 files at once, but it is the slowest number in the table; listing once per batch is the fix if it matters.
 
 ### Idle memory
 
 §0 means idle **in the tray**, with the webview destroyed. The tray is v1 (FUNCTIONAL_PLAN), so the MVP app can't be measured that way; spike S8 measured that state with a stand-in app loading the real UI: 27 MB (Windows), 124 MB (macOS runner), 213 MB RSS / 145 MB PSS (Linux runner, software rendering).
 
-What the idle-memory job measures instead is the real app **with its window open** on the first screen (onboarding), after a first launch: an upper bound for the tray state. Laptop, one run (`RUNS=1 WAIT=15 IDLE=20`): **163 MB RSS** over 4 processes, 126 MB physical footprint (without sudo, macOS hides the footprint of Apple's WebKit services, so that column only covers what it can see; CI has passwordless sudo). Windows and Linux: filled by the nightly run (idle-memory job) (Run workflow with "idle memory" ticked). An app with a 1M index open isn't measured here: the index lives in SQLite's page cache, bounded by `cache_size`, and the list by `maxPages` above.
+What the idle-memory job measures instead is the real app **with its window open** on the first screen (onboarding), after a first launch: an upper bound for the tray state. Laptop, one run (`RUNS=1 WAIT=15 IDLE=20`): **163 MB RSS** over 4 processes, 126 MB physical footprint (without sudo, macOS hides the footprint of Apple's WebKit services, so that column only covers what it can see; CI has passwordless sudo). Runners (Run workflow with "idle memory" ticked, median of 3, 2026-12-20): macOS **221 MB RSS / 71 MB private** over 3 processes, Windows **337 MB RSS / 109 MB private** over 7 processes, Linux **591 MB RSS / 389 MB private** over 3 processes. RSS counts shared WebKit/WebView2 pages once per process, so it overstates; private memory is under 200 MB on macOS and Windows. Linux is over it: the runner has no GPU, so WebKitGTK renders in software (spike S8 saw the same with the stand-in app, 213 MB RSS). The window-open state is not the §0 state; the tray (v1) is where the target applies. An app with a 1M index open isn't measured here: the index lives in SQLite's page cache, bounded by `cache_size`, and the list by `maxPages` above.
 
 ## The nightly comparison
 
@@ -66,9 +73,9 @@ What the idle-memory job measures instead is the real app **with its window open
 - **targets**: fails when a key was within its §0 target in the baseline and is over it now (first scan 60 s and rescan 5 s at 100k; browse and search 100 ms; preview 300 ms; peak memory 150 MB at 1M). A key already over its target in the baseline is reported as "over target (known)".
 - counts (`items`, `hash_mb`, `trash_done`…) are shown, not compared. A key in the baseline but missing from the run is reported as "missing".
 
-**No entry for the OS and size: nothing fails.** The table is still written, and the comparer prints the entry to paste. That is the state of Windows, Linux and every 1M size today.
+**No entry for the OS and size: nothing fails.** The table is still written, and the comparer prints the entry to paste. That is the state of every 1M size today.
 
-The macOS 100k entry was seeded from the laptop above with `time_factor: 6`, because a `macos-latest` runner is several times slower than an M3 Max. Replace it with the runner's own numbers once the first nightly has run, and drop the `time_factor`.
+The 100k entries are the runners' own numbers from nightly run 50628011366 (2026-12-20). The macOS one was first seeded from the laptop with `time_factor: 6`; the first nightly failed on it (`hash_ms` and two detectors, see "Hashing on the runners"), and it was replaced, without a `time_factor`.
 
 ### Updating the baseline
 
