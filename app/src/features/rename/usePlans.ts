@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 
 import { type BatchReportView, commands, type StepView } from "../../bindings";
+import { useFeedback } from "../feedback/FeedbackProvider";
 import { utcOffsetMinutes } from "./model";
 
 export interface PendingConfirmation {
@@ -28,10 +29,12 @@ export function usePlans() {
   const [error, setError] = useState<string>();
   const [pending, setPending] = useState<PendingConfirmation>();
   const running = useRef(false);
+  const { applied } = useFeedback();
 
   const apply = useCallback(async (planId: string, confirmed: boolean) => {
     const result = await commands.plansApply(planId, [], confirmed ? { confirmed: true, delete_permanently: null } : null);
     if (result.status === "ok") {
+      applied(result.data, "rename");
       setReport(result.data);
       return void queryClient.invalidateQueries({ queryKey: ["rename-preview"] });
     }
@@ -40,7 +43,7 @@ export function usePlans() {
       return setPending({ planId, ops: Number(params.ops ?? 0), bytes: Number(params.bytes ?? 0) });
     }
     setError(code);
-  }, [queryClient]);
+  }, [queryClient, applied]);
 
   /** Plans and applies `steps` over `itemIds`; `expected` is the preview's "Rename N". */
   const rename = useCallback(

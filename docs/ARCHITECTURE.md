@@ -505,8 +505,9 @@ plans.cleanup(item_ids) | plans.rename(item_ids, steps) | plans.move(item_ids, d
 plans.tidy(preset_id, location_id) | plans.retry(batch_id) | plans.get(plan_id)
 plans.apply(plan_id, resolutions, consent?) | plans.discard(plan_id)
 rename.preview(item_ids, steps)
-journal.batches(page) | journal.batch(id) | journal.undo(batch_id | entry_ids)
-recovery.pending | recovery.resume(batch_id) | recovery.rollback(batch_id)
+history.list(before?, sources, limit) | history.entries(batch_id) | history.undo(batch_id, operations?)
+batches.skipped(batch_id)
+recovery.list | recovery.resume(batch_id) | recovery.rollback(batch_id)
 marks.set | marks.clear
 preview.open(item_id) → preview_token | preview.meta(id) | preview.thumbnail(id, size)
 permissions.status | permissions.open_settings(kind)

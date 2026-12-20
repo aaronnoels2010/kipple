@@ -230,3 +230,47 @@ fn a_batch_is_marked_interrupted_and_running_again_without_losing_its_end() {
         (BatchStatus::RolledBack, Some(Timestamp(7)))
     );
 }
+
+#[test]
+fn history_pages_newest_first_with_entry_counts_and_a_kind_filter() {
+    let mut db = StateDb::open_in_memory().unwrap();
+    let mut ids = Vec::new();
+    for kind in [PlanKind::Cleanup, PlanKind::Rename, PlanKind::Cleanup] {
+        let mut b = batch(2);
+        b.source_kind = kind;
+        let (id, entries) = db.begin_batch(&b, &[entry(0, ""), entry(1, "")]).unwrap();
+        db.update_entries(&[done(entries[0], 5)]).unwrap();
+        ids.push(id);
+    }
+    let page = db.batches_page(None, &[], &[], 2).unwrap();
+    assert_eq!(
+        page.iter().map(|s| s.batch.id).collect::<Vec<_>>(),
+        [ids[2], ids[1]]
+    );
+    assert_eq!((page[0].counts.done, page[0].counts.pending), (1, 1));
+    let older = db.batches_page(Some(ids[1]), &[], &[], 10).unwrap();
+    assert_eq!(older.len(), 1);
+    assert_eq!(older[0].batch.id, ids[0]);
+    let renames = db.batches_page(None, &[PlanKind::Rename], &[], 10).unwrap();
+    assert_eq!(renames.len(), 1);
+    assert_eq!(renames[0].batch.id, ids[1]);
+    db.set_batch_status(ids[0], BatchStatus::Interrupted)
+        .unwrap();
+    let interrupted = db
+        .batches_page(None, &[], &[BatchStatus::Interrupted], 10)
+        .unwrap();
+    assert_eq!(interrupted.len(), 1);
+    assert_eq!(interrupted[0].batch.id, ids[0]);
+}
+
+#[test]
+fn history_counts_a_case_only_rename_once() {
+    let mut db = StateDb::open_in_memory().unwrap();
+    let (_, entries) = db
+        .begin_batch(&batch(1), &[entry(0, "to_temp"), entry(0, "to_final")])
+        .unwrap();
+    db.update_entries(&[done(entries[0], 1), done(entries[1], 1)])
+        .unwrap();
+    let page = db.batches_page(None, &[], &[], 10).unwrap();
+    assert_eq!((page[0].counts.done, page[0].counts.pending), (1, 0));
+}

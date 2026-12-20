@@ -6,9 +6,8 @@ import { planErrorKey } from "../plans/planErrors";
 import { useMove } from "./MoveProvider";
 
 /**
- * What the last move action did: Cut holds files, a paste needs a folder, a move finished or
- * failed. A status line in Browse, not a toast: History's toast with Undo (K-4.10) replaces the
- * "done" line.
+ * What the last move action did before a plan: Cut holds files, a paste needs a folder, the folder
+ * dialog failed. A finished move goes to the toast with Undo instead (K-4.10).
  */
 export function MoveNoticeBar() {
   const move = useMove();
@@ -20,16 +19,8 @@ export function MoveNoticeBar() {
     text = <FormattedMessage id="move.cut" values={{ count: notice.count, paste: shortcutLabel("V") }} />;
   } else if (notice.kind === "needsFolder") {
     text = <FormattedMessage id="move.paste.needsFolder" />;
-  } else if (notice.kind === "failed") {
-    text = <FormattedMessage id={planErrorKey(notice.error.code)} values={notice.error.params} />;
   } else {
-    const { done, skipped, failed: failures } = notice.report;
-    text =
-      (skipped ?? 0) + (failures ?? 0) === 0 ? (
-        <FormattedMessage id="move.done" values={{ count: done ?? 0, folder: notice.folder }} />
-      ) : (
-        <FormattedMessage id="move.partial" values={{ done: done ?? 0, skipped: skipped ?? 0, failed: failures ?? 0 }} />
-      );
+    text = <FormattedMessage id={planErrorKey(notice.error.code)} values={notice.error.params} />;
   }
   return (
     <p

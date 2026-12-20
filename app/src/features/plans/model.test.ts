@@ -47,4 +47,22 @@ describe("summarise", () => {
   it("skipping conflicts leaves those operations out too", () => {
     expect(summarise(plan, "skip").runnable).toBe(1);
   });
+
+  it("counts Trash operations on a drive without a Trash apart: kept unless the user consents", () => {
+    const op = (index: number, size: number) => ({ index, op: "trash", name: `f${index}`, size, new_name: null });
+    const trash: PlanView = {
+      ...plan,
+      kind: "cleanup",
+      operations: [op(0, 100), op(1, 200), op(2, 300), op(3, 400)],
+      issues: [
+        { operation: 1, code: "no_trash_on_volume", severity: "blocking", params: {} },
+        // No Trash and in use: skipped as in use, never deleted for good.
+        { operation: 2, code: "no_trash_on_volume", severity: "blocking", params: {} },
+        { operation: 2, code: "locked", severity: "blocking", params: {} },
+        { operation: 3, code: "placeholder", severity: "warning", params: {} },
+      ],
+      skipped: [],
+    };
+    expect(summarise(trash, "keep_both")).toMatchObject({ files: 4, runnable: 2, conflicts: 0, noTrash: 1, noTrashBytes: 200 });
+  });
 });

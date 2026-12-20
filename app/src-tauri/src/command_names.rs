@@ -48,4 +48,10 @@ const COMMAND_NAMES: &[&str] = &[
     "plans_tidy",
     "permissions_status",
     "permissions_open_settings",
+    "history_list",
+    "history_entries",
+    "history_undo",
+    "recovery_list",
+    "recovery_resume",
+    "recovery_rollback",
 ];

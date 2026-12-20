@@ -51,6 +51,12 @@
     "allow-plans-tidy",
     "allow-permissions-status",
     "allow-permissions-open-settings",
+    "allow-history-list",
+    "allow-history-entries",
+    "allow-history-undo",
+    "allow-recovery-list",
+    "allow-recovery-resume",
+    "allow-recovery-rollback",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

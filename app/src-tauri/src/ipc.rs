@@ -105,6 +105,12 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::tidy::plans_tidy,
             crate::permissions::permissions_status,
             crate::permissions::permissions_open_settings,
+            crate::history::history_list,
+            crate::history::history_entries,
+            crate::history::history_undo,
+            crate::history::recovery_list,
+            crate::history::recovery_resume,
+            crate::history::recovery_rollback,
         ])
         .events(tauri_specta::collect_events![
             crate::appearance::AppearanceChanged,

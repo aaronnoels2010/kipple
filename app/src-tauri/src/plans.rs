@@ -171,7 +171,7 @@ fn f(n: usize) -> f64 {
     n as f64
 }
 
-fn name_of(path: &Path) -> String {
+pub(crate) fn name_of(path: &Path) -> String {
     path.file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
@@ -240,7 +240,7 @@ fn plan_view(plan: &Plan, skipped: Vec<SkippedItem>) -> PlanView {
     }
 }
 
-fn report_view(report: &BatchReport) -> BatchReportView {
+pub(crate) fn report_view(report: &BatchReport) -> BatchReportView {
     BatchReportView {
         batch_id: report.batch.0 as f64,
         status: report.status.code().to_string(),
@@ -261,7 +261,7 @@ fn report_view(report: &BatchReport) -> BatchReportView {
     }
 }
 
-fn progress_event(event: &ApplyEvent) -> BatchProgress {
+pub(crate) fn progress_event(event: &ApplyEvent) -> BatchProgress {
     match event {
         ApplyEvent::Progress(p) => BatchProgress {
             batch_id: p.batch.0 as f64,
@@ -330,7 +330,7 @@ pub struct Machine {
 pub struct PlansState {
     /// `state.db`. Each call opens its own connection: an apply must not hold up `plans_get`.
     state: PathBuf,
-    machine: Machine,
+    pub(crate) machine: Machine,
     /// Folders the user picked as a destination, by token (ADR-0007: the UI holds the token, only
     /// Rust knows the path).
     destinations: Mutex<Vec<Destination>>,
@@ -406,7 +406,7 @@ impl PlansState {
         }
     }
 
-    fn db(&self) -> Result<StateDb, Coded> {
+    pub(crate) fn db(&self) -> Result<StateDb, Coded> {
         StateDb::open(&self.state).map_err(|e| {
             tracing::error!(error = %e, "can't open state.db");
             Coded::new("state_unavailable")
@@ -415,7 +415,7 @@ impl PlansState {
 
     /// The machine as the Validator sees it. A sync-root list that can't be read refuses the
     /// plan: "no sync roots" would silently hide that changes reach the user's other devices.
-    fn facts<'a>(&'a self, locations: &[Location]) -> Result<PlatformFacts<'a>, Coded> {
+    pub(crate) fn facts<'a>(&'a self, locations: &[Location]) -> Result<PlatformFacts<'a>, Coded> {
         let m = &self.machine;
         let sync_roots = match m.sync_roots.sync_roots() {
             Ok(roots) => roots,
@@ -844,12 +844,21 @@ pub async fn plans_apply(
 
 /// Queues a scan of every Location a plan acted in. The index is a cache of the disk.
 fn rescan_touched(app: &AppHandle, locations: &[Location], plan: &Plan) {
-    let mut touched = vec![false; locations.len()];
     let paths = plan
         .operations
         .iter()
         .flat_map(|op| [op.vacates().map(Path::to_path_buf), op.destination()])
         .flatten();
+    rescan_paths(app, locations, paths);
+}
+
+/// Queues a scan of every Location that holds one of `paths`.
+pub(crate) fn rescan_paths(
+    app: &AppHandle,
+    locations: &[Location],
+    paths: impl IntoIterator<Item = PathBuf>,
+) {
+    let mut touched = vec![false; locations.len()];
     for path in paths {
         for (flag, location) in touched.iter_mut().zip(locations) {
             *flag |= location.contains(&path);
@@ -877,7 +886,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
 
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures make real files
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use std::sync::Mutex;
 
@@ -894,13 +903,13 @@ mod tests {
 
     use super::*;
 
-    struct Fixture {
+    pub(crate) struct Fixture {
         _dir: tempfile::TempDir,
-        root: PathBuf,
-        browse: Browse,
-        locations: Vec<Location>,
-        plans: PlansState,
-        ids: Vec<u32>,
+        pub(crate) root: PathBuf,
+        pub(crate) browse: Browse,
+        pub(crate) locations: Vec<Location>,
+        pub(crate) plans: PlansState,
+        pub(crate) ids: Vec<u32>,
         index: PathBuf,
         base: PathBuf,
     }
@@ -929,7 +938,7 @@ mod tests {
     }
 
     /// Files `names` really exist in a Location and the index knows them; `ids` are their Item IDs.
-    fn fixture(names: &[&str]) -> Fixture {
+    pub(crate) fn fixture(names: &[&str]) -> Fixture {
         let dir = tempfile::tempdir().unwrap();
         let base = kipple_platform::canonical(dir.path()).unwrap();
         let root = base.join("loc");

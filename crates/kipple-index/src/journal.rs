@@ -111,6 +111,23 @@ pub struct EntryRow {
     pub updated_at: Timestamp,
 }
 
+/// How many entries of a batch are in each state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntryCounts {
+    pub pending: u64,
+    pub done: u64,
+    pub failed: u64,
+    pub skipped: u64,
+    pub unknown: u64,
+}
+
+/// A batch with what became of its entries: one History row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchSummary {
+    pub batch: BatchRow,
+    pub counts: EntryCounts,
+}
+
 /// A stored code this build doesn't know: refused, never guessed at.
 fn unknown_code(column: usize, kind: &str, code: &str) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(
@@ -315,6 +332,58 @@ impl StateDb {
             rusqlite::params_from_iter(statuses.iter().map(|s| s.code())),
             batch_row,
         )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// History: batches newest first, those with an ID below `before` (`None` = the newest), of
+    /// the given kinds and statuses (empty = all), at most `limit`. Each comes with its counts by
+    /// operation.
+    pub fn batches_page(
+        &self,
+        before: Option<BatchId>,
+        kinds: &[PlanKind],
+        statuses: &[BatchStatus],
+        limit: usize,
+    ) -> Result<Vec<BatchSummary>, StateError> {
+        let one_of = |column: &str, n: usize| {
+            if n == 0 {
+                String::new()
+            } else {
+                format!(" AND {column} IN ({})", vec!["?"; n].join(", "))
+            }
+        };
+        let filter = one_of("source_kind", kinds.len()) + &one_of("status", statuses.len());
+        // Counted by operation: the first step of a case-only rename isn't one of its own.
+        let counted = |status: &str| {
+            format!(
+                "(SELECT COUNT(*) FROM journal_entry e WHERE e.batch_id = batch.id \
+                 AND e.step <> 'to_temp' AND e.status = '{status}')"
+            )
+        };
+        let counts = ["pending", "done", "failed", "skipped", "unknown"]
+            .map(counted)
+            .join(", ");
+        let sql = format!(
+            "SELECT {BATCH_COLUMNS}, {counts} \
+             FROM batch WHERE id < ?{filter} ORDER BY id DESC LIMIT ?"
+        );
+        let mut args: Vec<rusqlite::types::Value> = vec![before.map_or(i64::MAX, |b| b.0).into()];
+        args.extend(kinds.iter().map(|k| k.code().to_owned().into()));
+        args.extend(statuses.iter().map(|s| s.code().to_owned().into()));
+        args.push(i64::try_from(limit).unwrap_or(i64::MAX).into());
+        let mut stmt = self.conn().prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), |row| {
+            Ok(BatchSummary {
+                batch: batch_row(row)?,
+                counts: EntryCounts {
+                    pending: count(row, 12)?,
+                    done: count(row, 13)?,
+                    failed: count(row, 14)?,
+                    skipped: count(row, 15)?,
+                    unknown: count(row, 16)?,
+                },
+            })
+        })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 

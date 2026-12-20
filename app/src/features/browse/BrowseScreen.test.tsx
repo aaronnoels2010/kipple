@@ -83,6 +83,10 @@ function backend({
       if (cmd === "items_get") return detail(args);
       if (cmd === "preview_open") return preview(args);
       if (cmd === "items_cache_meta") return null;
+      if (cmd === "plans_trash") {
+        const ids = (args as any).itemIds as number[];
+        return { id: "plan-t", kind: "cleanup", expires_at: 0, bytes: 0, issues: [], skipped: [], operations: ids.map((id, index) => ({ index, op: "trash", name: `#${id}`, size: 0, new_name: null })) };
+      }
       if (cmd === "items_query") {
         const cursor = (args as any).page.cursor as string | null;
         return pages[cursor === null ? 0 : Number(cursor)] ?? { items: [], next: null };
@@ -256,6 +260,25 @@ describe("Browse", () => {
     await waitFor(() => expect(called(calls, "items_open")).toHaveLength(2));
     fireEvent.click(screen.getByRole("button", { name: /Show in folder/ }));
     await waitFor(() => expect(called(calls, "items_reveal")).toHaveLength(2));
+  });
+
+  it("opens the Move to Trash dry run with Delete, but not for an online-only file", async () => {
+    const calls = backend({ pages: [{ items: [item(1, "a.txt"), item(2, "cloud.txt", { is_placeholder: true })], next: null }] });
+    renderBrowse();
+    const box = await list();
+    box.focus();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    fireEvent.keyDown(box, { key: "Delete" });
+    await waitFor(() => expect(called(calls, "plans_trash")).toEqual([{ itemIds: [1] }]));
+    expect(await screen.findByRole("button", { name: "Move 1 file to the Trash" })).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+    box.focus();
+    fireEvent.keyDown(box, { key: "ArrowDown" });
+    expect(screen.getByRole("button", { name: /Move to Trash/ })).toBeDisabled();
+    fireEvent.keyDown(box, { key: "Backspace" });
+    expect(called(calls, "plans_trash")).toHaveLength(1);
   });
 
   it("asks before opening what the backend flags, and confirms with its token", async () => {

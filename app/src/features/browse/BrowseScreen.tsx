@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { type DragEvent, useCallback, useMemo, useRef, useState } from "react";
-import { ExternalLink, FolderInput, FolderSearch, PencilLine, Scissors } from "lucide-react";
+import { ExternalLink, FolderInput, FolderSearch, PencilLine, Scissors, Trash2 } from "lucide-react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { EmptyState } from "../../components/EmptyState";
@@ -19,8 +19,10 @@ import { useOpenItem } from "./useOpenItem";
 import { InlineRename } from "../rename/InlineRename";
 import { MoveNoticeBar } from "../move/MoveNoticeBar";
 import { type MoveTarget, useMove } from "../move/MoveProvider";
-import { hasModifier, shortcutLabel } from "../../shell/platform";
+import { currentOs, hasModifier, shortcutLabel } from "../../shell/platform";
 import { locationName } from "./format";
+import { TrashDialog } from "../plans/TrashDialog";
+import { trashName } from "../../i18n/format";
 import { useScans } from "./useScans";
 
 /** Browse (K-2.9): every Item in the index, filtered, sorted and searched, as a list or a grid. */
@@ -49,6 +51,8 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     setRenaming(undefined);
   }, []);
   const move = useMove();
+  const [trashing, setTrashing] = useState<number[] | null>(null);
+  const closeTrash = useCallback(() => setTrashing(null), []);
 
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
@@ -81,6 +85,8 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     const location = locations.data?.find((l) => l.id === state.location && l.enabled && l.online);
     return location ? { destination: { kind: "location", id: location.id }, name: locationName(location) } : null;
   };
+  // An online-only file is never touched, and an offline one can't be (DESIGN.md §9).
+  const canTrash = selected !== undefined && !selected.is_placeholder && !selected.offline;
   const noLocations = locations.data?.length === 0;
   const searching = state.search.trim() !== "";
 
@@ -141,6 +147,11 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
             move.paste(pasteTarget());
           }
         }
+        // Delete / ⌫ opens the dry run of Move to Trash (DESIGN.md §11).
+        if ((e.key === "Delete" || e.key === "Backspace") && selected && canTrash && !field && !e.defaultPrevented) {
+          e.preventDefault();
+          setTrashing([selected.id]);
+        }
       }}
     >
       <Toolbar />
@@ -174,6 +185,14 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
               <ActionButton icon={FolderInput} label="move.action.moveTo" onClick={() => move.moveTo([selected])} />
             </>
           )}
+          <ActionButton
+            icon={Trash2}
+            label="trash.action"
+            values={{ trash: trashName(intl, currentOs()) }}
+            keys={intl.formatMessage({ id: "trash.action.key" }, { os: currentOs() })}
+            disabled={!canTrash}
+            onClick={() => selected && setTrashing([selected.id])}
+          />
         </div>
       )}
       {onRename && items.length > 0 && (
@@ -189,19 +208,35 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
         </div>
       )}
       <ConfirmOpenDialog request={opener.pending} onConfirm={opener.confirm} onCancel={opener.cancel} />
+      <TrashDialog itemIds={trashing} itemName={(id) => items.find((i) => i.id === id)?.name} onClose={closeTrash} />
     </div>
   );
 }
 
-function ActionButton({ icon: Icon, label, keys, onClick }: { icon: typeof ExternalLink; label: string; keys?: string; onClick: () => void }) {
+function ActionButton({
+  icon: Icon,
+  label,
+  keys,
+  onClick,
+  disabled,
+  values,
+}: {
+  icon: typeof ExternalLink;
+  label: string;
+  values?: Record<string, string>;
+  keys?: string;
+  onClick: () => void;
+  disabled?: boolean;
+}) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="inline-flex h-[34px] items-center gap-2 rounded-md border border-border bg-surface px-3 font-semibold shadow-1 hover:bg-surface-2"
+      disabled={disabled}
+      className="inline-flex h-[34px] items-center gap-2 rounded-md border border-border bg-surface px-3 font-semibold shadow-1 hover:bg-surface-2 disabled:opacity-50"
     >
       <Icon size={16} strokeWidth={1.9} aria-hidden="true" />
-      <FormattedMessage id={label} />
+      <FormattedMessage id={label} values={values} />
       {keys && <Kbd>{keys}</Kbd>}
     </button>
   );

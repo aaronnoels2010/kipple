@@ -9,6 +9,9 @@ import { BrowseScreen } from "./features/browse/BrowseScreen";
 import { MoveProvider } from "./features/move/MoveProvider";
 import { Onboarding } from "./features/onboarding/Onboarding";
 import { useOnboardingStep } from "./features/onboarding/useOnboarding";
+import { RecoveryBanner, SkippedBanner } from "./features/feedback/Banners";
+import { FeedbackProvider } from "./features/feedback/FeedbackProvider";
+import { HistoryScreen } from "./features/history/HistoryScreen";
 import { RenameScreen } from "./features/rename/RenameScreen";
 import { TidyScreen } from "./features/tidy/TidyScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
@@ -33,9 +36,11 @@ export default function App() {
   return (
     <QueryClientProvider client={client}>
       <BrowseProvider>
-        <MoveProvider>
-          <Root />
-        </MoveProvider>
+        <FeedbackProvider>
+          <MoveProvider>
+            <Root />
+          </MoveProvider>
+        </FeedbackProvider>
       </BrowseProvider>
     </QueryClientProvider>
   );
@@ -101,6 +106,8 @@ function Shell({ start }: { start: SectionId }) {
           >
             <FormattedMessage id={label} />
           </h1>
+          <RecoveryBanner />
+          <SkippedBanner />
           {nav.section === "browse" ? (
             <BrowseScreen
               onRename={(ids) => {
@@ -112,6 +119,8 @@ function Shell({ start }: { start: SectionId }) {
             <RenameScreen itemIds={renameIds} />
           ) : nav.section === "tidy" ? (
             <TidyScreen />
+          ) : nav.section === "history" ? (
+            <HistoryScreen />
           ) : empty ? (
             <div className="grid flex-1 place-content-center">
               <EmptyState

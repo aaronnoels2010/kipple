@@ -11,6 +11,7 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { Sidebar } from "../../shell/Sidebar";
 import { BrowseProvider, useBrowseState } from "../browse/BrowseProvider";
 import { BrowseScreen } from "../browse/BrowseScreen";
+import { FeedbackProvider } from "../feedback/FeedbackProvider";
 import { DRAG_TYPE } from "./drag";
 import { MoveProvider } from "./MoveProvider";
 
@@ -87,6 +88,7 @@ function backend(answers: { move?: () => unknown; pick?: () => unknown; apply?: 
       if (cmd === "plans_move") return answers.move ? answers.move() : plan();
       if (cmd === "destinations_pick") return answers.pick ? answers.pick() : { token: "tok", name: "Archive" };
       if (cmd === "plans_apply") return answers.apply ? answers.apply() : report;
+      if (cmd === "history_undo") return { report: { ...report, batch_id: 5 }, skipped: [], changed: 0 };
       return null;
     },
     { shouldMockEvents: true },
@@ -107,11 +109,13 @@ function renderBrowse(location?: number) {
     <I18nProvider>
       <QueryClientProvider client={client}>
         <BrowseProvider>
-          <MoveProvider>
-            {location !== undefined && <Seed />}
-            <Sidebar current="browse" onSelect={() => {}} />
-            <BrowseScreen />
-          </MoveProvider>
+          <FeedbackProvider>
+            <MoveProvider>
+              {location !== undefined && <Seed />}
+              <Sidebar current="browse" onSelect={() => {}} />
+              <BrowseScreen />
+            </MoveProvider>
+          </FeedbackProvider>
         </BrowseProvider>
       </QueryClientProvider>
     </I18nProvider>,
@@ -164,9 +168,13 @@ describe("Moving files from Browse", () => {
     expect(called(calls, "plans_apply")).toEqual([]);
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Move 1 file" }));
+    // The result is the toast with Undo (K-4.10), not a line in Browse.
     expect(await screen.findByText("Moved 1 file to “Photos”.")).toBeInTheDocument();
     expect(called(calls, "plans_apply")).toEqual([{ planId: "plan-1", resolutions: [], consent: null }]);
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(called(calls, "history_undo")).toEqual([{ batchId: 4, operations: null }]));
+    expect(await screen.findByText("Put back 1 file.")).toBeInTheDocument();
   });
 
   it("paste asks for a folder when none is selected and Browse shows no single Location", async () => {

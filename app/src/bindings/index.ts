@@ -142,6 +142,14 @@ export const commands = {
 	permissionsStatus: () => typedError<PermissionsView, Coded>(__TAURI_INVOKE("permissions_status")),
 	/**  Opens a page of the OS settings, so the user can grant what the guide explains. */
 	permissionsOpenSettings: (pane: SettingsPane) => typedError<null, Coded>(__TAURI_INVOKE("permissions_open_settings", { pane })),
+	historyList: (before: number | null, sources: string[], limit: number) => typedError<HistoryPage, Coded>(__TAURI_INVOKE("history_list", { before, sources, limit })),
+	historyEntries: (batchId: number) => typedError<HistoryEntry[], Coded>(__TAURI_INVOKE("history_entries", { batchId })),
+	/**  Undoes a batch, or the operations of it the user picked (`operations`). */
+	historyUndo: (batchId: number, operations: number[] | null) => typedError<UndoReportView, Coded>(__TAURI_INVOKE("history_undo", { batchId, operations })),
+	/**  The batches a crash interrupted (the recovery banner). */
+	recoveryList: () => typedError<HistoryBatch[], Coded>(__TAURI_INVOKE("recovery_list")),
+	recoveryResume: (batchId: number) => typedError<BatchReportView, Coded>(__TAURI_INVOKE("recovery_resume", { batchId })),
+	recoveryRollback: (batchId: number) => typedError<UndoReportView, Coded>(__TAURI_INVOKE("recovery_rollback", { batchId })),
 };
 
 /** Events */
@@ -256,6 +264,47 @@ export type ErrorCount = {
 	/**  `apply.error.<code>` in `locales/`. */
 	code: string,
 	count: number | null,
+};
+
+export type HistoryBatch = {
+	id: number | null,
+	/**  `manual`, `cleanup`, `rename`, `move`, `tidy`, `rule`, `undo` or `retry`. */
+	source: string,
+	/**  `running`, `completed`, `partial`, `interrupted` or `rolled_back`. */
+	status: string,
+	/**  Milliseconds since the epoch. */
+	created_at: number | null,
+	op_count: number | null,
+	bytes: number | null,
+	/**  Operations by outcome. */
+	done: number | null,
+	failed: number | null,
+	skipped: number | null,
+	unknown: number | null,
+	pending: number | null,
+	/**  For an Undo or a rollback: the batch it put back. */
+	undoes: number | null,
+};
+
+export type HistoryEntry = {
+	id: number | null,
+	/**  The operation's index in its batch: what `history_undo` takes. */
+	operation: number,
+	op: string,
+	/**  The file or folder the step acted on: its name, not its folder. */
+	name: string,
+	/**  The new name, when the step renamed or moved it. */
+	new_name: string | null,
+	/**  `pending`, `done`, `failed`, `skipped` or `unknown`. */
+	status: string,
+	/**  `apply.error.<code>` in `locales/`. */
+	error_code: string | null,
+};
+
+export type HistoryPage = {
+	batches: HistoryBatch[],
+	/**  Pass as `before` for the next page; `None` at the end. */
+	next: number | null,
 };
 
 /**  What an import did. */
@@ -654,6 +703,22 @@ export type TidySkipView = {
 	count: number,
 	/**  Some of their names. */
 	names: string[],
+};
+
+/**  How an Undo or a rollback went. */
+export type UndoReportView = {
+	/**  The batch the Undo ran as. */
+	report: BatchReportView,
+	skipped: UndoSkipView[],
+	/**  Put back, though the file was edited since. */
+	changed: number | null,
+};
+
+/**  An operation an Undo or rollback left alone, and why (`undo.skip.<code>` in `locales/`). */
+export type UndoSkipView = {
+	operation: number,
+	code: string,
+	name: string,
 };
 
 /* Tauri Specta runtime */
