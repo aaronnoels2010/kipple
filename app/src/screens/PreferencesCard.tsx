@@ -71,7 +71,13 @@ const FIELD = "h-[30px] rounded-md border border-border bg-surface px-2 text-tex
 function ThresholdField({ label, value, onCommit }: { label: string; value: number; onCommit: (n: number) => void }) {
   const id = useId();
   const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
+  // Follow a new value from the backend during render, not in an effect: a pending effect would run
+  // before the next keystroke is applied and overwrite what the user just typed.
+  const [shown, setShown] = useState(value);
+  if (shown !== value) {
+    setShown(value);
+    setText(String(value));
+  }
   const commit = () => {
     const n = Number.parseInt(text, 10);
     if (Number.isFinite(n) && n !== value) onCommit(n);
