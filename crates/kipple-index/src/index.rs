@@ -427,6 +427,26 @@ impl IndexDb {
         Ok(found)
     }
 
+    /// The `meta_json` of those of these Items that have one, in no particular order. One query per
+    /// 500 IDs, like [`IndexDb::items_by_ids`].
+    pub fn items_meta_by_ids(&self, ids: &[ItemId]) -> Result<Vec<(ItemId, String)>> {
+        let mut found = Vec::new();
+        for chunk in ids.chunks(500) {
+            let marks = vec!["?"; chunk.len()].join(", ");
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT id, meta_json FROM item WHERE meta_json IS NOT NULL AND id IN ({marks})"
+            ))?;
+            let rows = stmt.query_map(
+                rusqlite::params_from_iter(chunk.iter().map(|id| id.0)),
+                |r| Ok((ItemId(r.get(0)?), r.get(1)?)),
+            )?;
+            for row in rows {
+                found.push(row?);
+            }
+        }
+        Ok(found)
+    }
+
     /// The Items directly inside `parent`, sorted by name (case-insensitive), `limit` at a time.
     pub fn children(
         &self,
@@ -852,6 +872,24 @@ mod tests {
                     .into_owned()
             })
             .collect()
+    }
+
+    #[test]
+    fn meta_by_ids_has_only_the_items_with_meta() {
+        let db = db_with(&[item("a.jpg", 10), item("b.jpg", 20)]);
+        let mut ids: Vec<ItemId> = db
+            .items_in(LocationId(1), Path::new(ROOT))
+            .unwrap()
+            .iter()
+            .map(|i| i.id.unwrap())
+            .collect();
+        ids.sort();
+        db.merge_preview_meta(ids[0], Some(3), None).unwrap();
+        let wanted = [ids[0], ids[1], ItemId(9999)];
+        assert_eq!(
+            db.items_meta_by_ids(&wanted).unwrap(),
+            [(ids[0], r#"{"pages":3}"#.to_string())]
+        );
     }
 
     #[test]

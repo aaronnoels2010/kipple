@@ -33,9 +33,9 @@ const holiday: PresetView = {
 };
 
 function backend({
-  preview = (() => ({ rows: [], step_errors: [], apply_count: 0, skip_count: 0 })) as (args: any) => RenamePreview,
+  preview = (() => ({ rows: [], step_errors: [], apply_count: 0, skip_count: 0 })) as (args: any) => RenamePreview | Promise<RenamePreview>,
   presets = [holiday] as PresetView[],
-  plan = (() => ({ id: "plan-1" })) as (args: any) => unknown,
+  plan = (() => ({ id: "plan-1", operations: [{}] })) as (args: any) => unknown,
   apply = (() => ({ done: 2, failed: 0, skipped: 0 })) as (args: any) => unknown,
 } = {}) {
   const calls: Call[] = [];
@@ -48,6 +48,7 @@ function backend({
       if (cmd === "rename_presets_save") return { id: (args as any).name, builtin: false, name: (args as any).name, steps: (args as any).steps };
       if (cmd === "plans_rename") return plan(args);
       if (cmd === "plans_apply") return apply(args);
+      if (cmd === "rename_presets_delete") return null;
       return null;
     },
     { shouldMockEvents: true },
@@ -154,6 +155,67 @@ describe("Rename screen", () => {
     expect(called(calls, "plans_apply")[0]).toMatchObject({ planId: "plan-1", resolutions: [], consent: null });
   });
 
+  it("after applying, waits for a fresh preview before it can apply again", async () => {
+    let renamed = false;
+    let release: (() => void) | undefined;
+    const calls = backend({
+      preview: () =>
+        renamed
+          ? new Promise<RenamePreview>((resolve) => {
+              release = () => resolve({ rows: [row(1, "x_a.txt", "x_x_a.txt")], step_errors: [], apply_count: 1, skip_count: 0 });
+            })
+          : { rows: [row(1, "a.txt", "x_a.txt")], step_errors: [], apply_count: 1, skip_count: 0 },
+      apply: () => {
+        renamed = true;
+        return { done: 1, failed: 0, skipped: 0 };
+      },
+    });
+    renderWith(<RenameScreen itemIds={[1]} />);
+    addStep("prefix");
+    const button = await screen.findByRole("button", { name: "Rename" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(await screen.findByText("Renamed 1 file.")).toBeInTheDocument();
+    // The table still shows the old names: they can't be applied a second time.
+    await waitFor(() => expect(release).toBeDefined());
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    release!();
+    expect(await screen.findByTitle("x_x_a.txt")).toBeInTheDocument();
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(called(calls, "plans_rename")).toHaveLength(1);
+  });
+
+  it("refuses a plan that doesn't match the preview, and throws it away", async () => {
+    const calls = backend({
+      preview: () => ({ rows: [row(1, "a.txt", "x_a.txt")], step_errors: [], apply_count: 1, skip_count: 0 }),
+      plan: () => ({ id: "plan-1", operations: [{}, {}] }),
+    });
+    renderWith(<RenameScreen itemIds={[1]} />);
+    addStep("prefix");
+    const button = await screen.findByRole("button", { name: "Rename" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("The files changed since the preview.");
+    await waitFor(() => expect(called(calls, "plans_discard")).toEqual([{ planId: "plan-1" }]));
+    expect(called(calls, "plans_apply")).toHaveLength(0);
+  });
+
+  it("shows the plan store's words for a plan error", async () => {
+    backend({
+      preview: () => ({ rows: [row(1, "a.txt", "x_a.txt")], step_errors: [], apply_count: 1, skip_count: 0 }),
+      plan: () => {
+        throw { code: "plan_policy_exceeded", params: {} };
+      },
+    });
+    renderWith(<RenameScreen itemIds={[1]} />);
+    addStep("prefix");
+    const button = await screen.findByRole("button", { name: "Rename" });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("This change is bigger than Kipple allows in one go.");
+  });
+
   it("asks before applying a plan the policy wants confirmed", async () => {
     let first = true;
     const calls = backend({
@@ -186,6 +248,22 @@ describe("Rename screen", () => {
     fireEvent.change(select, { target: { value: "holiday_photos" } });
     await waitFor(() => expect(lastSteps(calls)).toEqual(holiday.steps));
     expect(screen.getAllByRole("listitem")).toHaveLength(4);
+  });
+
+  it("asks before deleting one of your presets", async () => {
+    const mine: PresetView = { id: "Mine", builtin: false, name: "Mine", steps: [{ type: "trim" }] };
+    const calls = backend({ presets: [holiday, mine] });
+    renderWith(<RenameScreen itemIds={[1]} />);
+    const select = await screen.findByRole("combobox", { name: "Preset" });
+    await screen.findByRole("option", { name: "Mine" });
+    fireEvent.change(select, { target: { value: "Mine" } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete preset" }));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(called(calls, "rename_presets_delete")).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Delete preset" }));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(called(calls, "rename_presets_delete")).toEqual([{ id: "Mine" }]));
   });
 
   it("saves the pipeline as a preset under a name", async () => {
@@ -254,6 +332,42 @@ describe("Inline rename", () => {
       steps: [{ type: "set", text: "holiday", scope: "stem" }],
     });
     expect(called(calls, "plans_apply")).toHaveLength(1);
+  });
+
+  it("stays open and says so when the rename fails", async () => {
+    backend({
+      preview: (args) => ({ rows: [row(7, "photo.jpg", `${args.steps[0].text}.jpg`)], step_errors: [], apply_count: 1, skip_count: 0 }),
+      apply: () => ({ done: 0, failed: 1, skipped: 0 }),
+    });
+    let closed = false;
+    renderWith(<InlineRename item={photo()} onClose={() => (closed = true)} />);
+    fireEvent.change(screen.getByRole("textbox", { name: "New name" }), { target: { value: "holiday" } });
+    const save = screen.getByRole("button", { name: "Rename" });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.click(save);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Renamed 0 files, 1 failed.");
+    expect(closed).toBe(false);
+  });
+
+  it("doesn't submit a name the engine hasn't checked yet", async () => {
+    const calls = backend({
+      preview: (args) => {
+        const text = args.steps[0].text as string;
+        // The check of `a/b` never comes back in time.
+        if (text.includes("/")) return new Promise<RenamePreview>(() => {});
+        return { rows: [row(7, "photo.jpg", `${text}.jpg`)], step_errors: [], apply_count: 1, skip_count: 0 };
+      },
+    });
+    renderWith(<InlineRename item={photo()} onClose={() => {}} />);
+    const input = screen.getByRole("textbox", { name: "New name" });
+    fireEvent.change(input, { target: { value: "holiday" } });
+    const save = screen.getByRole("button", { name: "Rename" });
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.change(input, { target: { value: "a/b" } });
+    expect(save).toBeDisabled();
+    fireEvent.submit(input.closest("form")!);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(called(calls, "plans_rename")).toHaveLength(0);
   });
 
   it("closes on Escape without changing anything", () => {

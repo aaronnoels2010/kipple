@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
+import { Modal } from "../../components/Modal";
 import type { PresetView, StepView } from "../../bindings";
 import { BackendError } from "../browse/useItems";
 import { presetErrorKey, presetNameKey } from "./messages";
@@ -16,6 +17,7 @@ export function PresetsBar({ steps, onLoad }: { steps: StepView[]; onLoad: (step
   const { presets, save, remove } = usePresets();
   const [selected, setSelected] = useState("");
   const [name, setName] = useState("");
+  const [confirming, setConfirming] = useState(false);
   const chosen: PresetView | undefined = presets.find((p) => p.id === selected);
   const failure = save.error ?? remove.error;
   const label = (p: PresetView) => {
@@ -45,15 +47,40 @@ export function PresetsBar({ steps, onLoad }: { steps: StepView[]; onLoad: (step
         </select>
       </label>
       {chosen && !chosen.builtin && (
-        <button type="button" className={BUTTON} onClick={() => remove.mutate(chosen.id, { onSuccess: () => setSelected("") })}>
+        <button type="button" className={BUTTON} onClick={() => setConfirming(true)}>
           <FormattedMessage id="rename.preset.delete" />
         </button>
       )}
+      <Modal open={confirming && chosen !== undefined} onOpenChange={setConfirming} width={400}>
+        <h2 className="mb-2 font-display text-[18px] font-semibold">
+          <FormattedMessage id="rename.preset.deleteConfirm.title" />
+        </h2>
+        <p className="mb-4 text-muted">
+          <FormattedMessage id="rename.preset.deleteConfirm.body" values={{ name: chosen ? label(chosen) : "" }} />
+        </p>
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={() => setConfirming(false)} className={BUTTON}>
+            <FormattedMessage id="rename.confirm.cancel" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setConfirming(false);
+              if (chosen) remove.mutate(chosen.id, { onSuccess: () => setSelected("") });
+            }}
+            className="h-[32px] rounded-md bg-comb px-3 font-semibold text-on-comb hover:bg-comb-hover"
+          >
+            <FormattedMessage id="rename.preset.deleteConfirm.go" />
+          </button>
+        </div>
+      </Modal>
       <label className="flex flex-col gap-1 text-[12px] font-semibold text-muted">
         <FormattedMessage id="rename.preset.name" />
         <input
           className="h-[32px] w-[180px] rounded-md border border-border bg-surface px-2 font-normal text-text"
           value={name}
+          // The backend's limit is 64 characters (Rust `chars`); `maxLength` counts UTF-16 units,
+          // so an emoji counts twice here: never more than Rust allows, sometimes a little less.
           maxLength={64}
           onChange={(e) => setName(e.target.value)}
         />

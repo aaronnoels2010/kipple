@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { FolderSearch, ExternalLink, PencilLine } from "lucide-react";
 import { FormattedMessage, useIntl } from "react-intl";
 
@@ -30,6 +30,19 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
   const [quickLook, setQuickLook] = useState(false);
   const opener = useOpenItem();
   const [renaming, setRenaming] = useState<number>();
+  // Where the focus was when the rename bar opened: it goes back there when the bar closes, not
+  // to the page.
+  const renameFrom = useRef<HTMLElement | null>(null);
+  const startRename = (id: number) => {
+    renameFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setRenaming(id);
+  };
+  const stopRename = useCallback(() => {
+    const from = renameFrom.current;
+    renameFrom.current = null;
+    if (from?.isConnected) from.focus();
+    setRenaming(undefined);
+  }, []);
 
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
@@ -88,13 +101,14 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     <div
       className="flex min-h-0 flex-1 flex-col gap-3"
       onKeyDown={(e) => {
+        const target = e.target as HTMLElement;
+        const field = target.closest("input, textarea, select, .cm-editor");
         // Not when a player, the text view or a field is using Escape itself.
-        const inner = (e.target as HTMLElement).closest("video, audio, input, textarea, .cm-editor");
-        if (e.key === "Escape" && quickLook && !e.defaultPrevented && !inner) setQuickLook(false);
-        // F2 renames the selected Item in place (K-6.5), wherever the focus is in the list.
-        if (e.key === "F2" && selectedId !== undefined && !(e.target instanceof HTMLInputElement)) {
+        if (e.key === "Escape" && quickLook && !e.defaultPrevented && !field && !target.closest("video, audio")) setQuickLook(false);
+        // F2 renames the selected Item in place (K-6.5), wherever the focus is outside a field.
+        if (e.key === "F2" && selectedId !== undefined && !field) {
           e.preventDefault();
-          setRenaming(selectedId);
+          startRename(selectedId);
         }
       }}
     >
@@ -115,13 +129,13 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
         )}
       </div>
       {renaming !== undefined && items.find((i) => i.id === renaming) && (
-        <InlineRename key={renaming} item={items.find((i) => i.id === renaming)!} onClose={() => setRenaming(undefined)} />
+        <InlineRename key={renaming} item={items.find((i) => i.id === renaming)!} onClose={stopRename} />
       )}
       {selectedId !== undefined && (
         <div role="toolbar" aria-label={intl.formatMessage({ id: "open.actions" })} className="flex gap-2">
           <ActionButton icon={ExternalLink} label="open.action.open" keys="Enter" onClick={() => void opener.open(selectedId)} />
           <ActionButton icon={FolderSearch} label="open.action.reveal" keys="R" onClick={() => void opener.reveal(selectedId)} />
-          <ActionButton icon={PencilLine} label="rename.action.rename" keys="F2" onClick={() => setRenaming(selectedId)} />
+          <ActionButton icon={PencilLine} label="rename.action.rename" keys="F2" onClick={() => startRename(selectedId)} />
         </div>
       )}
       {onRename && items.length > 0 && (

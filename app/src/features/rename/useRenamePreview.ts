@@ -19,10 +19,11 @@ function useDebounced<T>(value: T): T {
 }
 
 /** The before → after rows for `steps` over `itemIds`, from the Rust engine (the only
- * implementation). Keeps the last answer on screen while the next one loads. */
+ * implementation). Keeps the last answer on screen while the next one loads; `current` says the
+ * answer is for these very steps and nothing has been applied since, so it may be acted on. */
 export function useRenamePreview(itemIds: number[], steps: StepView[]) {
   const settled = useDebounced(steps);
-  return useQuery({
+  const query = useQuery({
     queryKey: ["rename-preview", itemIds, settled],
     queryFn: async (): Promise<RenamePreview> => {
       const result = await commands.renamePreview(itemIds, settled, utcOffsetMinutes());
@@ -32,4 +33,6 @@ export function useRenamePreview(itemIds: number[], steps: StepView[]) {
     placeholderData: keepPreviousData,
     enabled: itemIds.length > 0,
   });
+  const current = settled === steps && query.isSuccess && !query.isPlaceholderData && !query.isFetching;
+  return { ...query, current };
 }
