@@ -23,9 +23,9 @@ use kipple_core::time::Timestamp;
 pub use fsops::{FileOps, NativeFileOps};
 pub use os::{
     NativeDirectories, NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed,
-    NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeThumbnails, NativeTrash,
-    NativeVolumes, canonical, never_download_placeholders, open_for_read, path_of_open_file,
-    peak_memory, system_drive,
+    NativePermissions, NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeThumbnails,
+    NativeTrash, NativeVolumes, canonical, never_download_placeholders, open_for_read,
+    path_of_open_file, peak_memory, system_drive,
 };
 pub use protected::ProtectedPaths;
 #[cfg(any(test, feature = "fakes"))]
@@ -166,6 +166,24 @@ pub trait InstalledApps: Send + Sync {
     /// the OS's lists only, never an app's files. A source that can't be read gives fewer apps,
     /// not an error: `installer_old` then treats fewer installers as "app installed".
     fn installed_apps(&self) -> PortResult<Vec<InstalledApp>>;
+}
+
+/// What the OS's privacy features let Kipple do (the onboarding permissions guide). `None`
+/// means unknown, or not a feature of this OS.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PermissionStatus {
+    /// macOS Full Disk Access. Kipple only needs it to show how much the Trash holds: the
+    /// same check as [`TrashUsage::Unavailable`] (can `~/.Trash` be listed?).
+    pub full_disk_access: Option<bool>,
+    /// Windows Controlled Folder Access in block mode: it may stop Kipple changing files in
+    /// protected folders unless the user allows Kipple.
+    pub controlled_folder_access: Option<bool>,
+}
+
+pub trait Permissions: Send + Sync {
+    /// What the OS allows now. Reads settings only, never asks the user. `Unsupported` on
+    /// Linux, where no OS permission stands between Kipple and the user's own folders.
+    fn status(&self) -> PortResult<PermissionStatus>;
 }
 
 /// Who syncs a folder.

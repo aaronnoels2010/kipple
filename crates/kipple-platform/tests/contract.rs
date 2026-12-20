@@ -9,14 +9,14 @@ use kipple_core::enrichment::{LastUsedSignal, LastUsedSource};
 use kipple_core::identity::VolumeId;
 use kipple_core::location::{StorageKind, TrashSupport, VolumeCaps};
 use kipple_platform::fake::{
-    FakeDownloadOrigins, FakeInstalledApps, FakeLastUsed, FakePlaceholders, FakeScreenshots,
-    FakeSyncRoots, FakeVolumes,
+    FakeDownloadOrigins, FakeInstalledApps, FakeLastUsed, FakePermissions, FakePlaceholders,
+    FakeScreenshots, FakeSyncRoots, FakeVolumes,
 };
 use kipple_platform::{
     DownloadOrigins, InstalledApps, LastUsed, NativeDownloadOrigins, NativeInstalledApps,
-    NativeLastUsed, NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeVolumes,
-    Placeholders, PortError, Screenshots, SyncProvider, SyncRoot, SyncRoots, VolumeInfo, Volumes,
-    sync_root_of,
+    NativeLastUsed, NativePermissions, NativePlaceholders, NativeScreenshots, NativeSyncRoots,
+    NativeVolumes, PermissionStatus, Permissions, Placeholders, PortError, Screenshots,
+    SyncProvider, SyncRoot, SyncRoots, VolumeInfo, Volumes, sync_root_of,
 };
 
 fn home() -> PathBuf {
@@ -800,4 +800,68 @@ fn linux_reads_dpkg_flatpak_and_desktop_files() {
     let mut ids: Vec<_> = apps.iter().map(|a| a.id.as_str()).collect();
     ids.sort_unstable();
     assert_eq!(ids, ["org.gimp.GIMP", "org.mozilla.firefox", "vlc"]);
+}
+
+/// What every `Permissions` must do: answer without asking the user, `Unsupported` where the OS
+/// has nothing to grant, and only report the features of its own OS.
+fn permissions_contract(permissions: &dyn Permissions) -> Option<PermissionStatus> {
+    match permissions.status() {
+        Ok(status) => Some(status),
+        Err(PortError::Unsupported) => None,
+        Err(e) => panic!("permissions: {e}"),
+    }
+}
+
+#[test]
+fn native_permissions_meet_the_contract() {
+    let status = permissions_contract(&NativePermissions::new(home()));
+    assert_eq!(status.is_none(), cfg!(target_os = "linux"));
+    if let Some(status) = status {
+        assert_eq!(
+            status.full_disk_access.is_some() || cfg!(target_os = "macos"),
+            cfg!(target_os = "macos"),
+            "Full Disk Access is a macOS feature"
+        );
+        assert!(
+            status.controlled_folder_access.is_none() || cfg!(windows),
+            "Controlled Folder Access is a Windows feature"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_full_disk_access_is_whether_the_trash_can_be_listed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let status = |home: &Path| NativePermissions::new(home.to_path_buf()).status().unwrap();
+    assert_eq!(
+        status(home.path()).full_disk_access,
+        None,
+        "no Trash: unknown"
+    );
+    let trash = home.path().join(".Trash");
+    #[allow(clippy::disallowed_methods)] // test fixture
+    std::fs::create_dir(&trash).unwrap();
+    assert_eq!(status(home.path()).full_disk_access, Some(true));
+    #[allow(clippy::disallowed_methods)] // test fixture: a Trash Kipple may not list, like TCC's
+    std::fs::set_permissions(&trash, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = status(home.path()).full_disk_access;
+    #[allow(clippy::disallowed_methods)] // test fixture: so the temp folder can be removed
+    std::fs::set_permissions(&trash, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(denied, Some(false));
+}
+
+#[test]
+fn fake_permissions_meet_the_contract() {
+    let granted = PermissionStatus {
+        full_disk_access: Some(true),
+        controlled_folder_access: None,
+    };
+    let fake = FakePermissions {
+        status: Some(granted),
+    };
+    assert_eq!(permissions_contract(&fake), Some(granted));
+    assert_eq!(permissions_contract(&FakePermissions::default()), None);
 }

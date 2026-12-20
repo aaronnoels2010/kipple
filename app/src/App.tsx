@@ -6,6 +6,8 @@ import { FormattedMessage } from "react-intl";
 import { EmptyState } from "./components/EmptyState";
 import { BrowseProvider, useBrowseState } from "./features/browse/BrowseProvider";
 import { BrowseScreen } from "./features/browse/BrowseScreen";
+import { Onboarding } from "./features/onboarding/Onboarding";
+import { useOnboardingStep } from "./features/onboarding/useOnboarding";
 import { RenameScreen } from "./features/rename/RenameScreen";
 import { TidyScreen } from "./features/tidy/TidyScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
@@ -30,16 +32,26 @@ export default function App() {
   return (
     <QueryClientProvider client={client}>
       <BrowseProvider>
-        <Shell />
+        <Root />
       </BrowseProvider>
     </QueryClientProvider>
   );
 }
 
-function Shell() {
+/** Onboarding until it is done or skipped (K-8.1), then the app, opened where onboarding ended. */
+function Root() {
   useAppearance();
+  const step = useOnboardingStep();
+  const [start, setStart] = useState<SectionId>("overview");
+  // Nothing until the settings are read (a moment): no flash of the app before onboarding.
+  if (step === undefined) return null;
+  if (step !== null && step !== "done") return <Onboarding step={step} onFinish={setStart} />;
+  return <Shell key={start} start={start} />;
+}
+
+function Shell({ start }: { start: SectionId }) {
   const { state: browse, update: updateBrowse } = useBrowseState();
-  const [nav, setNav] = useState<Navigation>({ section: "overview", focusTitle: false });
+  const [nav, setNav] = useState<Navigation>({ section: start, focusTitle: start !== "overview" });
   const [helpOpen, setHelpOpen] = useState(false);
   const [renameIds, setRenameIds] = useState<number[]>([]);
   const searchRef = useRef<HTMLInputElement>(null);

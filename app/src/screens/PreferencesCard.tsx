@@ -8,6 +8,7 @@ import { type Coded, commands, type LanguagePreference, type SettingsPatch, type
 import { Card } from "../components/Card";
 import { Switch } from "../components/Switch";
 import { LANGUAGE_CHANGED } from "../i18n/I18nProvider";
+import { settingsPatch } from "./settingsPatch";
 
 const ERRORS: Record<string, string> = {
   settings_not_in_portable_mode: "settings.error.portable",
@@ -44,8 +45,7 @@ export function useSettings() {
   }, []);
   const change = useCallback(async (patch: Partial<SettingsPatch>) => {
     setError(undefined);
-    const full: SettingsPatch = { language: null, launch_at_login: null, update_check: null, thresholds: null, ...patch };
-    const r = await commands.settingsSet(full).catch((): { status: "error"; error: Coded } => ({
+    const r = await commands.settingsSet(settingsPatch(patch)).catch((): { status: "error"; error: Coded } => ({
       status: "error",
       error: { code: "unknown", params: {} },
     }));

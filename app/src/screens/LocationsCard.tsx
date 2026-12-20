@@ -14,7 +14,7 @@ import { Switch } from "../components/Switch";
 import { locationName } from "../features/browse/format";
 import { LOCATIONS_KEY, useLocations } from "../features/browse/useLocations";
 
-const DEFAULT_FOLDERS = [
+export const DEFAULT_FOLDERS = [
   { folder: "desktop", label: "locations.folder.desktop" },
   { folder: "downloads", label: "locations.folder.downloads" },
   { folder: "documents", label: "locations.folder.documents" },
@@ -24,7 +24,7 @@ const DEFAULT_FOLDERS = [
 ] as const satisfies readonly { folder: DefaultFolder; label: string }[];
 
 /** Backend error codes (ADR-0004) → messages. */
-const ERRORS: Record<string, string> = {
+const LOCATION_ERRORS: Record<string, string> = {
   location_not_a_folder: "locations.error.notAFolder",
   location_default_missing: "locations.error.defaultMissing",
   location_unsupported_name: "locations.error.unsupportedName",
@@ -67,10 +67,10 @@ function useLocationsEditor() {
   return { locations, error, busy, run, retry };
 }
 
-function ErrorMessage({ error }: { error: Coded }) {
+export function LocationError({ error }: { error: Coded }) {
   return (
     <p role="alert" className="mt-3 rounded-md bg-comb-soft px-3 py-2 text-comb">
-      <FormattedMessage id={ERRORS[error.code] ?? "locations.error.unknown"} />
+      <FormattedMessage id={LOCATION_ERRORS[error.code] ?? "locations.error.unknown"} />
     </p>
   );
 }
@@ -85,7 +85,7 @@ export function LocationsCard() {
     // The list couldn't be loaded: say so and offer a retry, instead of an empty card.
     return error ? (
       <Card title={<FormattedMessage id="settings.locations" />}>
-        <ErrorMessage error={error} />
+        <LocationError error={error} />
         <button type="button" onClick={retry} disabled={busy} className={BUTTON}>
           <FormattedMessage id="locations.retry" />
         </button>
@@ -165,7 +165,7 @@ export function LocationsCard() {
           );
         })}
       </ul>
-      {error && <ErrorMessage error={error} />}
+      {error && <LocationError error={error} />}
       <button
         type="button"
         disabled={busy}

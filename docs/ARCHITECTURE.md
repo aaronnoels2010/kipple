@@ -494,7 +494,7 @@ v1 adds `similar_image`, `version_cluster`, `broken_link`, `dev_junk` and `os_ju
 The frontend sends **IDs, step definitions and resolutions**, never raw file system paths to act on.
 
 ```
-locations.list | add_via_dialog | add_default(kind) | remove | set_enabled
+locations.list | defaults | add_via_dialog | add_default(kind) | remove | set_enabled
 scan.start | pause | resume | cancel | status
 items.query(filter, sort, page) | items.search(text, filter, sort, page) | items.get(id)
 items.open(id) | items.reveal(id)

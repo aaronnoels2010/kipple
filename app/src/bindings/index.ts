@@ -28,6 +28,8 @@ export const commands = {
 	setThemePreference: (preference: ThemePreference) => typedError<Appearance, Coded>(__TAURI_INVOKE("set_theme_preference", { preference })),
 	/**  Every Location, with its online state checked now. */
 	locationsList: () => typedError<LocationView[], Coded>(__TAURI_INVOKE("locations_list")),
+	/**  The default user folders onboarding offers: which exist, and which sync to the cloud. */
+	locationsDefaults: () => typedError<DefaultFolderView[], Coded>(__TAURI_INVOKE("locations_defaults")),
 	/**  Adds one of the default user folders. */
 	locationsAddDefault: (folder: DefaultFolder) => typedError<LocationView, Coded>(__TAURI_INVOKE("locations_add_default", { folder })),
 	/**
@@ -125,6 +127,10 @@ export const commands = {
 	 *  store: apply it with `plans_apply`, or discard it with `plans_discard`.
 	 */
 	plansTidy: (locationId: number, preset: string, folders: CategoryFolder[], utcOffsetMinutes: number) => typedError<TidyPreview, Coded>(__TAURI_INVOKE("plans_tidy", { locationId, preset, folders, utcOffsetMinutes })),
+	/**  What the OS's privacy features allow Kipple now. Never shows an OS prompt. */
+	permissionsStatus: () => typedError<PermissionsView, Coded>(__TAURI_INVOKE("permissions_status")),
+	/**  Opens a page of the OS settings, so the user can grant what the guide explains. */
+	permissionsOpenSettings: (pane: SettingsPane) => typedError<null, Coded>(__TAURI_INVOKE("permissions_open_settings", { pane })),
 };
 
 /** Events */
@@ -212,6 +218,15 @@ export type DateSourceView = "created" | "modified" | "exif_date";
 
 /**  The default user folders Kipple offers (FUNCTIONAL_PLAN §1). */
 export type DefaultFolder = "desktop" | "downloads" | "documents" | "pictures" | "music" | "videos";
+
+/**  A default user folder as onboarding offers it, before it is added. */
+export type DefaultFolderView = {
+	folder: DefaultFolder,
+	/**  The OS has this folder for the user, inside the home folder: it can be added. */
+	available: boolean,
+	/**  It lies in a cloud sync root (OneDrive Known Folder Move, iCloud Desktop & Documents…). */
+	in_sync_root: boolean,
+};
 
 export type ErrorCount = {
 	/**  `apply.error.<code>` in `locales/`. */
@@ -333,6 +348,12 @@ export type LocationView = {
 
 export type NormaliseModeView = "nfc" | "strip_accents";
 
+/**
+ *  Where onboarding is (K-8.1): saved at every step, so a restart resumes there. Skipping
+ *  jumps to `done`; a file without the key starts at `welcome` (a first launch).
+ */
+export type OnboardingStep = "welcome" | "locations" | "permissions" | "scan" | "quick_wins" | "done";
+
 /**  What the UI asks the user before a risky open. */
 export type OpenConfirmation = {
 	/**  Send this back with `items_open` to confirm. Valid once, for this Item only. */
@@ -375,6 +396,17 @@ export type PageRequest = {
  *  TypeScript type includes `null`. Only pass finite numbers.
  */
 export type Param = string | number | null | boolean;
+
+/**  What the OS allows now. `None`: unknown, or not a feature of this OS. */
+export type PermissionsView = {
+	/**  macOS Full Disk Access: only needed to show how much the Trash holds. */
+	full_disk_access: boolean | null,
+	/**
+	 *  Windows Controlled Folder Access in block mode: it may stop Kipple changing files in
+	 *  protected folders until the user allows Kipple.
+	 */
+	controlled_folder_access: boolean | null,
+};
 
 export type PlanView = {
 	/**  An opaque token. Send it back to `plans_get`, `plans_apply` or `plans_discard`. */
@@ -468,12 +500,22 @@ export type ScanView = {
 
 export type ScopeView = "stem" | "extension" | "name";
 
+/**  A page of the OS settings the guide can open. */
+export type SettingsPane = 
+/**  macOS: Privacy & Security → Files and Folders (the folder prompts' answers). */
+"files_and_folders" | 
+/**  macOS: Privacy & Security → Full Disk Access. */
+"full_disk_access" | 
+/**  Windows Security → Virus & threat protection (Ransomware protection is on that page). */
+"controlled_folder_access";
+
 /**  What to change; missing fields stay as they are. */
 export type SettingsPatch = {
 	language: LanguagePreference | null,
 	launch_at_login: boolean | null,
 	update_check: boolean | null,
 	thresholds: Thresholds | null,
+	onboarding: OnboardingStep | null,
 };
 
 /**  What the Settings screen shows. */
@@ -484,6 +526,8 @@ export type SettingsView = {
 	thresholds: Thresholds,
 	/**  Portable mode: no login entry and no update check (the app has no fixed place). */
 	portable: boolean,
+	/**  The onboarding step to show; `done` once finished or skipped. */
+	onboarding: OnboardingStep,
 };
 
 /**  One operation a batch didn't do. */

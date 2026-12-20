@@ -32,12 +32,14 @@ function mockBackend(handler: Handler = (cmd) => BACKEND[cmd]) {
   return calls;
 }
 
-function renderApp() {
-  return render(
+/** Renders the app and waits for the shell: it shows once the settings say onboarding is done. */
+async function renderApp() {
+  render(
     <I18nProvider>
       <App />
     </I18nProvider>,
   );
+  await screen.findByRole("navigation");
 }
 
 const sidebar = () => screen.getByRole("navigation");
@@ -53,9 +55,9 @@ describe("App shell", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows the wordmark and every section in the sidebar, starting on Overview", () => {
+  it("shows the wordmark and every section in the sidebar, starting on Overview", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     expect(screen.getByRole("img", { name: "Kipple" })).toBeInTheDocument();
     expect(sidebar()).toHaveAccessibleName("Sections");
     const items = within(sidebar()).getAllByRole("button");
@@ -72,9 +74,9 @@ describe("App shell", () => {
     expect(pageTitle()).toHaveTextContent("Overview");
   });
 
-  it("switches screens from the sidebar, with the hen in the empty state", () => {
+  it("switches screens from the sidebar, with the hen in the empty state", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     fireEvent.click(within(sidebar()).getByRole("button", { name: "Cleanup" }));
     expect(pageTitle()).toHaveTextContent("Cleanup");
     expect(within(sidebar()).getByRole("button", { name: "Cleanup" })).toHaveAttribute("aria-current", "page");
@@ -85,7 +87,7 @@ describe("App shell", () => {
 
   it("gives every screen except Settings a hen empty state", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     for (const name of ["Overview", "Browse", "Cleanup", "Rename", "Tidy", "History"]) {
       fireEvent.click(within(sidebar()).getByRole("button", { name }));
       // Browse asks the backend first.
@@ -95,9 +97,9 @@ describe("App shell", () => {
     expect(screen.getByRole("main").querySelector("svg[data-state]")).toBeNull();
   });
 
-  it("navigates with Ctrl+1…7 (⌘ on macOS)", () => {
+  it("navigates with Ctrl+1…7 (⌘ on macOS)", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     press("3", { ctrlKey: true });
     expect(pageTitle()).toHaveTextContent("Cleanup");
     press("7", { ctrlKey: true });
@@ -108,47 +110,47 @@ describe("App shell", () => {
     expect(pageTitle()).toHaveTextContent("Settings");
   });
 
-  it("moves focus to the page title after keyboard navigation, for screen readers", () => {
+  it("moves focus to the page title after keyboard navigation, for screen readers", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     press("4", { ctrlKey: true });
     expect(pageTitle()).toHaveTextContent("Rename");
     expect(pageTitle()).toHaveFocus();
   });
 
-  it("navigates by the physical digit key, so AZERTY keyboards work", () => {
+  it("navigates by the physical digit key, so AZERTY keyboards work", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     fireEvent.keyDown(window, { key: "\"", code: "Digit3", ctrlKey: true });
     expect(pageTitle()).toHaveTextContent("Cleanup");
   });
 
-  it("uses ⌘ as the modifier on macOS", () => {
+  it("uses ⌘ as the modifier on macOS", async () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_0)");
     mockBackend();
-    renderApp();
+    await renderApp();
     press("2", { metaKey: true });
     expect(pageTitle()).toHaveTextContent("Browse");
     expect(screen.getByText("⌘K")).toBeInTheDocument();
   });
 
-  it("focuses the search field with Ctrl+K", () => {
+  it("focuses the search field with Ctrl+K", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     press("k", { ctrlKey: true });
     expect(screen.getByRole("searchbox", { name: "Search files" })).toHaveFocus();
   });
 
-  it("opens History from the top bar", () => {
+  it("opens History from the top bar", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     fireEvent.click(screen.getByRole("button", { name: "Open History" }));
     expect(pageTitle()).toHaveTextContent("History");
   });
 
   it("shows the keyboard cheat-sheet with ? and closes it with Esc", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     press("?");
     const sheet = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
     expect(within(sheet).getByText("Undo last batch")).toBeInTheDocument();
@@ -159,7 +161,7 @@ describe("App shell", () => {
 
   it("pauses the global shortcuts while the cheat-sheet is open, and ? closes it again", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     press("?");
     await screen.findByRole("dialog");
     press("3", { ctrlKey: true });
@@ -171,7 +173,7 @@ describe("App shell", () => {
 
   it("ignores a held-down ? (key repeat) and keys pressed while composing text", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     press("?");
     await screen.findByRole("dialog");
     press("?", { repeat: true });
@@ -182,9 +184,9 @@ describe("App shell", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("doesn't take over keys while typing in a text field", () => {
+  it("doesn't take over keys while typing in a text field", async () => {
     mockBackend();
-    renderApp();
+    await renderApp();
     const search = screen.getByRole("searchbox", { name: "Search files" });
     fireEvent.keyDown(search, { key: "?" });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -192,7 +194,7 @@ describe("App shell", () => {
 
   it("renders in Dutch when the OS language is Dutch", async () => {
     mockBackend((cmd) => (cmd === "get_locale" ? "nl-BE" : BACKEND[cmd]));
-    renderApp();
+    await renderApp();
     expect(await within(sidebar()).findByRole("button", { name: "Overzicht" })).toBeInTheDocument();
     fireEvent.click(within(sidebar()).getByRole("button", { name: "Opruimen" }));
     expect(screen.getByRole("heading", { level: 2, name: "Geen spatje kipple." })).toBeInTheDocument();
@@ -205,7 +207,7 @@ describe("App shell", () => {
       calls.push(args);
       return { preference: "dark", effective: "dark" };
     });
-    renderApp();
+    await renderApp();
     press("7", { ctrlKey: true });
     const theme = screen.getByRole("radiogroup", { name: "Theme" });
     await waitFor(() => expect(within(theme).getByRole("radio", { name: "System" })).toBeChecked());
@@ -216,7 +218,7 @@ describe("App shell", () => {
 
   it("shows the version reported by the backend in Settings", async () => {
     const calls = mockBackend();
-    renderApp();
+    await renderApp();
     press("7", { ctrlKey: true });
     expect(await screen.findByText("Version 1.2.3")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "About Kipple" })).toBeInTheDocument();
@@ -225,11 +227,11 @@ describe("App shell", () => {
     );
   });
 
-  it("keeps working when the backend is unavailable", () => {
+  it("keeps working when the backend is unavailable", async () => {
     mockBackend(() => {
       throw new Error("not allowed by ACL");
     });
-    renderApp();
+    await renderApp();
     press("7", { ctrlKey: true });
     expect(pageTitle()).toHaveTextContent("Settings");
     expect(screen.queryByText(/^Version/)).not.toBeInTheDocument();
