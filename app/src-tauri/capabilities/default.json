@@ -45,6 +45,7 @@
     "allow-rename-presets-delete",
     "allow-plans-retry",
     "allow-batches-skipped",
+    "allow-plans-tidy",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

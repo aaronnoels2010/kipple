@@ -27,9 +27,10 @@ pub struct FolderNode {
     pub total: usize,
 }
 
-pub(super) struct Placement<'a> {
+pub(super) struct Placement {
     pub name: String,
-    pub chain: &'a [(String, bool)],
+    /// The folder names below the root, and whether each is new.
+    pub chain: Vec<(String, bool)>,
 }
 
 #[derive(Default)]
@@ -39,14 +40,14 @@ struct Builder {
     folders: BTreeMap<String, Builder>,
 }
 
-pub(super) fn build<'a>(placements: impl Iterator<Item = Placement<'a>>) -> TidyTree {
+pub(super) fn build(placements: impl Iterator<Item = Placement>) -> TidyTree {
     let mut root = Builder::default();
     let mut total = 0;
     for placement in placements {
         let mut node = &mut root;
         for (name, is_new) in placement.chain {
-            node = node.folders.entry(name.clone()).or_default();
-            node.is_new = *is_new;
+            node = node.folders.entry(name).or_default();
+            node.is_new = is_new;
         }
         node.files.push(placement.name);
         total += 1;
@@ -60,8 +61,7 @@ pub(super) fn build<'a>(placements: impl Iterator<Item = Placement<'a>>) -> Tidy
 fn finish(folders: BTreeMap<String, Builder>) -> Vec<FolderNode> {
     folders
         .into_iter()
-        .map(|(name, mut node)| {
-            node.files.sort();
+        .map(|(name, node)| {
             let children = finish(node.folders);
             let total = node.files.len() + children.iter().map(|c| c.total).sum::<usize>();
             FolderNode {

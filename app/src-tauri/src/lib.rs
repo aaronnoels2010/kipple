@@ -23,6 +23,7 @@ mod rename;
 mod rename_presets;
 mod scans;
 mod settings;
+mod tidy;
 
 use appearance::AppearanceState;
 use navigation::{Decision, Platform};
