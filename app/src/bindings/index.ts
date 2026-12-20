@@ -120,6 +120,17 @@ export const commands = {
 	renamePresetsDelete: (id: string) => typedError<null, Coded>(__TAURI_INVOKE("rename_presets_delete", { id })),
 	/**  A plan to try again what a batch skipped or failed. */
 	plansRetry: (batchId: number) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_retry", { batchId })),
+	/**  Makes a plan that moves Items into a folder on the same drive. */
+	plansMove: (itemIds: number[], destination: DestinationRef) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_move", { itemIds, destination })),
+	/**
+	 *  Lets the user pick a destination folder in the OS's own dialog and returns a token for it.
+	 *  `None` if they cancelled (or a dialog is already open).
+	 */
+	destinationsPick: () => typedError<{
+	token: string,
+	/**  The folder's name, for display. */
+	name: string,
+} | null, Coded>(__TAURI_INVOKE("destinations_pick")),
 	/**  What a batch skipped or failed, grouped by reason. */
 	batchesSkipped: (batchId: number) => typedError<SkippedGroupView[], Coded>(__TAURI_INVOKE("batches_skipped", { batchId })),
 	/**
@@ -226,6 +237,19 @@ export type DefaultFolderView = {
 	available: boolean,
 	/**  It lies in a cloud sync root (OneDrive Known Folder Move, iCloud Desktop & Documents…). */
 	in_sync_root: boolean,
+};
+
+/**
+ *  Where a move goes: a folder Item in Browse, a Location's root (a drop on the sidebar), or a
+ *  folder the user picked in the OS dialog.
+ */
+export type DestinationRef = { kind: "item"; id: number } | { kind: "location"; id: number } | { kind: "token"; token: string };
+
+/**  A folder the user picked: send the token back to `plans_move`. */
+export type DestinationView = {
+	token: string,
+	/**  The folder's name, for display. */
+	name: string,
 };
 
 export type ErrorCount = {

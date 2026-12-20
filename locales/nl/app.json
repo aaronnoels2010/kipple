@@ -480,5 +480,12 @@
   "onboarding.quickWins.pending": "Kipple zoekt nog uit wat weg kan. De suggesties verschijnen bij Opruimen, telkens met de reden erbij.",
   "onboarding.quickWins.review": "Opruimen bekijken",
   "onboarding.quickWins.overview": "Naar Overzicht",
-  "settings.runSetup": "Instellen opnieuw doorlopen"
+  "settings.runSetup": "Instellen opnieuw doorlopen",
+  "plan.error.alreadyThere": "Dit bestand staat al in die map en werd weggelaten.",
+  "plan.error.moveIntoItself": "Een map kan niet in zichzelf verhuizen en werd weggelaten.",
+  "plan.error.moveCrossVolume": "Kipple verplaatst bestanden alleen binnen één schijf. Wil je naar een andere schijf, kopieer dan de bestanden en verwijder de originelen.",
+  "plan.error.destinationUnknown": "Die bestemming is niet meer beschikbaar. Kies de map opnieuw.",
+  "plan.error.destinationNotFolder": "Dat is geen map.",
+  "plan.error.destinationProtected": "Kipple verplaatst nooit bestanden naar deze map.",
+  "plan.error.destinationDialogFailed": "Het mapvenster kon niet openen."
 }

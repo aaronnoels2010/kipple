@@ -20,6 +20,13 @@ const ERRORS: Record<string, string> = {
   item_offline: "plan.error.itemOffline",
   item_outside_location: "plan.error.itemOutsideLocation",
   item_missing: "plan.error.itemMissing",
+  already_there: "plan.error.alreadyThere",
+  move_into_itself: "plan.error.moveIntoItself",
+  move_cross_volume: "plan.error.moveCrossVolume",
+  destination_unknown: "plan.error.destinationUnknown",
+  destination_not_folder: "plan.error.destinationNotFolder",
+  destination_protected: "plan.error.destinationProtected",
+  destination_dialog_failed: "plan.error.destinationDialogFailed",
 };
 
 export const planErrorKey = (code: string) => ERRORS[code] ?? "plan.error.unknown";

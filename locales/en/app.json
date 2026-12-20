@@ -480,5 +480,12 @@
   "onboarding.quickWins.pending": "Kipple is still working out what can go. Its suggestions show up in Cleanup, each with its reason.",
   "onboarding.quickWins.review": "Review cleanup",
   "onboarding.quickWins.overview": "Go to Overview",
-  "settings.runSetup": "Run setup again"
+  "settings.runSetup": "Run setup again",
+  "plan.error.alreadyThere": "This file is already in that folder, so it was left out.",
+  "plan.error.moveIntoItself": "A folder can't move into itself, so it was left out.",
+  "plan.error.moveCrossVolume": "Kipple moves files within one drive only. To move to another drive, copy the files there and delete the originals.",
+  "plan.error.destinationUnknown": "That destination is no longer available. Pick the folder again.",
+  "plan.error.destinationNotFolder": "That isn't a folder.",
+  "plan.error.destinationProtected": "Kipple never moves files into this folder.",
+  "plan.error.destinationDialogFailed": "The folder dialog couldn't open."
 }
