@@ -658,17 +658,17 @@ export type Theme = "light" | "dark";
 export type ThemePreference = "light" | "dark" | "system";
 
 /**
- *  What counts as stale, old or large for the cleanup detectors (FUNCTIONAL_PLAN §2, §3). The
- *  detectors read these; each value is kept within [`Thresholds::LIMITS`].
+ *  What counts as old or large for the cleanup detectors (FUNCTIONAL_PLAN §3). The detectors
+ *  read these ([`Thresholds::for_detectors`]); each value is kept within [`Thresholds::LIMITS`].
+ *  (A "stale" threshold comes back with the Stale status facet, which nothing computes yet; an
+ *  old `stale_months` key is ignored.)
  */
 export type Thresholds = {
-	/**  Not used for this many months: stale. */
-	stale_months?: number,
 	/**  An installer this many days old can go. */
 	installer_age_days?: number,
 	/**  A screenshot this many days old can go. */
 	screenshot_age_days?: number,
-	/**  "Large" starts at this many megabytes (decimal). */
+	/**  "Large" starts at this many megabytes (decimal, like the sizes the UI shows). */
 	large_file_mb?: number,
 	/**  A large file not used for this many months is suggested. */
 	large_old_months?: number,

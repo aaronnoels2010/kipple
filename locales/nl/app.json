@@ -232,7 +232,6 @@
   "settings.portableNote": "Kipple draait in draagbare modus en kan dus niet bij het inloggen starten of op updates controleren.",
   "settings.thresholds": "Drempels voor opruimtips",
   "settings.thresholdsHelp": "Deze waarden bepalen wat Kipple voorstelt om op te ruimen.",
-  "settings.threshold.staleMonths": "Verouderd na (maanden)",
   "settings.threshold.installerDays": "Oud installatiebestand na (dagen)",
   "settings.threshold.screenshotDays": "Oude schermafbeelding na (dagen)",
   "settings.threshold.largeMb": "Groot bestand vanaf (MB)",

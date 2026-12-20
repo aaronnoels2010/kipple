@@ -8,7 +8,7 @@ use kipple_core::location::{
 
 use super::*;
 
-const DAY: i64 = 86_400 * 1_000_000_000;
+use kipple_core::time::DAY_NS as DAY;
 const NOW: i64 = 1_000 * DAY;
 
 fn location(id: i64, root: &str, kind: LocationKind) -> Location {
@@ -222,10 +222,17 @@ fn an_extracted_folder_must_have_children() {
     f.add(1, "/d/Bar", ItemKind::Dir, 0, 1);
     f.add(1, "/d/Baz", ItemKind::File, 1, 1);
     let has = |name| {
-        f.db.has_nonempty_dir(LocationId(1), Path::new("/d"), name)
+        f.db.nonempty_dir(LocationId(1), Path::new("/d"), name)
             .unwrap()
+            .is_some()
     };
     assert!(has("foo"), "names compare without case");
+    assert_eq!(
+        f.db.nonempty_dir(LocationId(1), Path::new("/d"), "foo")
+            .unwrap(),
+        Some(PathBuf::from("/d/Foo")),
+        "its real name"
+    );
     assert!(!has("Bar"), "empty");
     assert!(!has("Baz"), "a file");
     assert!(!has("Nope"));
@@ -561,7 +568,10 @@ fn duplicate_groups_store_their_candidates_and_drop_when_unreferenced() {
     assert_eq!(candidates[0].group, Some(groups[0].id));
     let members = f.db.group_members(groups[0].id).unwrap();
     assert_eq!(
-        members.iter().map(|i| i.id.unwrap()).collect::<Vec<_>>(),
+        members
+            .iter()
+            .map(|(i, _)| i.id.unwrap())
+            .collect::<Vec<_>>(),
         [a, b]
     );
     assert_eq!(
@@ -590,4 +600,155 @@ fn a_folder_is_found_by_file_id_after_a_move() {
             .unwrap(),
         None
     );
+}
+
+fn dup_write(keep: ItemId, candidate_item: ItemId) -> DuplicateGroupWrite {
+    DuplicateGroupWrite {
+        size: 2000,
+        full_hash: [7; 32],
+        keep,
+        candidates: vec![Candidate {
+            reason: Reason::new(ReasonCode::DuplicateOf)
+                .int("copies", 2)
+                .int("keep", keep.0),
+            ..candidate(candidate_item, DetectorId::Duplicate, 2000)
+        }],
+    }
+}
+
+fn stored_groups(db: &IndexDb) -> i64 {
+    db.conn
+        .query_row("SELECT count(*) FROM duplicate_group", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn staged_duplicate_groups_are_invisible_until_published_and_go_when_discarded() {
+    let mut f = Fixture::new();
+    let a = f.add(1, "/d/a", ItemKind::File, 2000, 1);
+    let b = f.add(1, "/d/b", ItemKind::File, 2000, 1);
+    f.db.stage_duplicate_groups(&[dup_write(a, b)], Timestamp(5))
+        .unwrap();
+    assert_eq!(stored_groups(&f.db), 0, "staged, not stored");
+    // A cancelled run: nothing of it is left.
+    f.db.discard_staged_candidates(DetectorId::Duplicate)
+        .unwrap();
+    f.db.replace_candidates(DetectorId::Duplicate, &[LocationId(1)])
+        .unwrap();
+    assert_eq!(stored_groups(&f.db), 0);
+
+    // A finished one keeps the group's ID, also for a second group staged later.
+    f.db.stage_duplicate_groups(&[dup_write(a, b)], Timestamp(5))
+        .unwrap();
+    f.db.replace_candidates(DetectorId::Duplicate, &[LocationId(1)])
+        .unwrap();
+    let first = f.db.duplicate_groups(None, 10).unwrap()[0].id;
+    f.db.stage_duplicate_groups(&[dup_write(b, a)], Timestamp(6))
+        .unwrap();
+    assert_eq!(
+        stored_groups(&f.db),
+        1,
+        "the old group stays until the swap"
+    );
+    f.db.replace_candidates(DetectorId::Duplicate, &[LocationId(1)])
+        .unwrap();
+    let groups = f.db.duplicate_groups(None, 10).unwrap();
+    assert_eq!(groups.len(), 1);
+    assert!(groups[0].id > first, "a fresh ID, never a reused one");
+    assert_eq!(groups[0].suggested_keep, Some(b));
+}
+
+#[test]
+fn a_staged_candidate_of_an_item_removed_meanwhile_is_dropped_on_publish() {
+    let mut f = Fixture::new();
+    let a = f.add(1, "/d/a", ItemKind::File, 2000, 1);
+    let b = f.add(1, "/d/b", ItemKind::File, 2000, 1);
+    f.db.stage_candidates(&[candidate(a, DetectorId::EmptyFile, 1)], Timestamp(5))
+        .unwrap();
+    f.db.stage_duplicate_groups(&[dup_write(a, b)], Timestamp(5))
+        .unwrap();
+    f.db.delete_items(&[a]).unwrap();
+    f.db.replace_candidates(DetectorId::EmptyFile, &[LocationId(1)])
+        .unwrap();
+    f.db.replace_candidates(DetectorId::Duplicate, &[LocationId(1)])
+        .unwrap();
+    assert!(
+        f.db.candidates(None, None, 10)
+            .unwrap()
+            .candidates
+            .iter()
+            .all(|c| c.item != a)
+    );
+    let group = f.db.duplicate_groups(None, 10).unwrap()[0].clone();
+    assert_eq!(group.suggested_keep, None, "the kept copy is gone");
+}
+
+#[test]
+fn the_copy_to_keep_can_be_switched_within_its_group() {
+    let mut f = Fixture::new();
+    let a = f.add(1, "/d/a", ItemKind::File, 2000, 1);
+    let b = f.add(1, "/d/b", ItemKind::File, 2000, 1);
+    let stranger = f.add(1, "/d/c", ItemKind::File, 2000, 1);
+    f.db.stage_duplicate_groups(&[dup_write(a, b)], Timestamp(5))
+        .unwrap();
+    f.db.replace_candidates(DetectorId::Duplicate, &[LocationId(1)])
+        .unwrap();
+    let group = f.db.duplicate_groups(None, 10).unwrap()[0].id;
+    assert!(f.db.set_group_keep(group, b, Timestamp(9)).unwrap());
+    assert_eq!(
+        f.db.duplicate_group(group).unwrap().unwrap().suggested_keep,
+        Some(b)
+    );
+    let c =
+        f.db.candidate_of(a, DetectorId::Duplicate)
+            .unwrap()
+            .unwrap();
+    assert_eq!(c.group, Some(group));
+    assert_eq!(
+        c.reason_params_json.as_deref(),
+        Some(&*format!(r#"{{"copies":2,"keep":{}}}"#, b.0))
+    );
+    assert_eq!(f.db.candidate_of(b, DetectorId::Duplicate).unwrap(), None);
+    // Not a member: nothing changes.
+    assert!(!f.db.set_group_keep(group, stranger, Timestamp(9)).unwrap());
+    assert!(!f.db.set_group_keep(GroupId(999), a, Timestamp(9)).unwrap());
+    assert!(
+        f.db.set_group_keep(group, b, Timestamp(9)).unwrap(),
+        "already kept"
+    );
+}
+
+/// The query plan of `sql`, one line per step.
+fn plan_of(db: &IndexDb, sql: &str) -> String {
+    let mut stmt = db
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap();
+    let rows: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(3))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    rows.join("\n")
+}
+
+#[test]
+fn candidate_pages_and_lookups_seek_in_an_index() {
+    let f = Fixture::new();
+    for one in [false, true] {
+        let sql = candidates_sql(one, 100)
+            .replace("?1", "100")
+            .replace("?2", "5")
+            .replace("?3", "'duplicate'");
+        let plan = plan_of(&f.db, &sql);
+        assert!(!plan.contains("TEMP B-TREE"), "{plan}");
+        assert!(plan.contains("candidate_"), "{plan}");
+    }
+    let plan = plan_of(&f.db, "SELECT item_id FROM candidate WHERE group_id = 3");
+    assert!(plan.contains("candidate_group"), "{plan}");
+    let plan = plan_of(
+        &f.db,
+        "SELECT path FROM item WHERE file_id = x'00' AND volume_id = 'v' AND kind = 'dir' LIMIT 1",
+    );
+    assert!(plan.contains("item_dir_file_id"), "{plan}");
 }

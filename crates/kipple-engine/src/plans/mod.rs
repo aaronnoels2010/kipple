@@ -26,7 +26,7 @@ use kipple_core::time::Timestamp;
 use kipple_index::{PlanBody, PlanRow, StateDb, StateError};
 use kipple_platform::{FileOps, Trash, Volumes};
 
-use crate::executor::{ApplyEvent, ApplyRequest, BatchReport, Executor, ExecutorError};
+use crate::executor::{ApplyEvent, ApplyRequest, BatchReport, Executor, ExecutorError, TrashCheck};
 use crate::validator::{Facts, revalidate};
 
 pub use resolve::{ResolutionError, Resolutions, apply_resolutions};
@@ -196,6 +196,7 @@ pub struct PlanStore<'a> {
     db: &'a mut StateDb,
     clock: Box<dyn Fn() -> Timestamp + 'a>,
     ids: Box<dyn Fn() -> PlanId + 'a>,
+    trash_check: Option<&'a dyn TrashCheck>,
 }
 
 impl std::fmt::Debug for PlanStore<'_> {
@@ -252,7 +253,14 @@ impl<'a> PlanStore<'a> {
             db,
             clock: Box::new(|| Timestamp::from_system_time(SystemTime::now())),
             ids: Box::new(random_id),
+            trash_check: None,
         }
+    }
+
+    /// What apply asks right before each file goes to the Trash (the duplicate re-hash).
+    pub fn with_trash_check(mut self, check: &'a dyn TrashCheck) -> Self {
+        self.trash_check = Some(check);
+        self
     }
 
     pub fn with_clock(mut self, clock: impl Fn() -> Timestamp + 'a) -> Self {
@@ -409,6 +417,7 @@ impl<'a> PlanStore<'a> {
         )
         .with_clock(&self.clock)
         .with_controlled_folder_access(ports.controlled_folder_access)
+        .with_trash_check(self.trash_check)
         .on_event(events)
         .apply(&plan, &request);
 

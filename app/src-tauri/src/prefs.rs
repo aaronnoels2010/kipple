@@ -328,13 +328,13 @@ mod tests {
     #[test]
     fn an_import_sets_what_the_file_has_and_keeps_the_rest() {
         let mut s = Settings::default();
-        s.thresholds.stale_months = 6;
+        s.thresholds.large_old_months = 6;
         import_config(&mut s, &rules_file(""), false).unwrap();
         assert_eq!(s.language, LanguagePreference::Nl);
         assert_eq!(s.theme, ThemePreference::Dark);
         assert_eq!(s.thresholds.installer_age_days, 90);
         assert_eq!(
-            s.thresholds.stale_months, 6,
+            s.thresholds.large_old_months, 6,
             "a threshold the file lacks keeps its value"
         );
         assert!(!s.launch_at_login, "the login entry never travels");
@@ -420,14 +420,14 @@ mod tests {
         let (_dir, path) = file();
         let patch = SettingsPatch {
             thresholds: Some(Thresholds {
-                stale_months: 0,
+                large_old_months: 0,
                 installer_age_days: u32::MAX,
                 ..Thresholds::default()
             }),
             ..Default::default()
         };
         let s = change_settings(&path, &patch, false, |_| Ok(())).unwrap();
-        assert_eq!(s.thresholds.stale_months, 1);
+        assert_eq!(s.thresholds.large_old_months, 1);
         assert_eq!(s.thresholds.installer_age_days, 100_000);
     }
 
@@ -436,16 +436,16 @@ mod tests {
         let mut s = Settings::default();
         s.language = LanguagePreference::Nl;
         s.theme = ThemePreference::Dark;
-        s.thresholds.stale_months = 6;
+        s.thresholds.large_old_months = 6;
         import_config(
             &mut s,
-            r#"{"kipple_config":1,"language":"klingon","theme":7,"thresholds":{"stale_months":"many","large_file_mb":9}}"#,
+            r#"{"kipple_config":1,"language":"klingon","theme":7,"thresholds":{"large_old_months":"many","large_file_mb":9}}"#,
             false,
         )
         .unwrap();
         assert_eq!(s.language, LanguagePreference::Nl);
         assert_eq!(s.theme, ThemePreference::Dark);
-        assert_eq!(s.thresholds.stale_months, 6);
+        assert_eq!(s.thresholds.large_old_months, 6);
         assert_eq!(s.thresholds.large_file_mb, 9);
     }
 

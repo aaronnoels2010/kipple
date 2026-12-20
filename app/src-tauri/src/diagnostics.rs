@@ -273,7 +273,7 @@ mod tests {
             portable: false,
             settings: json!({
                 "theme": "dark",
-                "thresholds": { "stale_months": 12 },
+                "thresholds": { "large_old_months": 12 },
                 // A key from a newer version could hold anything, a path included.
                 "backupFolder": "/Users/zoe/Documents/Belastingen",
                 "recent": ["/Users/zoe/Vakantie/aangifte.pdf"],
@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(info["paths_included"], false);
         let settings: Value = serde_json::from_str(get("settings.json")).unwrap();
         assert_eq!(settings["theme"], "dark");
-        assert_eq!(settings["thresholds"]["stale_months"], 12);
+        assert_eq!(settings["thresholds"]["large_old_months"], 12);
         assert!(
             settings["backupFolder"]
                 .as_str()

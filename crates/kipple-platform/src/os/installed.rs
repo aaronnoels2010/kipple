@@ -56,16 +56,12 @@ pub(crate) fn parse_rpm_list(text: &str) -> Vec<InstalledApp> {
 /// application ID). Only `Type=Application` entries count; the name is the plain `Name=` of the
 /// `[Desktop Entry]` group, not a translated `Name[nl]=`.
 pub(crate) fn parse_desktop_entry(file_stem: &str, text: &str) -> Option<InstalledApp> {
-    let (mut in_entry, mut name, mut is_app) = (false, None, false);
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
-        } else if in_entry && let Some((key, value)) = line.split_once('=') {
-            match key.trim() {
-                "Name" => name = Some(value.trim()),
-                "Type" => is_app = value.trim() == "Application",
-                _ => {}
-            }
+    let (mut name, mut is_app) = (None, false);
+    for (key, value) in super::recent_files::desktop_entry(text) {
+        match key {
+            "Name" => name = Some(value),
+            "Type" => is_app = value == "Application",
+            _ => {}
         }
     }
     let name = name.filter(|n| !n.is_empty())?;

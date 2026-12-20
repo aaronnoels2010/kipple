@@ -3,6 +3,8 @@
 // Test fixtures change files.
 #![allow(clippy::disallowed_methods, dead_code)]
 
+pub mod zip;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};

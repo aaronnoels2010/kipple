@@ -22,7 +22,7 @@ use kipple_core::time::Timestamp;
 
 pub use fsops::{FileOps, NativeFileOps};
 pub use os::{
-    NativeDirectories, NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed,
+    BackgroundIo, NativeDirectories, NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed,
     NativePermissions, NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeThumbnails,
     NativeTrash, NativeVolumes, canonical, never_download_placeholders, open_for_read,
     path_of_open_file, peak_memory, system_drive,

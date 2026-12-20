@@ -14,7 +14,7 @@ use crate::category::TypeCategory;
 use crate::identity::{FileId, VolumeId};
 use crate::item::{ItemId, ItemKind};
 use crate::location::LocationId;
-use crate::time::Timestamp;
+use crate::time::{DAY_NS, HOUR_NS, Timestamp};
 
 /// A stable detector ID (ARCHITECTURE §7.3). Stored in `candidate.detector` and in marks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -209,7 +209,8 @@ pub struct Thresholds {
     pub download_idle_hours: u32,
     /// An empty file or folder counts once it is this old.
     pub empty_age_days: u32,
-    /// "Large": at least this many bytes.
+    /// "Large": at least this many bytes. Settings counts it in decimal megabytes (500 MB), like
+    /// the sizes the UI shows.
     pub large_bytes: u64,
     /// "Old" for a large file: not used or changed for this long.
     pub large_age_days: u32,
@@ -225,16 +226,13 @@ impl Default for Thresholds {
             installer_age_days: 30,
             download_idle_hours: 24,
             empty_age_days: 7,
-            large_bytes: 500 * 1024 * 1024,
+            large_bytes: 500 * 1_000_000,
             large_age_days: 365,
             screenshot_age_days: 30,
             duplicate_min_bytes: 1024,
         }
     }
 }
-
-const DAY_NS: i64 = 86_400 * 1_000_000_000;
-const HOUR_NS: i64 = 3_600 * 1_000_000_000;
 
 impl Thresholds {
     /// Items last active at or before this time count as `days` old at `now`.
@@ -280,7 +278,7 @@ impl Row {
 
     /// Whole days since [`Row::last_active`] (0 for a time in the future).
     pub fn age_days(&self, now: Timestamp) -> i64 {
-        ((now.0 - self.last_active().0) / DAY_NS).max(0)
+        self.last_active().days_until(now)
     }
 
     /// What trashing it frees here: an online-only cloud file frees nothing.
@@ -317,6 +315,9 @@ impl TargetOs {
 
     /// The OS an installer with this (lowercase) extension is for.
     pub fn of_installer_extension(ext: &str) -> Option<Self> {
+        if TypeCategory::from_extension(ext) != TypeCategory::Installers {
+            return None;
+        }
         match ext {
             "dmg" | "pkg" | "mpkg" => Some(Self::MacOs),
             "exe" | "msi" | "msix" | "msixbundle" | "appx" => Some(Self::Windows),
@@ -382,35 +383,79 @@ fn identifying_words(name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether the installer file `installer` (a name with or without extension) looks like the
-/// installer of `app`. Matches the words of the installer's name with the app's name, and with
-/// the last part of its ID (`org.mozilla.firefox`), ignoring versions and words such as `setup`
-/// or `arm64`. A guess: the detector reports it at a confidence that says so.
-pub fn installer_matches_app(installer: &str, app: &InstalledApp) -> bool {
+/// How well an installer's name matches an installed app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum InstallerMatch {
+    None,
+    /// Only some identifying words are shared: `Adobe.dmg` and "Adobe Acrobat Reader",
+    /// `Firefox Setup.exe` and "Mozilla Firefox". Maybe the same app.
+    Partial,
+    /// The identifying words are the same (`GoogleChrome.dmg` and "Google Chrome").
+    Full,
+}
+
+/// What identifies an installed app by name, worked out once per detector run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppKeys {
+    /// The words of its name, and of the last part of its ID (`org.mozilla.firefox`).
+    names: [Vec<String>; 2],
+}
+
+impl AppKeys {
+    pub fn of(app: &InstalledApp) -> Self {
+        let id_tail = app.id.rsplit(['.', '_']).next().unwrap_or(&app.id);
+        Self {
+            names: [identifying_words(&app.name), identifying_words(id_tail)],
+        }
+    }
+}
+
+/// Words too short to tell apps apart on their own (`go`, `vlc`): at least this many letters.
+const MIN_KEY_CHARS: usize = 4;
+
+/// How well the installer file `installer` (a name with or without extension) matches the app
+/// `keys` stand for. Only whole words count, after versions and words such as `setup` or `arm64`
+/// are dropped: the same words (or the same letters run together, `GoogleChrome`) are a
+/// [`InstallerMatch::Full`] match; the installer's words all among the app's, or the app's all
+/// among the installer's, only [`InstallerMatch::Partial`]. A guess either way: the detector
+/// reports it at a confidence that says so.
+pub fn installer_matches_app(installer: &str, keys: &AppKeys) -> InstallerMatch {
     let stem = installer
         .rsplit_once('.')
         .map_or(installer, |(stem, _)| stem);
-    let wanted = identifying_words(stem).concat();
-    if wanted.chars().count() < 4 {
-        return false;
+    let wanted = identifying_words(stem);
+    let joined = wanted.concat();
+    if joined.chars().count() < MIN_KEY_CHARS {
+        return InstallerMatch::None;
     }
-    let matches = |candidate: String| {
-        candidate.chars().count() >= 4
-            && (candidate == wanted || candidate.contains(&wanted) || wanted.contains(&candidate))
-    };
-    let id_tail = app.id.rsplit(['.', '_']).next().unwrap_or(&app.id);
-    matches(identifying_words(&app.name).concat()) || matches(identifying_words(id_tail).concat())
+    let within = |few: &[String], many: &[String]| few.iter().all(|w| many.contains(w));
+    keys.names
+        .iter()
+        .filter(|words| words.concat().chars().count() >= MIN_KEY_CHARS)
+        .map(|words| {
+            if words.concat() == joined {
+                InstallerMatch::Full
+            } else if within(&wanted, words) || within(words, &wanted) {
+                InstallerMatch::Partial
+            } else {
+                InstallerMatch::None
+            }
+        })
+        .max()
+        .unwrap_or(InstallerMatch::None)
 }
 
 /// `installer_old` (needs the `InstalledApps` port): an installer that is old enough and either
-/// its app appears installed, or it is for another OS. An installer for this OS whose app isn't
-/// installed is left alone: it may be exactly what the user wants to keep.
+/// its app appears installed (high confidence when the names match, medium when they only share
+/// a word), or it is for another OS. An installer for this OS whose app isn't installed is left
+/// alone: it may be exactly what the user wants to keep. "Old" is the K-2.8 age (`last_active`):
+/// an installer opened lately is still in use.
 pub fn installer_old(
     row: &Row,
     t: &Thresholds,
     now: Timestamp,
     this_os: TargetOs,
-    installed: &[InstalledApp],
+    installed: &[AppKeys],
 ) -> Option<Verdict> {
     if row.kind != ItemKind::File
         || row.category != TypeCategory::Installers
@@ -428,25 +473,30 @@ pub fn installer_old(
                 .code_param("target", target.code()),
         });
     }
-    installed
+    let confidence = match installed
         .iter()
-        .any(|app| installer_matches_app(&row.name, app))
-        .then(|| Verdict {
-            confidence: Confidence::High,
-            reason: Reason::new(ReasonCode::InstallerAppInstalled).int("age_days", age),
-        })
+        .map(|app| installer_matches_app(&row.name, app))
+        .max()?
+    {
+        InstallerMatch::Full => Confidence::High,
+        InstallerMatch::Partial => Confidence::Medium,
+        InstallerMatch::None => return None,
+    };
+    Some(Verdict {
+        confidence,
+        reason: Reason::new(ReasonCode::InstallerAppInstalled).int("age_days", age),
+    })
 }
 
 // ---- Archives ------------------------------------------------------------------------------
 
 /// The folder name an archive would extract to: `foo.zip` → `foo`, `foo.tar.gz` → `foo`.
-/// `None` when the name isn't an archive's.
+/// `None` when the name isn't an archive's ([`TypeCategory::Archives`], but not a disk image: an
+/// `.iso` is mounted, not extracted beside itself).
 pub fn archive_stem(name: &str) -> Option<&str> {
-    const ARCHIVES: [&str; 11] = [
-        "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "lz4", "cab",
-    ];
     let (stem, ext) = name.rsplit_once('.')?;
-    if !ARCHIVES.contains(&ext.to_lowercase().as_str()) {
+    let ext = ext.to_lowercase();
+    if ext == "iso" || TypeCategory::from_extension(&ext) != TypeCategory::Archives {
         return None;
     }
     let stem = stem
@@ -458,16 +508,37 @@ pub fn archive_stem(name: &str) -> Option<&str> {
     (!stem.is_empty()).then_some(stem)
 }
 
-/// `archive_extracted`: an archive with a non-empty folder of the same name beside it
-/// (`folder_has_children`, which the engine looks up). The folder's contents aren't compared with
-/// the archive's, so the confidence stays medium (v1 adds the listing comparison).
-pub fn archive_extracted(row: &Row, folder_has_children: bool) -> Option<Verdict> {
-    (row.kind == ItemKind::File && archive_stem(&row.name).is_some() && folder_has_children).then(
-        || Verdict {
-            confidence: Confidence::Medium,
-            reason: Reason::new(ReasonCode::ArchiveExtracted),
-        },
-    )
+/// What the engine found when it compared an archive with the folder of the same name beside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtractedFolder {
+    /// No such folder, or an empty one.
+    Missing,
+    /// Every file the archive lists is in the folder, with the same size.
+    Complete,
+    /// Something the archive holds is missing from the folder or has another size: the folder
+    /// is a partial extraction, and the archive still holds what it lacks.
+    Partial,
+    /// The folder is there, but the archive's listing couldn't be read (not a zip, a
+    /// placeholder, damaged, too big to compare).
+    Unchecked,
+}
+
+/// `archive_extracted`: an archive beside a folder of the same name. High confidence when the
+/// archive's listing (names and sizes) is all in the folder, low when it couldn't be compared,
+/// and no candidate when the folder misses something.
+pub fn archive_extracted(row: &Row, folder: ExtractedFolder) -> Option<Verdict> {
+    if row.kind != ItemKind::File || archive_stem(&row.name).is_none() {
+        return None;
+    }
+    let confidence = match folder {
+        ExtractedFolder::Complete => Confidence::High,
+        ExtractedFolder::Unchecked => Confidence::Low,
+        ExtractedFolder::Missing | ExtractedFolder::Partial => return None,
+    };
+    Some(Verdict {
+        confidence,
+        reason: Reason::new(ReasonCode::ArchiveExtracted),
+    })
 }
 
 // ---- Partial downloads ---------------------------------------------------------------------
@@ -488,7 +559,7 @@ pub fn download_incomplete(row: &Row, t: &Thresholds, now: Timestamp) -> Option<
     (row.modified <= Thresholds::cutoff_hours(now, t.download_idle_hours)).then(|| Verdict {
         confidence,
         reason: Reason::new(ReasonCode::DownloadIncomplete)
-            .int("idle_days", ((now.0 - row.modified.0) / DAY_NS).max(0)),
+            .int("idle_days", row.modified.days_until(now)),
     })
 }
 

@@ -100,6 +100,14 @@ pub struct UndoReport {
     pub warnings: Vec<UndoWarning>,
 }
 
+/// A last check right before a file goes to the Trash, beyond "the same file with the same
+/// content" (which every operation gets): a duplicate is re-hashed, and so is the copy kept
+/// (K-5.2). `Err(reason)` leaves the file where it is; the step is skipped as `content_changed`
+/// with that reason.
+pub trait TrashCheck {
+    fn before_trash(&self, target: &Source) -> Result<(), &'static str>;
+}
+
 /// What the caller decided about one apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApplyRequest {
@@ -272,6 +280,7 @@ pub struct Executor<'a> {
     events: Option<Box<dyn FnMut(ApplyEvent) + 'a>>,
     group: GroupCommit,
     controlled_folder_access: bool,
+    trash_check: Option<&'a dyn TrashCheck>,
     // Run state.
     /// The volume of a folder, asked once per apply: each question reads the OS's mount table.
     volume_cache: RefCell<HashMap<PathBuf, VolumeInfo>>,
@@ -311,6 +320,7 @@ impl<'a> Executor<'a> {
             events: None,
             group: GroupCommit::default(),
             controlled_folder_access: false,
+            trash_check: None,
             volume_cache: RefCell::default(),
             queue: Vec::new(),
             last_flush: Timestamp(0),
@@ -343,6 +353,12 @@ impl<'a> Executor<'a> {
     /// Windows' Controlled Folder Access is on: a refused write is reported as such.
     pub fn with_controlled_folder_access(mut self, on: bool) -> Self {
         self.controlled_folder_access = on;
+        self
+    }
+
+    /// Asked right before each file goes to the Trash (or is deleted for good).
+    pub fn with_trash_check(mut self, check: Option<&'a dyn TrashCheck>) -> Self {
+        self.trash_check = check;
         self
     }
 
@@ -1220,6 +1236,9 @@ impl<'a> Executor<'a> {
             Ok(entry) => entry,
             Err(info) => return self.fail(p, info),
         };
+        if let Some(Err(reason)) = self.trash_check.map(|check| check.before_trash(target)) {
+            return self.fail(p, ErrorInfo::new(ErrorCode::ContentChanged).because(reason));
+        }
         let path = target.path().to_owned();
         if p.permanent {
             // The user consented to this, per batch, for a volume with no Trash. Irreversible,

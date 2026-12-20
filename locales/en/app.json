@@ -232,7 +232,6 @@
   "settings.portableNote": "Kipple runs in portable mode, so it cannot start at login or check for updates.",
   "settings.thresholds": "Detector thresholds",
   "settings.thresholdsHelp": "These decide what Kipple suggests cleaning up.",
-  "settings.threshold.staleMonths": "Stale after (months)",
   "settings.threshold.installerDays": "Old installer after (days)",
   "settings.threshold.screenshotDays": "Old screenshot after (days)",
   "settings.threshold.largeMb": "Large file from (MB)",

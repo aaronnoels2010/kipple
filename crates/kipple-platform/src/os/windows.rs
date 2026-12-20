@@ -277,48 +277,49 @@ impl Key {
 }
 
 impl Key {
-    /// The string value `name` (REG_SZ or REG_EXPAND_SZ, unexpanded).
-    fn string_value(&self, name: &str) -> Option<String> {
+    /// Reads value `name` into `data`: its type and how many bytes were written. `None` if there
+    /// is no such value or it doesn't fit.
+    fn query(&self, name: &str, data: &mut [u8]) -> Option<(u32, usize)> {
         let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
-        let mut data = [0u16; 1024];
-        let mut data_len = (data.len() * 2) as u32;
+        let mut len = u32::try_from(data.len()).unwrap_or(u32::MAX);
         let mut kind = 0u32;
-        // SAFETY: `name` is NUL-terminated and `data` holds `data_len` bytes.
+        // SAFETY: `name` is NUL-terminated and `data` holds `len` bytes.
         let status = unsafe {
             RegQueryValueExW(
                 self.0,
                 name.as_ptr(),
                 std::ptr::null(),
                 &mut kind,
-                data.as_mut_ptr().cast(),
-                &mut data_len,
+                data.as_mut_ptr(),
+                &mut len,
             )
         };
-        if status != ERROR_SUCCESS || !matches!(kind, REG_SZ | REG_EXPAND_SZ) {
+        (status == ERROR_SUCCESS).then(|| (kind, (len as usize).min(data.len())))
+    }
+
+    /// The string value `name` (REG_SZ or REG_EXPAND_SZ, unexpanded).
+    fn string_value(&self, name: &str) -> Option<String> {
+        let mut data = [0u8; 2048];
+        let (kind, len) = self.query(name, &mut data)?;
+        if !matches!(kind, REG_SZ | REG_EXPAND_SZ) {
             return None;
         }
-        let units = (data_len as usize / 2).min(data.len());
-        let text = String::from_utf16_lossy(&data[..units]);
+        let units: Vec<u16> = data[..len]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .collect();
+        let text = String::from_utf16_lossy(&units);
         Some(text.trim_end_matches('\0').to_owned())
     }
 
     fn dword_value(&self, name: &str) -> Option<u32> {
-        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
-        let mut value = 0u32;
-        let mut len = 4u32;
-        let mut kind = 0u32;
-        // SAFETY: `name` is NUL-terminated and `value` has the 4 bytes `len` says.
-        let status = unsafe {
-            RegQueryValueExW(
-                self.0,
-                name.as_ptr(),
-                std::ptr::null(),
-                &mut kind,
-                std::ptr::addr_of_mut!(value).cast(),
-                &mut len,
-            )
-        };
-        (status == ERROR_SUCCESS && kind == REG_DWORD).then_some(value)
+        let mut data = [0u8; 4];
+        match self.query(name, &mut data)? {
+            (REG_DWORD, 4) => Some(u32::from_le_bytes(data)),
+            _ => None,
+        }
     }
 
     fn has_value(&self, name: &str) -> bool {

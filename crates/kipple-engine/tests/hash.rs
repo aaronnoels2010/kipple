@@ -26,19 +26,7 @@ fn hash_all(w: &mut World) -> HashSummary {
         placeholders: &w.placeholders,
     };
     let scope = readable_scope(&w.index, &w.volumes).unwrap();
-    let mut total = HashSummary::default();
-    let mut from = None;
-    loop {
-        let slice = hash_slice(&scope, 1024, from, &mut w.index, &ports, &(), now()).unwrap();
-        total.sizes += slice.sizes;
-        total.quick += slice.quick;
-        total.full += slice.full;
-        total.bytes += slice.bytes;
-        from = slice.next;
-        if from.is_none() {
-            return total;
-        }
-    }
+    kipple_engine::hash::hash_all(&scope, 1024, &mut w.index, &ports, &(), now()).unwrap()
 }
 
 fn find_duplicates(w: &mut World, rule: KeepRule) {
@@ -425,5 +413,76 @@ fn applying_re_hashes_a_copy_and_refuses_one_that_changed() {
     assert!(
         !confirm_full_hash(&path, 5000, &expected, &cloud),
         "never reads a placeholder"
+    );
+}
+
+#[test]
+fn a_placeholder_check_that_fails_counts_as_a_placeholder() {
+    struct Broken;
+    impl kipple_platform::Placeholders for Broken {
+        fn is_placeholder(&self, _: &std::path::Path) -> kipple_platform::PortResult<bool> {
+            Err(std::io::Error::other("boom").into())
+        }
+    }
+    let mut w = world();
+    let path = w.downloads().join("a.bin");
+    file(&path, block(1, 5000));
+    let expected = *blake3::hash(&block(1, 5000)).as_bytes();
+    assert!(!confirm_full_hash(&path, 5000, &expected, &Broken));
+}
+
+#[test]
+fn a_duplicate_is_trashed_only_while_it_and_the_copy_kept_still_match() {
+    use kipple_core::detect::DetectorId;
+    use kipple_engine::executor::TrashCheck;
+    use kipple_engine::hash::ConfirmDuplicates;
+    use kipple_engine::plans::source_of;
+
+    let mut w = world();
+    let d = w.downloads();
+    let docs = w.documents();
+    file(&docs.join("keep.bin"), block(3, 5000));
+    file(&d.join("copy.bin"), block(3, 5000));
+    file(&d.join("alone.bin"), block(4, 6000));
+    w.scan();
+    hash_all(&mut w);
+    find_duplicates(&mut w, KeepRule::InDocuments);
+    let copy = w.item(&d.join("copy.bin"));
+    assert!(
+        w.index
+            .candidate_of(copy.id.unwrap(), DetectorId::Duplicate)
+            .unwrap()
+            .is_some()
+    );
+    let placeholders = FakePlaceholders::default();
+    let check = |w: &World, rel: &std::path::Path| {
+        let item = w.item(rel);
+        ConfirmDuplicates::new(&w.index, &placeholders)
+            .unwrap()
+            .before_trash(&source_of(&item))
+    };
+    assert_eq!(check(&w, &d.join("copy.bin")), Ok(()));
+    assert_eq!(
+        check(&w, &d.join("alone.bin")),
+        Ok(()),
+        "not a duplicate: as chosen"
+    );
+
+    // The copy kept changed (same size): the duplicate is no longer one.
+    file(&docs.join("keep.bin"), block(9, 5000));
+    assert_eq!(
+        check(&w, &d.join("copy.bin")),
+        Err("duplicate_keep_changed")
+    );
+    file(&docs.join("keep.bin"), block(3, 5000));
+    // The candidate itself changed.
+    file(&d.join("copy.bin"), block(8, 5000));
+    assert_eq!(check(&w, &d.join("copy.bin")), Err("duplicate_changed"));
+    file(&d.join("copy.bin"), block(3, 5000));
+    // The copy kept is gone.
+    std::fs::remove_file(docs.join("keep.bin")).unwrap();
+    assert_eq!(
+        check(&w, &d.join("copy.bin")),
+        Err("duplicate_keep_changed")
     );
 }

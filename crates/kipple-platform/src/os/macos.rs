@@ -338,9 +338,13 @@ fn app_from_info_plist(folder_name: &str, plist_bytes: &[u8]) -> Option<Installe
     })
 }
 
+/// The most of an `Info.plist` read: real ones are a few KiB, so anything near this is no app's.
+const INFO_PLIST_LIMIT: u64 = 1024 * 1024;
+
 fn read_app(bundle: &Path) -> Option<InstalledApp> {
     let name = bundle.file_name()?.to_string_lossy();
-    let bytes = std::fs::read(bundle.join("Contents/Info.plist")).ok()?;
+    let bytes =
+        super::recent_files::read_capped(&bundle.join("Contents/Info.plist"), INFO_PLIST_LIMIT)?;
     app_from_info_plist(&name, &bytes)
 }
 

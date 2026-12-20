@@ -59,18 +59,18 @@ pub enum OnboardingStep {
     Done,
 }
 
-/// What counts as stale, old or large for the cleanup detectors (FUNCTIONAL_PLAN §2, §3). The
-/// detectors read these; each value is kept within [`Thresholds::LIMITS`].
+/// What counts as old or large for the cleanup detectors (FUNCTIONAL_PLAN §3). The detectors
+/// read these ([`Thresholds::for_detectors`]); each value is kept within [`Thresholds::LIMITS`].
+/// (A "stale" threshold comes back with the Stale status facet, which nothing computes yet; an
+/// old `stale_months` key is ignored.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(default)]
 pub struct Thresholds {
-    /// Not used for this many months: stale.
-    pub stale_months: u32,
     /// An installer this many days old can go.
     pub installer_age_days: u32,
     /// A screenshot this many days old can go.
     pub screenshot_age_days: u32,
-    /// "Large" starts at this many megabytes (decimal).
+    /// "Large" starts at this many megabytes (decimal, like the sizes the UI shows).
     pub large_file_mb: u32,
     /// A large file not used for this many months is suggested.
     pub large_old_months: u32,
@@ -78,12 +78,12 @@ pub struct Thresholds {
 
 impl Default for Thresholds {
     fn default() -> Self {
+        // The detectors' own defaults (`kipple_core::detect::Thresholds`).
         Self {
-            stale_months: 12,
             installer_age_days: 30,
             screenshot_age_days: 30,
             large_file_mb: 500,
-            large_old_months: 24,
+            large_old_months: 12,
         }
     }
 }
@@ -93,7 +93,8 @@ impl Thresholds {
     pub const LIMITS: (u32, u32) = (1, 100_000);
 
     /// The detectors' thresholds: these settings, and the detectors' own defaults for what
-    /// Settings doesn't expose. A month counts 30 days; "large" is decimal megabytes.
+    /// Settings doesn't expose. A month is a twelfth of 365 days (12 months: 365 days);
+    /// "large" is decimal megabytes.
     #[cfg_attr(
         not(test),
         expect(
@@ -107,7 +108,8 @@ impl Thresholds {
             installer_age_days: t.installer_age_days,
             screenshot_age_days: t.screenshot_age_days,
             large_bytes: u64::from(t.large_file_mb) * 1_000_000,
-            large_age_days: t.large_old_months.saturating_mul(30),
+            large_age_days: u32::try_from(u64::from(t.large_old_months) * 365 / 12)
+                .unwrap_or(u32::MAX),
             ..kipple_core::detect::Thresholds::default()
         }
     }
@@ -116,7 +118,6 @@ impl Thresholds {
     pub fn clamped(self) -> Self {
         let c = |n: u32| n.clamp(Self::LIMITS.0, Self::LIMITS.1);
         Self {
-            stale_months: c(self.stale_months),
             installer_age_days: c(self.installer_age_days),
             screenshot_age_days: c(self.screenshot_age_days),
             large_file_mb: c(self.large_file_mb),
@@ -233,7 +234,6 @@ mod tests {
     #[test]
     fn the_settings_map_onto_the_detector_thresholds() {
         let d = super::Thresholds {
-            stale_months: 12,
             installer_age_days: 10,
             screenshot_age_days: 5,
             large_file_mb: 200,
@@ -247,11 +247,19 @@ mod tests {
                 d.large_bytes,
                 d.large_age_days
             ),
-            (10, 5, 200_000_000, 180)
+            (10, 5, 200_000_000, 182)
         );
         assert_eq!(
             d.empty_age_days,
             kipple_core::detect::Thresholds::default().empty_age_days
+        );
+    }
+
+    #[test]
+    fn the_default_settings_are_the_detectors_defaults() {
+        assert_eq!(
+            super::Thresholds::default().for_detectors(),
+            kipple_core::detect::Thresholds::default()
         );
     }
 
@@ -378,7 +386,7 @@ mod tests {
         assert_eq!(again.language, LanguagePreference::Nl);
         assert!(again.launch_at_login);
         assert_eq!(again.thresholds.screenshot_age_days, 7);
-        assert_eq!(again.thresholds.stale_months, 12);
+        assert_eq!(again.thresholds.large_old_months, 12);
     }
 
     #[test]
@@ -387,10 +395,10 @@ mod tests {
         let path = d.path().join("settings.json");
         write(
             &path,
-            r#"{ "thresholds": { "stale_months": "many", "installer_age_days": 90, "large_file_mb": 0 }, "language": "klingon" }"#,
+            r#"{ "thresholds": { "large_old_months": "many", "stale_months": 3, "installer_age_days": 90, "large_file_mb": 0 }, "language": "klingon" }"#,
         );
         let s = load(&path);
-        assert_eq!(s.thresholds.stale_months, 12);
+        assert_eq!(s.thresholds.large_old_months, 12);
         assert_eq!(s.thresholds.installer_age_days, 90);
         assert_eq!(s.thresholds.large_file_mb, 1, "clamped up from 0");
         assert_eq!(s.language, LanguagePreference::System);

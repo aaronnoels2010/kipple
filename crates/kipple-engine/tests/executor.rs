@@ -132,6 +132,40 @@ fn a_trash_records_where_the_item_went_before_it_is_done() {
 }
 
 #[test]
+fn a_trash_the_last_check_refuses_is_skipped_with_its_reason() {
+    struct Refuse;
+    impl kipple_engine::executor::TrashCheck for Refuse {
+        fn before_trash(&self, target: &kipple_core::plan::Source) -> Result<(), &'static str> {
+            if target.path().ends_with("dup.txt") {
+                Err("duplicate_changed")
+            } else {
+                Ok(())
+            }
+        }
+    }
+    let mut rig = Rig::new();
+    rig.file("dup.txt", "copy");
+    rig.file("other.txt", "x");
+    let plan = rig.plan(vec![rig.trash_op("dup.txt"), rig.trash_op("other.txt")]);
+    let report = rig
+        .run(
+            &plan,
+            &ApplyRequest::manual(),
+            &NoFaults,
+            &Options {
+                trash_check: Some(&Refuse),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+    assert_eq!((report.done, report.failed), (1, 1));
+    let entries = rig.entries(report.batch);
+    assert_eq!(error_of(&entries[0]), ErrorCode::ContentChanged);
+    assert_eq!(params(&entries[0])["reason"], "duplicate_changed");
+    assert!(rig.path("dup.txt").exists() && !rig.path("other.txt").exists());
+}
+
+#[test]
 fn a_folder_is_created_and_used_by_a_later_operation() {
     let mut rig = Rig::new();
     rig.file("a.txt", "one");

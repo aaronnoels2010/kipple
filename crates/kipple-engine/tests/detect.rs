@@ -120,7 +120,7 @@ fn without_an_installed_apps_list_only_other_os_installers_are_found() {
 fn archives_beside_their_extracted_folder() {
     let mut w = world();
     let d = w.downloads();
-    file(&d.join("project.zip"), "zip");
+    file(&d.join("project.tar.gz"), "tgz");
     file(&d.join("project/readme.txt"), "x");
     file(&d.join("lonely.zip"), "zip");
     file(&d.join("emptyfolder.tar.gz"), "zip");
@@ -131,7 +131,79 @@ fn archives_beside_their_extracted_folder() {
     run(&mut w, &apps(&[])).unwrap();
     assert_eq!(
         w.found(Some(DetectorId::ArchiveExtracted)),
-        ["Downloads/Bundle.tar.gz", "Downloads/project.zip"]
+        ["Downloads/Bundle.tar.gz", "Downloads/project.tar.gz"]
+    );
+    // Not listed (not a zip): low confidence only.
+    let page = w
+        .index
+        .candidates(Some(DetectorId::ArchiveExtracted), None, 10)
+        .unwrap();
+    assert!(page.candidates.iter().all(|c| c.confidence.code() == "low"));
+}
+
+#[test]
+fn a_zip_is_compared_with_its_folder_by_names_and_sizes() {
+    let mut w = world();
+    let d = w.downloads();
+    // Fully extracted, flat: high.
+    file(
+        &d.join("flat.zip"),
+        zip::zip(&[("a.jpg", b"aaa"), ("sub/b.txt", b"bb")]),
+    );
+    file(&d.join("flat/a.jpg"), "aaa");
+    file(&d.join("flat/sub/b.txt"), "bb");
+    // The archive has its own top folder: the extracted folder is that one. Mac metadata the
+    // zip tool added isn't expected on disk.
+    file(
+        &d.join("nested.zip"),
+        zip::zip(&[
+            ("nested/", b""),
+            ("nested/c.txt", b"ccc"),
+            ("__MACOSX/nested/._c.txt", b"x"),
+        ]),
+    );
+    file(&d.join("nested/c.txt"), "ccc");
+    // A partial extraction: the archive still holds what the folder lacks.
+    file(
+        &d.join("photos.zip"),
+        zip::zip(&[("1.jpg", b"one"), ("2.jpg", b"two")]),
+    );
+    file(&d.join("photos/1.jpg"), "one");
+    // Same names, another size: changed since, not the archive's content.
+    file(&d.join("sized.zip"), zip::zip(&[("x.txt", b"xxx")]));
+    file(&d.join("sized/x.txt"), "x");
+    // Not a zip inside: can't be compared, low.
+    file(&d.join("fake.zip"), "not a zip");
+    file(&d.join("fake/x"), "x");
+    w.scan();
+    run(&mut w, &apps(&[])).unwrap();
+    let page = w
+        .index
+        .candidates(Some(DetectorId::ArchiveExtracted), None, 10)
+        .unwrap();
+    let mut got: Vec<(String, &str)> = page
+        .candidates
+        .iter()
+        .map(|c| {
+            let item = w.index.item(c.item).unwrap().unwrap();
+            let name = item
+                .identity
+                .path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            (name, c.confidence.code())
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            ("fake.zip".to_string(), "low"),
+            ("flat.zip".to_string(), "high"),
+            ("nested.zip".to_string(), "high"),
+        ]
     );
 }
 
@@ -438,4 +510,106 @@ fn detect_all_runs_every_detector_and_reports_counts() {
     let summary = detect_all(&mut w.index, &mut w.state, &ports, &config(), &(), now()).unwrap();
     assert_eq!(summary.candidates.len(), DetectorId::ALL.len());
     assert!(summary.candidates.contains(&(DetectorId::EmptyFile, 1)));
+}
+
+fn run_duplicates(
+    w: &mut World,
+    control: &dyn kipple_engine::scan::Control,
+) -> Result<(), DetectError> {
+    let ports = kipple_engine::hash::HashPorts {
+        volumes: &w.volumes,
+        placeholders: &w.placeholders,
+    };
+    let scope = kipple_engine::hash::readable_scope(&w.index, &w.volumes).unwrap();
+    kipple_engine::hash::hash_all(&scope, 1024, &mut w.index, &ports, &(), now()).unwrap();
+    run_with(w, &apps(&[]), &[DetectorId::Duplicate], control)
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_links_of_one_file_are_not_duplicates_of_each_other() {
+    let mut w = world();
+    let d = w.downloads();
+    let content = vec![5u8; 4000];
+    file(&d.join("a.bin"), &content);
+    fs::hard_link(d.join("a.bin"), d.join("link.bin")).unwrap();
+    w.scan();
+    run_duplicates(&mut w, &()).unwrap();
+    assert!(w.found(None).is_empty(), "trashing a link frees nothing");
+    // A real copy is a duplicate; the two links count once.
+    file(&d.join("copy.bin"), &content);
+    w.scan();
+    run_duplicates(&mut w, &()).unwrap();
+    assert_eq!(w.found(None).len(), 1);
+    let group = w.index.duplicate_groups(None, 10).unwrap();
+    assert_eq!(group.len(), 1);
+    let candidate = &w.index.candidates(None, None, 10).unwrap().candidates[0];
+    let params = candidate.reason_params_json.as_deref().unwrap();
+    assert!(params.contains("\"copies\":2"), "{params}");
+}
+
+#[test]
+fn a_cancelled_duplicate_run_leaves_no_groups_behind() {
+    let mut w = world();
+    let d = w.downloads();
+    // Enough sets that a batch of groups is staged before the run is cancelled: checks come
+    // before each detector and every 128 sets, a batch is written every 256 groups.
+    for i in 0..400 {
+        file(&d.join(format!("a{i}.bin")), vec![1u8; 2000 + i]);
+        file(&d.join(format!("b{i}.bin")), vec![1u8; 2000 + i]);
+    }
+    w.scan();
+    let groups = |w: &World| -> i64 {
+        rusqlite::Connection::open(&w.db)
+            .unwrap()
+            .query_row("SELECT count(*) FROM duplicate_group", [], |r| r.get(0))
+            .unwrap()
+    };
+    // Stops at its fourth check (set 384), after the first batch was staged.
+    let cancelled = run_duplicates(&mut w, &CancelAt::new(4));
+    assert!(
+        matches!(cancelled, Err(DetectError::Cancelled)),
+        "{cancelled:?}"
+    );
+    assert_eq!(groups(&w), 0, "nothing published, nothing left staged");
+    run_duplicates(&mut w, &()).unwrap();
+    assert_eq!(groups(&w), 400);
+}
+
+#[test]
+fn a_run_for_some_locations_leaves_the_others_as_they_were() {
+    let mut w = world();
+    let d = w.downloads();
+    let docs = w.documents();
+    file(&d.join("a.txt"), "");
+    file(&docs.join("b.txt"), "");
+    age(&d.join("a.txt"), 30);
+    age(&docs.join("b.txt"), 30);
+    w.scan();
+    run(&mut w, &apps(&[])).unwrap();
+    assert_eq!(w.found(None).len(), 2);
+    fs::remove_file(d.join("a.txt")).unwrap();
+    fs::remove_file(docs.join("b.txt")).unwrap();
+    file(&d.join("c.txt"), "");
+    age(&d.join("c.txt"), 30);
+    w.scan();
+    let downloads = kipple_core::location::LocationId(1);
+    let ports = DetectPorts {
+        volumes: &w.volumes,
+        directories: &NativeDirectories,
+        installed: &apps(&[]),
+    };
+    kipple_engine::detect::detect_in(
+        &mut w.index,
+        &mut w.state,
+        &ports,
+        &config(),
+        &[DetectorId::EmptyFile],
+        Some(&[downloads]),
+        &(),
+        now(),
+    )
+    .unwrap();
+    // The scan dropped b's Item (and its candidate); c is found, Documents wasn't looked at.
+    assert_eq!(w.found(None), ["Downloads/c.txt"]);
 }

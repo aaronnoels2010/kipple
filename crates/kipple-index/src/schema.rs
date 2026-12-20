@@ -4,7 +4,7 @@
 //! rebuilds it.
 
 /// Bump on any schema change. Stored in `PRAGMA user_version`.
-pub const SCHEMA_VERSION: i32 = 4;
+pub const SCHEMA_VERSION: i32 = 5;
 
 /// Paths are BLOBs ([`crate::path_bytes`]); times are nanoseconds since the epoch; kinds and
 /// categories are the stable codes from `kipple-core`.
@@ -74,6 +74,9 @@ CREATE INDEX item_placeholder ON item (id) WHERE is_placeholder = 1;
 -- backlog: after the first enrich pass it's near empty, and costs a scan nothing to keep up.
 CREATE INDEX item_to_enrich ON item (location_id, id)
   WHERE enriched_at IS NULL AND kind IN ('file', 'bundle') AND is_os_metadata = 0;
+-- A folder mark finds its folder again by file ID after a move (`dir_path_by_file_id`).
+CREATE INDEX item_dir_file_id ON item (volume_id, file_id)
+  WHERE file_id IS NOT NULL AND kind = 'dir';
 
 -- Substring search on names: trigrams, case- and accent-insensitive.
 CREATE VIRTUAL TABLE item_name_fts USING fts5(
@@ -100,6 +103,32 @@ CREATE TABLE candidate (
   group_id           INTEGER,
   computed_at        INTEGER NOT NULL,
   PRIMARY KEY (item_id, detector)
+);
+-- Candidate pages, biggest first, with keyset seeks (`IndexDb::candidates`), of all detectors
+-- or of one; the second also serves each detector's replace.
+CREATE INDEX candidate_rank ON candidate (reclaim_bytes DESC, item_id);
+CREATE INDEX candidate_detector_rank ON candidate (detector, reclaim_bytes DESC, item_id);
+CREATE INDEX candidate_group ON candidate (group_id) WHERE group_id IS NOT NULL;
+
+-- What a detector run found, published in one transaction when it ends (`replace_candidates`).
+-- Plain tables, not temp ones: the connection keeps temp tables in memory, and a run can stage a
+-- million candidates.
+CREATE TABLE candidate_stage (
+  item_id            INTEGER NOT NULL,
+  detector           TEXT    NOT NULL,
+  confidence         TEXT    NOT NULL,
+  reason_code        TEXT    NOT NULL,
+  reason_params_json TEXT,
+  reclaim_bytes      INTEGER NOT NULL,
+  group_id           INTEGER,
+  computed_at        INTEGER NOT NULL,
+  PRIMARY KEY (item_id, detector)
+);
+CREATE TABLE duplicate_group_stage (
+  id                     INTEGER PRIMARY KEY,
+  size                   INTEGER NOT NULL,
+  full_hash              BLOB    NOT NULL,
+  suggested_keep_item_id INTEGER
 );
 
 CREATE TABLE duplicate_group (

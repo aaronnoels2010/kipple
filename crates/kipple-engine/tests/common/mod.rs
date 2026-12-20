@@ -52,6 +52,8 @@ pub struct Options<'a> {
     pub files: Option<&'a dyn FileOps>,
     /// Instead of the rig's volumes (to count the questions).
     pub volumes: Option<&'a dyn Volumes>,
+    /// Asked before each trash.
+    pub trash_check: Option<&'a dyn kipple_engine::executor::TrashCheck>,
 }
 
 pub struct Rig {
@@ -225,7 +227,8 @@ impl Rig {
             options.files.unwrap_or(&NativeFileOps),
             &self.trash,
         )
-        .with_faults(faults);
+        .with_faults(faults)
+        .with_trash_check(options.trash_check);
         if let Some(clock) = options.clock {
             executor = executor.with_clock(|| Timestamp(clock.get()));
         }
