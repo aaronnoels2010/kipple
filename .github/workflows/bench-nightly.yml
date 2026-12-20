@@ -1,0 +1,135 @@
+# K-8.4: the performance targets (FUNCTIONAL_PLAN §0) on Linux, Windows and macOS runners,
+# compared with the committed per-OS baseline (bench/baseline.json) by `cargo xtask
+# bench-compare`. See docs/PERFORMANCE.md for what is measured, the margins and how to update
+# the baseline.
+#
+# Nightly: 100k files. By hand (Actions → "Nightly benchmark" → Run workflow): 100k or 1M files,
+# and optionally the real app's idle memory.
+name: Nightly benchmark
+
+on:
+  schedule:
+    - cron: "23 3 * * *" # 03:23 UTC, off the hour (scheduled runs queue up on the hour)
+  workflow_dispatch:
+    inputs:
+      files:
+        description: "Tree size (files)"
+        type: choice
+        options: ["100000", "1000000"]
+        default: "100000"
+      trash:
+        description: "Files moved to the runner's Trash and back (0: none)"
+        default: "1000"
+        required: true
+      idle_memory:
+        description: "Also build the app and measure its idle memory"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  FILES: ${{ inputs.files || '100000' }}
+  TRASH: ${{ inputs.trash || '1000' }}
+
+jobs:
+  bench:
+    name: Bench (${{ matrix.key }})
+    runs-on: ${{ matrix.os }}
+    # 100k takes about 5 minutes with the build; 1M on the slow macOS runner can take an hour.
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, key: linux }
+          - { os: windows-latest, key: windows }
+          - { os: macos-latest, key: macos }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the benchmark (release) and the comparer
+        run: cargo build -p kipple-cli --release --locked && cargo build -p xtask --locked
+      - name: Benchmark (${{ env.FILES }} files)
+        run: |
+          mkdir -p bench-out
+          target/release/kipple-cli bench --files "$FILES" --trash "$TRASH" | tee bench-out/bench.txt
+      - name: Compare with bench/baseline.json
+        run: >-
+          cargo xtask bench-compare --run bench-out/bench.txt --os ${{ matrix.key }}
+          --json bench-out/summary.json --summary "$GITHUB_STEP_SUMMARY"
+          --source "${{ matrix.os }} runner, $(date -u +%Y-%m-%d)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: bench-${{ matrix.key }}-${{ env.FILES }}
+          path: bench-out/
+
+  # The real app (release build, portable mode, first launch, window open) idling: §0's idle
+  # memory target. By hand only: it builds the whole app on three runners.
+  idle-memory:
+    name: Idle memory (${{ matrix.key }})
+    if: github.event_name == 'workflow_dispatch' && inputs.idle_memory
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, key: linux }
+          - { os: windows-latest, key: windows }
+          - { os: macos-latest, key: macos }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Linux libraries and a virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev xvfb
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the app (release, no installers)
+        run: pnpm -C app tauri build --no-bundle
+      - name: Measure (macOS)
+        if: runner.os == 'macOS'
+        run: bash scripts/bench/idle-memory.sh target/release/kipple bench-out
+      - name: Measure (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a bash scripts/bench/idle-memory.sh target/release/kipple bench-out
+      - name: Measure (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/bench/idle-memory.ps1 target/release/kipple.exe bench-out
+      - name: Job summary
+        if: always()
+        run: cat bench-out/idle.md >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: idle-memory-${{ matrix.key }}
+          path: bench-out/
