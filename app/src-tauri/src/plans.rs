@@ -17,13 +17,14 @@ use kipple_core::location::Location;
 use kipple_core::plan::{ConflictResolution, Issue, IssueParam, Operation, Plan, PlanId, PlanKind};
 use kipple_engine::executor::{ApplyEvent, BatchReport};
 use kipple_engine::plans::{
-    ApplyPorts, Consent, PlanError, PlanStore, Resolutions, trash_operations,
+    ApplyPorts, Consent, PlanError, PlanStore, Resolutions, retry_operations, skipped_report,
+    trash_operations,
 };
 use kipple_engine::platform_facts::{PlatformFacts, Ports};
-use kipple_index::StateDb;
+use kipple_index::{BatchId, StateDb};
 use kipple_platform::{
     FileOps, NativeFileOps, NativePlaceholders, NativeSyncRoots, NativeTrash, NativeVolumes, Os,
-    Placeholders, ProtectedPaths, SyncRoots, Trash, Volumes,
+    Placeholders, PortError, ProtectedPaths, SyncRoots, Trash, Volumes,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -31,9 +32,15 @@ use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
 use crate::ipc::{Coded, Param};
-use crate::item_access::checked_item;
+use crate::item_access::checked_items;
 use crate::items::Browse;
 use crate::locations::LocationsState;
+
+/// The most Items one plan is made of. A plan is held in memory and shown in a list.
+pub const MAX_ITEMS: usize = 100_000;
+
+/// The most answers to conflicts one apply carries (a plan has no more operations than items).
+const MAX_RESOLUTIONS: usize = MAX_ITEMS;
 
 /// What the UI sees of an Operation: which one, on what, for how big. Names only, never a path.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
@@ -120,6 +127,28 @@ pub struct ConsentChoice {
     pub confirmed: bool,
     /// The N of "delete N permanently" for volumes without a Trash.
     pub delete_permanently: Option<u32>,
+}
+
+/// One operation a batch didn't do.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct SkippedEntryView {
+    /// The operation's index in the plan that ran.
+    pub operation: u32,
+    pub op: String,
+    /// `skipped` or `failed`.
+    pub status: String,
+    /// The file name, never the path.
+    pub name: String,
+}
+
+/// The operations of a batch that were skipped or failed for one reason.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct SkippedGroupView {
+    /// `apply.error.<code>` in `locales/`.
+    pub code: String,
+    /// Trying again can help (the file was in use, a conflict was settled, the disk was full).
+    pub retryable: bool,
+    pub entries: Vec<SkippedEntryView>,
 }
 
 /// Sent while a plan is applied, at most 10 times a second, and once more when it ends.
@@ -266,6 +295,9 @@ fn coded(error: &PlanError) -> Coded {
 }
 
 fn parse_resolutions(choices: &[ResolutionChoice]) -> Result<Resolutions, Coded> {
+    if choices.len() > MAX_RESOLUTIONS {
+        return Err(Coded::new("resolution_invalid"));
+    }
     let mut resolutions = Resolutions::default();
     for choice in choices {
         let resolution = ConflictResolution::from_code(&choice.resolution)
@@ -337,9 +369,20 @@ impl PlansState {
         })
     }
 
-    fn facts<'a>(&'a self, locations: &[Location]) -> PlatformFacts<'a> {
+    /// The machine as the Validator sees it. A sync-root list that can't be read refuses the
+    /// plan: "no sync roots" would silently hide that changes reach the user's other devices.
+    fn facts<'a>(&'a self, locations: &[Location]) -> Result<PlatformFacts<'a>, Coded> {
         let m = &self.machine;
-        PlatformFacts::new(
+        let sync_roots = match m.sync_roots.sync_roots() {
+            Ok(roots) => roots,
+            // This OS has no cloud clients to ask about (Linux).
+            Err(PortError::Unsupported) => Vec::new(),
+            Err(PortError::Io(e)) => {
+                tracing::warn!(error = %e, "couldn't read the cloud sync folders");
+                return Err(Coded::new("sync_roots_unavailable"));
+            }
+        };
+        Ok(PlatformFacts::new(
             m.os,
             Ports {
                 volumes: &*m.volumes,
@@ -349,8 +392,8 @@ impl PlansState {
                 protected: &m.protected,
             },
             locations.to_vec(),
-            m.sync_roots.sync_roots().unwrap_or_default(),
-        )
+            sync_roots,
+        ))
     }
 
     /// Makes, validates and stores a plan of `operations`: what every planner calls.
@@ -362,7 +405,7 @@ impl PlansState {
         skipped: Vec<SkippedItem>,
     ) -> Result<PlanView, Coded> {
         let mut db = self.db()?;
-        let facts = self.facts(locations);
+        let facts = self.facts(locations)?;
         let plan = PlanStore::new(&mut db)
             .build(kind, operations, &facts)
             .map_err(|e| coded(&e))?;
@@ -377,10 +420,13 @@ impl PlansState {
         locations: &[Location],
         item_ids: &[u32],
     ) -> Result<PlanView, Coded> {
+        if item_ids.len() > MAX_ITEMS {
+            return Err(Coded::new("too_many_items"));
+        }
         let mut items = Vec::new();
         let mut skipped = Vec::new();
-        for &id in item_ids {
-            match checked_item(browse, locations, id) {
+        for (id, checked) in checked_items(browse, locations, item_ids)? {
+            match checked {
                 Ok(item) => items.push(item),
                 Err(e) => skipped.push(SkippedItem {
                     item_id: id,
@@ -414,6 +460,41 @@ impl PlansState {
             .map_err(|e| coded(&e))
     }
 
+    /// What a batch skipped or failed, grouped by reason (the "12 files skipped" report).
+    pub fn skipped(&self, batch_id: u32) -> Result<Vec<SkippedGroupView>, Coded> {
+        let db = self.db()?;
+        let groups =
+            skipped_report(&db, BatchId(i64::from(batch_id))).map_err(|e| coded(&e.into()))?;
+        Ok(groups
+            .into_iter()
+            .map(|group| SkippedGroupView {
+                code: group.code.code().to_string(),
+                retryable: group.retryable,
+                entries: group
+                    .entries
+                    .into_iter()
+                    .map(|e| SkippedEntryView {
+                        operation: u32::try_from(e.seq).unwrap_or(u32::MAX),
+                        op: e.op.code().to_string(),
+                        status: e.status.code().to_string(),
+                        name: name_of(&e.path),
+                    })
+                    .collect(),
+            })
+            .collect())
+    }
+
+    /// A plan of what a batch skipped or failed for a reason that can pass. `plan_empty` when
+    /// there is nothing to try again.
+    pub fn retry(&self, batch_id: u32, locations: &[Location]) -> Result<PlanView, Coded> {
+        let operations = {
+            let db = self.db()?;
+            retry_operations(&db, BatchId(i64::from(batch_id)), &*self.machine.files)
+                .map_err(|e| coded(&e.into()))?
+        };
+        self.build(PlanKind::Retry, operations, locations, Vec::new())
+    }
+
     /// Applies a plan. Runs the Executor on the calling thread: call it off the main thread.
     pub fn apply(
         &self,
@@ -429,7 +510,7 @@ impl PlansState {
             delete_permanently: consent.delete_permanently.map(|n| n as usize),
         };
         let mut db = self.db()?;
-        let facts = self.facts(locations);
+        let facts = self.facts(locations)?;
         let m = &self.machine;
         let ports = ApplyPorts {
             facts: &facts,
@@ -478,6 +559,27 @@ pub async fn plans_discard(app: AppHandle, plan_id: String) -> Result<(), Coded>
     blocking(move || app.state::<PlansState>().discard(&plan_id)).await
 }
 
+/// A plan to try again what a batch skipped or failed.
+#[tauri::command]
+#[specta::specta]
+pub async fn plans_retry(app: AppHandle, batch_id: u32) -> Result<PlanView, Coded> {
+    blocking(move || {
+        let locations = app.state::<LocationsState>().locations();
+        app.state::<PlansState>().retry(batch_id, &locations)
+    })
+    .await
+}
+
+/// What a batch skipped or failed, grouped by reason.
+#[tauri::command]
+#[specta::specta]
+pub async fn batches_skipped(
+    app: AppHandle,
+    batch_id: u32,
+) -> Result<Vec<SkippedGroupView>, Coded> {
+    blocking(move || app.state::<PlansState>().skipped(batch_id)).await
+}
+
 /// Applies a plan off the main thread, sending `BatchProgress` as it goes. Afterwards the
 /// Locations it touched are rescanned, so Browse shows what happened.
 #[tauri::command]
@@ -508,15 +610,22 @@ pub async fn plans_apply(
 
 /// Queues a scan of every Location a plan acted in. The index is a cache of the disk.
 fn rescan_touched(app: &AppHandle, locations: &[Location], plan: &Plan) {
+    let mut touched = vec![false; locations.len()];
+    let paths = plan
+        .operations
+        .iter()
+        .flat_map(|op| [op.vacates().map(Path::to_path_buf), op.destination()])
+        .flatten();
+    for path in paths {
+        for (flag, location) in touched.iter_mut().zip(locations) {
+            *flag |= location.contains(&path);
+        }
+    }
     let touched: Vec<Location> = locations
         .iter()
-        .filter(|l| {
-            plan.operations.iter().any(|op| {
-                op.vacates().is_some_and(|p| l.contains(p))
-                    || op.destination().is_some_and(|p| l.contains(&p))
-            })
-        })
-        .cloned()
+        .zip(touched)
+        .filter(|&(_, hit)| hit)
+        .map(|(location, _)| location.clone())
         .collect();
     app.state::<crate::scans::Scans>().start(&touched);
 }
@@ -797,5 +906,85 @@ mod tests {
         assert_eq!(coded.code, "plan_needs_confirmation");
         assert_eq!(coded.params["ops"], Param::Number(101.0));
         assert_eq!(coded.params["bytes"], Param::Number(7.0));
+    }
+
+    struct BrokenSyncRoots;
+
+    impl SyncRoots for BrokenSyncRoots {
+        fn sync_roots(&self) -> kipple_platform::PortResult<Vec<kipple_platform::SyncRoot>> {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into())
+        }
+    }
+
+    #[test]
+    fn a_sync_folder_list_that_cannot_be_read_refuses_the_plan() {
+        let mut f = fixture(&["a.txt"]);
+        f.plans.machine.sync_roots = Box::new(BrokenSyncRoots);
+        let refused = f.plans.trash(&f.browse, &f.locations, &f.ids).unwrap_err();
+        assert_eq!(refused.code, "sync_roots_unavailable");
+    }
+
+    #[test]
+    fn too_many_items_or_answers_are_refused_before_any_work() {
+        let f = fixture(&["a.txt"]);
+        let ids = vec![f.ids[0]; MAX_ITEMS + 1];
+        let refused = f.plans.trash(&f.browse, &f.locations, &ids).unwrap_err();
+        assert_eq!(refused.code, "too_many_items");
+        let choice = ResolutionChoice {
+            operation: Some(0),
+            resolution: "skip".into(),
+        };
+        let many = vec![choice; MAX_RESOLUTIONS + 1];
+        assert_eq!(
+            parse_resolutions(&many).unwrap_err().code,
+            "resolution_invalid"
+        );
+    }
+
+    #[test]
+    fn a_batch_of_ids_each_get_their_own_answer_in_order() {
+        let f = fixture(&["a.txt", "b.txt"]);
+        let answers = checked_items(&f.browse, &f.locations, &[f.ids[1], 9999, f.ids[0]]).unwrap();
+        let shape: Vec<_> = answers
+            .iter()
+            .map(|(id, r)| (*id, r.as_ref().map_err(|e| e.code.as_str()).map(|i| i.id)))
+            .collect();
+        assert_eq!(shape[0].0, f.ids[1]);
+        assert!(shape[0].1.is_ok());
+        assert_eq!(shape[1], (9999, Err("item_not_found")));
+        assert_eq!(shape[2].0, f.ids[0]);
+    }
+
+    #[test]
+    fn what_a_batch_skipped_is_grouped_by_reason_and_names_only() {
+        let f = fixture(&["a.txt", "b.txt"]);
+        let view = f.plans.trash(&f.browse, &f.locations, &f.ids).unwrap();
+        // One file changes after the dry run: it is skipped, with its reason.
+        std::fs::write(f.root.join("b.txt"), "edited, and a different length").unwrap();
+        let (report, _) = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap();
+        let groups = f.plans.skipped(report_batch(&report)).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].code, "content_changed");
+        assert!(!groups[0].retryable, "the user has to look at it again");
+        assert_eq!(groups[0].entries[0].name, "b.txt");
+        // Nothing retryable, so no retry plan.
+        let retry = f
+            .plans
+            .retry(report_batch(&report), &f.locations)
+            .unwrap_err();
+        assert_eq!(retry.code, "plan_empty");
+    }
+
+    fn report_batch(report: &BatchReportView) -> u32 {
+        report.batch_id as u32
     }
 }

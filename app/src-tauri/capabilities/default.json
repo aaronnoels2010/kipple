@@ -43,6 +43,8 @@
     "allow-rename-presets-list",
     "allow-rename-presets-save",
     "allow-rename-presets-delete",
+    "allow-plans-retry",
+    "allow-batches-skipped",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

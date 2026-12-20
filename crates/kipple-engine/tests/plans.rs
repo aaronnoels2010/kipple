@@ -392,23 +392,54 @@ fn skip_drops_the_operation_and_a_choice_for_one_operation_beats_the_default() {
 }
 
 #[test]
-fn replace_is_refused_before_anything_happens_and_the_plan_stays_open() {
+fn replace_trashes_what_was_there_first_and_never_overwrites() {
     let mut rig = Rig::new();
     conflicting_move(&mut rig);
     let replace = Resolutions {
         default: Some(ConflictResolution::Replace),
         ..Resolutions::default()
     };
-    let result = apply_at(&mut rig, 1, "p1", &replace, Consent::default());
-    assert!(
-        matches!(
-            result,
-            Err(PlanError::Resolution(ResolutionError::Unsupported(_)))
-        ),
-        "{result:?}"
+    let report = apply_at(&mut rig, 1, "p1", &replace, Consent::default()).unwrap();
+    assert_eq!(
+        (report.status, report.done, report.ops_total),
+        (BatchStatus::Completed, 2, 2)
     );
-    assert_eq!(status(&rig, "p1"), PlanStatus::Open);
-    assert_eq!(rig.text("out/report.txt"), "already there");
+    assert_eq!(rig.text("out/report.txt"), "incoming");
+    assert!(!rig.path("in/report.txt").exists());
+
+    // Two journaled entries, in this order: the existing file to the Trash, then the move.
+    let entries = rig.db.entries(report.batch).unwrap();
+    let kinds: Vec<_> = entries.iter().map(|e| e.op_kind.code()).collect();
+    assert_eq!(kinds, ["trash", "move"]);
+    // What was replaced is in the Trash, with its way back, and comes back whole.
+    let location = Rig::trash_location(&entries[0]);
+    rig.restore(&location, &rig.path("restored.txt"));
+    assert_eq!(rig.text("restored.txt"), "already there");
+}
+
+#[test]
+fn replace_cannot_trash_what_another_operation_will_create() {
+    let mut rig = Rig::new();
+    rig.file("a/x.txt", "from a");
+    rig.file("b/x.txt", "from b");
+    rig.dir("out");
+    let ops = vec![
+        rig.mv("a/x.txt", "out/x.txt"),
+        rig.mv("b/x.txt", "out/x.txt"),
+    ];
+    build(&mut rig, 0, "p1", PlanKind::Move, ops);
+    let replace = Resolutions {
+        default: Some(ConflictResolution::Replace),
+        ..Resolutions::default()
+    };
+    let report = apply_at(&mut rig, 1, "p1", &replace, Consent::default()).unwrap();
+    assert_eq!(rig.text("out/x.txt"), "from a");
+    assert_eq!(
+        rig.text("b/x.txt"),
+        "from b",
+        "the second is skipped, not replaced"
+    );
+    assert_eq!(report.errors, vec![(ErrorCode::Conflict, 1)]);
 }
 
 #[test]
@@ -465,4 +496,191 @@ fn the_clock_is_read_for_the_journal_too() {
     .unwrap();
     let batch = rig.db.batch(report.batch).unwrap().unwrap();
     assert_eq!(batch.created_at, Timestamp(5_000));
+}
+
+#[test]
+fn a_manual_plan_over_the_documented_limits_needs_confirmation() {
+    use kipple_engine::plans::MANUAL_MAX_OPS;
+    let mut rig = Rig::new();
+    let ops: Vec<_> = (0..=MANUAL_MAX_OPS)
+        .map(|n| {
+            rig.file(&format!("f{n}.txt"), &format!("c{n}"));
+            rig.trash_op(&format!("f{n}.txt"))
+        })
+        .collect();
+    build(&mut rig, 0, "p1", PlanKind::Cleanup, ops);
+    let refused = apply_at(
+        &mut rig,
+        1,
+        "p1",
+        &Resolutions::default(),
+        Consent::default(),
+    );
+    assert!(
+        matches!(refused, Err(PlanError::NeedsConfirmation { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(status(&rig, "p1"), PlanStatus::Open);
+    assert!(rig.path("f0.txt").exists());
+}
+
+#[test]
+fn only_a_bounded_number_of_plans_wait_for_the_user() {
+    use kipple_engine::plans::MAX_OPEN_PLANS;
+    let mut rig = Rig::new();
+    rig.file("a.txt", "a");
+    for n in 0..=MAX_OPEN_PLANS {
+        let ops = vec![rig.trash_op("a.txt")];
+        build(&mut rig, n as i64, &format!("p{n}"), PlanKind::Cleanup, ops);
+    }
+    assert_eq!(
+        status(&rig, "p0"),
+        PlanStatus::Discarded,
+        "the oldest made room"
+    );
+    assert_eq!(status(&rig, "p1"), PlanStatus::Open);
+    assert_eq!(
+        status(&rig, &format!("p{MAX_OPEN_PLANS}")),
+        PlanStatus::Open
+    );
+}
+
+#[test]
+fn more_resolutions_than_operations_are_refused() {
+    let mut rig = Rig::new();
+    conflicting_move(&mut rig);
+    let mut many = Resolutions::default();
+    for n in 0..5 {
+        many.by_operation.insert(n, ConflictResolution::Skip);
+    }
+    let result = apply_at(&mut rig, 1, "p1", &many, Consent::default());
+    assert!(
+        matches!(result, Err(PlanError::Resolution(ResolutionError::TooMany))),
+        "{result:?}"
+    );
+    assert_eq!(status(&rig, "p1"), PlanStatus::Open);
+}
+
+#[test]
+fn many_incoming_files_of_one_name_each_get_their_own_number() {
+    let mut rig = Rig::new();
+    rig.file("out/report.txt", "already there");
+    let ops: Vec<_> = (0..40)
+        .map(|n| {
+            rig.file(&format!("in{n}/report.txt"), &format!("incoming {n}"));
+            // All into the same name.
+            rig.mv(&format!("in{n}/report.txt"), "out/report.txt")
+        })
+        .collect();
+    build(&mut rig, 0, "p1", PlanKind::Move, ops);
+    let all = Resolutions {
+        default: Some(ConflictResolution::KeepBoth),
+        ..Resolutions::default()
+    };
+    let report = apply_at(&mut rig, 1, "p1", &all, Consent::default()).unwrap();
+    // The first one that finds the name free takes it only if nothing is there: it is taken.
+    assert_eq!(report.done, 40, "{report:?}");
+    assert_eq!(rig.text("out/report.txt"), "already there");
+    assert_eq!(rig.text("out/report (41).txt"), "incoming 39");
+}
+
+/// A batch where the second of three moves met a file in its way.
+fn batch_with_one_skipped(rig: &mut Rig) -> BatchReport {
+    rig.file("in/a.txt", "a");
+    rig.file("in/b.txt", "b");
+    rig.file("in/c.txt", "c");
+    rig.file("out/b.txt", "in the way");
+    let ops = vec![
+        rig.mv("in/a.txt", "out/a.txt"),
+        rig.mv("in/b.txt", "out/b.txt"),
+        rig.mv("in/c.txt", "out/c.txt"),
+    ];
+    build(rig, 0, "p1", PlanKind::Move, ops);
+    apply_at(rig, 1, "p1", &Resolutions::default(), Consent::default()).unwrap()
+}
+
+#[test]
+fn the_skipped_report_groups_the_entries_by_reason() {
+    use kipple_engine::plans::skipped_report;
+    let mut rig = Rig::new();
+    rig.file("in/b.txt", "b");
+    rig.file("in/c.txt", "c");
+    rig.file("out/b.txt", "in the way");
+    rig.file("out/c.txt", "in the way too");
+    rig.file("in/d.txt", "d");
+    let ops = vec![
+        rig.mv("in/b.txt", "out/b.txt"),
+        rig.mv("in/c.txt", "out/c.txt"),
+        rig.mv("in/d.txt", "out/d.txt"),
+    ];
+    build(&mut rig, 0, "p1", PlanKind::Move, ops);
+    let report = apply_at(
+        &mut rig,
+        1,
+        "p1",
+        &Resolutions::default(),
+        Consent::default(),
+    )
+    .unwrap();
+
+    let groups = skipped_report(&rig.db, report.batch).unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].code, ErrorCode::Conflict);
+    assert!(groups[0].retryable);
+    let seqs: Vec<_> = groups[0].entries.iter().map(|e| e.seq).collect();
+    assert_eq!(seqs, [0, 1]);
+    assert_eq!(groups[0].entries[0].path, rig.path("in/b.txt"));
+}
+
+#[test]
+fn a_retry_plan_holds_only_what_was_skipped_and_applies_once_the_way_is_clear() {
+    use kipple_engine::plans::retry_operations;
+    let mut rig = Rig::new();
+    let report = batch_with_one_skipped(&mut rig);
+    assert_eq!((report.done, report.skipped), (2, 1));
+
+    // The user clears the way, then retries.
+    std::fs::remove_file(rig.path("out/b.txt")).unwrap();
+    let operations = retry_operations(&rig.db, report.batch, &NativeFileOps).unwrap();
+    assert_eq!(operations.len(), 1);
+    build(&mut rig, 10, "retry-1", PlanKind::Retry, operations);
+    let again = apply_at(
+        &mut rig,
+        11,
+        "retry-1",
+        &Resolutions::default(),
+        Consent::default(),
+    )
+    .unwrap();
+    assert_eq!((again.status, again.done), (BatchStatus::Completed, 1));
+    assert_eq!(rig.text("out/b.txt"), "b");
+    let batch = rig.db.batch(again.batch).unwrap().unwrap();
+    assert_eq!(batch.source_kind, PlanKind::Retry);
+}
+
+#[test]
+fn what_cannot_pass_is_not_offered_again() {
+    use kipple_engine::plans::{is_retryable, retry_operations};
+    let mut rig = Rig::new();
+    let a = rig.file("a.txt", "as planned");
+    let ops = vec![rig.trash_op("a.txt")];
+    build(&mut rig, 0, "p1", PlanKind::Cleanup, ops);
+    std::fs::write(&a, "edited since, and longer").unwrap();
+    let report = apply_at(
+        &mut rig,
+        1,
+        "p1",
+        &Resolutions::default(),
+        Consent::default(),
+    )
+    .unwrap();
+    assert_eq!(report.errors, vec![(ErrorCode::ContentChanged, 1)]);
+    assert!(
+        retry_operations(&rig.db, report.batch, &NativeFileOps)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!is_retryable(ErrorCode::ContentChanged));
+    assert!(!is_retryable(ErrorCode::NoTrashOnVolume));
+    assert!(is_retryable(ErrorCode::LockedByProcess));
 }

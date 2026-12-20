@@ -112,6 +112,10 @@ export const commands = {
 	/**  Saves `steps` under `name` (replacing a preset of that name). */
 	renamePresetsSave: (name: string, steps: StepView[]) => typedError<PresetView, Coded>(__TAURI_INVOKE("rename_presets_save", { name, steps })),
 	renamePresetsDelete: (id: string) => typedError<null, Coded>(__TAURI_INVOKE("rename_presets_delete", { id })),
+	/**  A plan to try again what a batch skipped or failed. */
+	plansRetry: (batchId: number) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_retry", { batchId })),
+	/**  What a batch skipped or failed, grouped by reason. */
+	batchesSkipped: (batchId: number) => typedError<SkippedGroupView[], Coded>(__TAURI_INVOKE("batches_skipped", { batchId })),
 };
 
 /** Events */
@@ -462,6 +466,26 @@ export type SettingsView = {
 	thresholds: Thresholds,
 	/**  Portable mode: no login entry and no update check (the app has no fixed place). */
 	portable: boolean,
+};
+
+/**  One operation a batch didn't do. */
+export type SkippedEntryView = {
+	/**  The operation's index in the plan that ran. */
+	operation: number,
+	op: string,
+	/**  `skipped` or `failed`. */
+	status: string,
+	/**  The file name, never the path. */
+	name: string,
+};
+
+/**  The operations of a batch that were skipped or failed for one reason. */
+export type SkippedGroupView = {
+	/**  `apply.error.<code>` in `locales/`. */
+	code: string,
+	/**  Trying again can help (the file was in use, a conflict was settled, the disk was full). */
+	retryable: boolean,
+	entries: SkippedEntryView[],
 };
 
 /**  An Item left out of a plan, and why (`item_offline`, `item_missing`…). */

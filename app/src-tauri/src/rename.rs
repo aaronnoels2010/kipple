@@ -22,7 +22,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use crate::ipc::{Coded, Param};
-use crate::item_access::checked_item;
+use crate::item_access::checked_items;
 use crate::items::{Browse, parse_meta, taken_at};
 use crate::locations::LocationsState;
 use crate::plans::{PlanView, PlansState, SkippedItem};
@@ -434,8 +434,8 @@ fn plan(
     let mut skipped = Vec::new();
     let mut previews = Vec::new();
     let mut sources = Vec::new();
-    for id in ids {
-        let item = match checked_item(browse, locations, id) {
+    for (id, checked) in checked_items(browse, locations, &ids)? {
+        let item = match checked {
             Ok(item) => item,
             Err(e) => {
                 skipped.push(SkippedItem {

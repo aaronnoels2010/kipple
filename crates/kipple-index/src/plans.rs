@@ -133,16 +133,29 @@ impl StateDb {
     }
 
     /// Moves an `open` plan to `status` (`discarded` or `expired`). `false` if it isn't open.
+    /// A plan that is no longer open keeps the time it was closed in `expires_at` (it can't be
+    /// applied any more, so that column says when it ended): pruning counts from there.
     pub fn set_open_plan_status(
         &mut self,
         id: &str,
         status: PlanStatus,
+        now: Timestamp,
     ) -> Result<bool, StateError> {
         let changed = self.conn().execute(
-            "UPDATE plan SET status = ?2 WHERE id = ?1 AND status = 'open'",
-            params![id, status.code()],
+            "UPDATE plan SET status = ?2, expires_at = MIN(expires_at, ?3) \
+             WHERE id = ?1 AND status = 'open'",
+            params![id, status.code(), now.0],
         )?;
         Ok(changed == 1)
+    }
+
+    /// Notes when a claimed plan finished (see [`StateDb::set_open_plan_status`]).
+    pub fn close_plan(&mut self, id: &str, now: Timestamp) -> Result<(), StateError> {
+        self.conn().execute(
+            "UPDATE plan SET expires_at = MIN(expires_at, ?2) WHERE id = ?1 AND status != 'open'",
+            params![id, now.0],
+        )?;
+        Ok(())
     }
 
     /// Marks every open plan whose time is up as `expired`. Returns how many.
@@ -153,11 +166,35 @@ impl StateDb {
         )?)
     }
 
-    /// Deletes plans that are no longer open and were made before `before` (the history they
+    /// Discards the oldest open plans beyond the newest `keep`: the store holds a bounded number
+    /// of plans waiting for the user. Returns how many.
+    pub fn discard_oldest_open_plans(
+        &mut self,
+        keep: usize,
+        now: Timestamp,
+    ) -> Result<usize, StateError> {
+        Ok(self.conn().execute(
+            "UPDATE plan SET status = 'discarded', expires_at = MIN(expires_at, ?2) \
+             WHERE status = 'open' AND id IN (SELECT id FROM plan WHERE status = 'open' \
+             ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET ?1)",
+            params![i64::try_from(keep).unwrap_or(i64::MAX), now.0],
+        )?)
+    }
+
+    /// Whether a batch was started for this plan (so something may have run).
+    pub fn has_batch_for_plan(&self, id: &str) -> Result<bool, StateError> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM batch WHERE plan_id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Deletes plans that are no longer open and were closed before `before` (the history they
     /// produced stays: `batch.plan_id` is no foreign key). Returns how many.
     pub fn prune_plans(&mut self, before: Timestamp) -> Result<usize, StateError> {
         Ok(self.conn().execute(
-            "DELETE FROM plan WHERE status != 'open' AND created_at < ?1",
+            "DELETE FROM plan WHERE status != 'open' AND expires_at < ?1",
             [before.0],
         )?)
     }

@@ -97,6 +97,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::rename_presets::rename_presets_list,
             crate::rename_presets::rename_presets_save,
             crate::rename_presets::rename_presets_delete,
+            crate::plans::plans_retry,
+            crate::plans::batches_skipped,
         ])
         .events(tauri_specta::collect_events![
             crate::appearance::AppearanceChanged,
