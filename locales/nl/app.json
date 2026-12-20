@@ -654,5 +654,19 @@
   "cleanup.error.stateFailed": "Kipple kon je keuze niet bewaren.",
   "cleanup.error.notInGroup": "Die kopie hoort niet meer bij deze groep.",
   "cleanup.error.groupGone": "Deze groep dubbele bestanden bestaat niet meer.",
-  "cleanup.error.unknown": "Er ging iets mis."
+  "cleanup.error.unknown": "Er ging iets mis.",
+  "cleanup.keepRule": "Houden:",
+  "cleanup.keepRule.inDocuments": "De kopie in Documenten",
+  "cleanup.keepRule.oldest": "De oudste kopie",
+  "cleanup.keepRule.shortestPath": "De kopie met het kortste pad",
+  "cleanup.duplicates.selectAll": "Alle getoonde groepen kiezen",
+  "cleanup.duplicates.groups": "Groepen dubbele bestanden",
+  "cleanup.duplicates.more": "Meer groepen tonen",
+  "cleanup.duplicates.chosen": "{groups, plural, one {# groep} other {# groepen}}, {copies, plural, one {# kopie weg} other {# kopieën weg}}",
+  "cleanup.duplicates.choose": "Deze groep van {copies, number} kopieën kiezen",
+  "cleanup.duplicates.copies": "{count, plural, one {# kopie} other {# identieke kopieën}}",
+  "cleanup.duplicates.each": "· elk {size}",
+  "cleanup.duplicates.keep": "Houden",
+  "cleanup.duplicates.keepThis": "Deze houden",
+  "cleanup.duplicates.keepThis.name": "{name} houden"
 }

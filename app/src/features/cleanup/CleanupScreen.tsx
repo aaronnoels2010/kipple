@@ -15,6 +15,7 @@ import { useOpenItem } from "../browse/useOpenItem";
 import { PlanDialog } from "../plans/PlanDialog";
 import { useFeedback } from "../feedback/FeedbackProvider";
 import { usePlanFlow } from "../plans/usePlanFlow";
+import { DuplicateResolver } from "./DuplicateResolver";
 import {
   cleanupErrorKey,
   confidenceOf,
@@ -132,6 +133,8 @@ export function CleanupScreen() {
         <div className="grid flex-1 place-content-center">
           <EmptyState hen="happy" title={<FormattedMessage id="empty.cleanup.title" />} body={<FormattedMessage id="empty.cleanup.body" />} />
         </div>
+      ) : detector === "duplicate" ? (
+        <DuplicateResolver onTrash={moveToTrash} onError={setError} busy={phase.kind !== "idle" && phase.kind !== "done"} />
       ) : (
         <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)_290px] gap-4">
           <div className="relative flex min-h-0 flex-col">

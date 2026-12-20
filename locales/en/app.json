@@ -654,5 +654,19 @@
   "cleanup.error.stateFailed": "Kipple couldn't save your choice.",
   "cleanup.error.notInGroup": "That copy is no longer part of this group.",
   "cleanup.error.groupGone": "This group of duplicates is gone.",
-  "cleanup.error.unknown": "Something went wrong."
+  "cleanup.error.unknown": "Something went wrong.",
+  "cleanup.keepRule": "Keep:",
+  "cleanup.keepRule.inDocuments": "The copy in Documents",
+  "cleanup.keepRule.oldest": "The oldest copy",
+  "cleanup.keepRule.shortestPath": "The copy with the shortest path",
+  "cleanup.duplicates.selectAll": "Select all groups shown",
+  "cleanup.duplicates.groups": "Groups of duplicates",
+  "cleanup.duplicates.more": "Show more groups",
+  "cleanup.duplicates.chosen": "{groups, plural, one {# group} other {# groups}}, {copies, plural, one {# copy to remove} other {# copies to remove}}",
+  "cleanup.duplicates.choose": "Choose this group of {copies, number} copies",
+  "cleanup.duplicates.copies": "{count, plural, one {# copy} other {# identical copies}}",
+  "cleanup.duplicates.each": "· {size} each",
+  "cleanup.duplicates.keep": "Keep",
+  "cleanup.duplicates.keepThis": "Keep this one",
+  "cleanup.duplicates.keepThis.name": "Keep {name}"
 }

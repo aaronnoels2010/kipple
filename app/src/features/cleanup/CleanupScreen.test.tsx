@@ -205,3 +205,46 @@ describe("Cleanup screen", () => {
     expect(await screen.findByRole("heading", { name: "Not a speck of kipple." })).toBeInTheDocument();
   });
 });
+
+describe("Duplicate resolver", () => {
+  afterEach(() => clearMocks());
+
+  async function openResolver() {
+    fireEvent.click(await screen.findByRole("button", { name: /Duplicates 1/ }));
+    return screen.findByRole("list", { name: "Groups of duplicates" });
+  }
+
+  it("shows the copies side by side with a Keep marker, and keeps another copy on request", async () => {
+    const calls = backend();
+    renderCleanup();
+    const groups = await openResolver();
+    const first = within(groups).getAllByRole("listitem")[0]!;
+    expect(within(first).getByText("2 identical copies")).toBeInTheDocument();
+    expect(within(first).getByText("Keep").closest("div")).toHaveTextContent("keep-10.jpg");
+    fireEvent.click(within(first).getByRole("button", { name: "Keep copy-10.jpg" }));
+    await waitFor(() => expect(called(calls, "duplicates_keep")).toEqual([{ groupId: 10, itemId: 21 }]));
+    await waitFor(() => expect(within(first).getByText("Keep").closest("div")).toHaveTextContent("copy-10.jpg"));
+  });
+
+  it("sets the keep rule for every group", async () => {
+    const calls = backend();
+    renderCleanup();
+    await openResolver();
+    const select = screen.getByRole("combobox", { name: "Keep:" });
+    await waitFor(() => expect(select).not.toBeDisabled());
+    fireEvent.change(select, { target: { value: "oldest" } });
+    await waitFor(() => expect(called(calls, "settings_set").map((a) => a.patch.keep_rule)).toEqual(["oldest"]));
+  });
+
+  it("resolves the groups chosen together: their extra copies go to the Trash in one plan", async () => {
+    const calls = backend();
+    renderCleanup();
+    await openResolver();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all groups shown" }));
+    expect(screen.getByText("2 groups, 2 copies to remove")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Move 2 to Trash" }));
+    const dialog = await screen.findByRole("dialog", { name: "Move to Trash" });
+    expect(called(calls, "plans_trash")).toEqual([{ itemIds: [21, 31] }]);
+    expect(within(within(dialog).getByRole("list", { name: "By kind of clutter" })).getByText("Duplicates")).toBeInTheDocument();
+  });
+});
