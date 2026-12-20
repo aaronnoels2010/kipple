@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import * as Dialog from "@radix-ui/react-dialog";
-import { type ReactNode, useId, useState } from "react";
+import { OctagonAlert } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { Modal } from "../../components/Modal";
@@ -13,6 +14,7 @@ import type { PlanFlowPhase, Resolution } from "./usePlanFlow";
 const BUTTON = "inline-flex h-[34px] items-center gap-2 rounded-md border px-3.5 font-semibold shadow-1";
 const PRIMARY = `${BUTTON} border-transparent bg-yolk text-on-yolk hover:bg-yolk-hover disabled:opacity-50`;
 const SECONDARY = `${BUTTON} border-border bg-surface hover:bg-surface-2 disabled:opacity-50`;
+const DANGER = `${BUTTON} border-transparent bg-comb text-on-comb hover:bg-comb-hover disabled:opacity-50`;
 /** File names listed before "and N more". */
 const SHOWN = 12;
 const RESOLUTIONS = [
@@ -24,7 +26,9 @@ const RESOLUTIONS = [
 /**
  * The dry-run dialog (DESIGN.md §9 "Review → Apply") for any plan: what changes, what stops it,
  * what was left out, one choice for all conflicts, then progress while it runs. The confirm button
- * repeats the count. Open from "making" to "applying"; the caller reports the result.
+ * repeats the count. Files on a drive without a Trash get a second step first: the typed
+ * `delete N` consent, with "Keep files" as the safe default. Open from "making" to "applying"; the
+ * caller reports the result.
  */
 export function PlanDialog({
   phase,
@@ -40,18 +44,24 @@ export function PlanDialog({
   applyLabel: (count: number) => ReactNode;
   /** The names of the Items the plan was asked for, for the left-out list. */
   itemName?: (id: number) => string | undefined;
-  onApply: (resolution: Resolution | null) => void;
+  /** `deletePermanently` is the N of a typed `delete N`: those files are deleted for good. */
+  onApply: (resolution: Resolution | null, deletePermanently: number | null) => void;
   onCancel: () => void;
 }) {
   const intl = useIntl();
   const bodyId = useId();
   const [resolution, setResolution] = useState<Resolution>("keep_both");
+  // The no-Trash step: shown, then what the user chose (`undefined` = not asked yet).
+  const [consenting, setConsenting] = useState(false);
+  const [consent, setConsent] = useState<number | null | undefined>(undefined);
   const shownId = phase.kind === "ready" || phase.kind === "applying" ? phase.plan.id : null;
   // A new plan starts from the default choice again.
   const [lastId, setLastId] = useState(shownId);
   if (shownId !== lastId) {
     setLastId(shownId);
     setResolution("keep_both");
+    setConsenting(false);
+    setConsent(undefined);
   }
   const open = phase.kind === "making" || phase.kind === "ready" || phase.kind === "applying" || phase.kind === "failed";
   const applying = phase.kind === "applying";
@@ -60,6 +70,18 @@ export function PlanDialog({
   const confirm = phase.kind === "ready" ? phase.confirm : null;
   const progress = phase.kind === "applying" ? phase.progress : null;
   const trash = trashName(intl, currentOs());
+  const choice = summary?.conflicts ? resolution : null;
+  const run = (deletePermanently: number | null) => {
+    setConsent(deletePermanently);
+    setConsenting(false);
+    onApply(choice, deletePermanently);
+  };
+  const go = () => {
+    if (summary && summary.noTrash > 0 && consent === undefined) setConsenting(true);
+    else run(consent ?? null);
+  };
+  // What the confirm button counts: with the consent given, the files deleted for good too.
+  const count = summary ? summary.runnable + (consent ?? 0) : 0;
 
   return (
     <Modal
@@ -68,8 +90,21 @@ export function PlanDialog({
       onOpenChange={(next) => !next && !applying && onCancel()}
       width={520}
       aria-describedby={bodyId}
+      role={consenting ? "alertdialog" : "dialog"}
       onEscapeKeyDown={(e) => applying && e.preventDefault()}
     >
+      {consenting && summary ? (
+        <Consent
+          count={summary.noTrash}
+          bytes={summary.noTrashBytes}
+          others={summary.runnable}
+          trash={trash}
+          bodyId={bodyId}
+          onKeep={() => (summary.runnable > 0 ? run(null) : onCancel())}
+          onDelete={() => run(summary.noTrash)}
+        />
+      ) : (
+        <>
       <Dialog.Title className="font-display text-xl font-semibold font-soft">{title}</Dialog.Title>
       <div id={bodyId} className="mt-3 grid gap-3 text-[13px]">
         {phase.kind === "making" && (
@@ -180,14 +215,92 @@ export function PlanDialog({
           <button
             type="button"
             autoFocus
-            disabled={applying || summary.runnable === 0}
-            onClick={() => onApply(summary.conflicts > 0 ? resolution : null)}
+            disabled={applying || summary.runnable + summary.noTrash === 0}
+            onClick={go}
             className={PRIMARY}
           >
-            {confirm ? <FormattedMessage id="plan.dialog.confirm" values={{ count: summary.runnable }} /> : applyLabel(summary.runnable)}
+            {confirm ? (
+              <FormattedMessage id="plan.dialog.confirm" values={{ count }} />
+            ) : count === 0 && summary.noTrash > 0 ? (
+              <FormattedMessage id="plan.dialog.next" />
+            ) : (
+              applyLabel(count)
+            )}
           </button>
         )}
       </div>
+        </>
+      )}
     </Modal>
+  );
+}
+
+/** The no-Trash consent (DESIGN.md §9): calm words, the count, a typed `delete N` (translated;
+ * case and spaces don't matter, the number must be exact), and "Keep files" as the default focus. */
+function Consent({
+  count,
+  bytes,
+  others,
+  trash,
+  bodyId,
+  onKeep,
+  onDelete,
+}: {
+  count: number;
+  bytes: number;
+  /** Files that go to the Trash either way. */
+  others: number;
+  trash: string;
+  bodyId: string;
+  onKeep: () => void;
+  onDelete: () => void;
+}) {
+  const intl = useIntl();
+  const inputId = useId();
+  const keep = useRef<HTMLButtonElement>(null);
+  const [typed, setTyped] = useState("");
+  // A plain number, so "1,234" or "1.234" isn't part of the phrase.
+  const phrase = intl.formatMessage({ id: "plan.consent.phrase" }, { count: String(count) });
+  const matches = typed.trim().replace(/\s+/g, " ").toLowerCase() === phrase.toLowerCase();
+
+  useEffect(() => keep.current?.focus(), []);
+
+  return (
+    <>
+      <header className="flex gap-3">
+        <OctagonAlert size={20} strokeWidth={1.9} aria-hidden="true" className="mt-1 shrink-0 text-comb" />
+        <div>
+          <Dialog.Title className="font-display text-xl font-semibold font-soft">
+            <FormattedMessage id="plan.consent.title" values={{ trash }} />
+          </Dialog.Title>
+          <p id={bodyId} className="text-muted">
+            <FormattedMessage id="plan.consent.body" values={{ count, size: formatBytes(intl, bytes), trash }} />
+          </p>
+        </div>
+      </header>
+      <label htmlFor={inputId} className="mt-4 mb-1 block font-semibold">
+        <FormattedMessage id="plan.consent.type" values={{ phrase: <span className="font-mono">{phrase}</span> }} />
+      </label>
+      <input
+        id={inputId}
+        value={typed}
+        onChange={(e) => setTyped(e.target.value)}
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={phrase}
+        className="h-[34px] w-full rounded-md border border-border bg-surface px-2 font-mono"
+      />
+      <p className="mt-2 text-[13px] text-muted">
+        <FormattedMessage id={others > 0 ? "plan.consent.keepOthers" : "plan.consent.tip"} values={{ count: others, trash }} />
+      </p>
+      <div className="mt-5 flex justify-end gap-2">
+        <button ref={keep} type="button" onClick={onKeep} className={SECONDARY}>
+          <FormattedMessage id="plan.consent.keep" />
+        </button>
+        <button type="button" disabled={!matches} onClick={onDelete} className={DANGER}>
+          <FormattedMessage id="plan.consent.delete" values={{ count }} />
+        </button>
+      </div>
+    </>
   );
 }

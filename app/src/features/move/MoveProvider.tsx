@@ -3,7 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import { createContext, type DragEvent, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { FormattedMessage } from "react-intl";
 
-import { type BatchReportView, type Coded, commands, type DestinationRef } from "../../bindings";
+import { type Coded, commands, type DestinationRef } from "../../bindings";
+import { useFeedback } from "../feedback/FeedbackProvider";
 import { PlanDialog } from "../plans/PlanDialog";
 import { usePlanFlow } from "../plans/usePlanFlow";
 import { draggedItems, setDraggedItems } from "./drag";
@@ -24,7 +25,6 @@ export type MoveNotice =
   | { kind: "cut"; count: number }
   /** Paste with no folder to paste into. */
   | { kind: "needsFolder" }
-  | { kind: "done"; report: BatchReportView; folder: string }
   | { kind: "failed"; error: Coded };
 
 interface MoveContext {
@@ -53,10 +53,12 @@ const Context = createContext<MoveContext | undefined>(undefined);
 /**
  * Moves within a drive (K-7.1) from Browse and the sidebar: drag & drop, cut and paste, and "Move
  * to…". Each one asks `plans_move` for a plan, shows it in the dry-run dialog and applies it on
- * confirm. The result shows in {@link MoveNoticeBar}.
+ * confirm. The result goes to the toast with Undo (K-4.10); Cut and what fails before a plan show
+ * in {@link MoveNoticeBar}.
  */
 export function MoveProvider({ children }: { children: ReactNode }) {
   const client = useQueryClient();
+  const { applied } = useFeedback();
   const flow = usePlanFlow();
   const { start, apply, cancel, phase } = flow;
   const [clipboard, setClipboard] = useState<MovedItem[]>([]);
@@ -95,15 +97,15 @@ export function MoveProvider({ children }: { children: ReactNode }) {
     [run],
   );
 
-  // The result of a run: the dialog closes and the notice says what happened.
+  // The result of a run: the dialog closes and the toast says what happened, with Undo.
   useEffect(() => {
     if (phase.kind !== "done" || !request) return;
-    setNotice({ kind: "done", report: phase.report, folder: request.target.name });
+    applied(phase.report, "move", request.target.name);
     if (request.fromCut) setClipboard([]);
     setRequest(null);
     cancel();
     void client.invalidateQueries({ queryKey: ["items"] });
-  }, [phase, request, cancel, client]);
+  }, [phase, request, cancel, client, applied]);
 
   const value = useMemo<MoveContext>(
     () => ({
@@ -155,7 +157,7 @@ export function MoveProvider({ children }: { children: ReactNode }) {
         }
         applyLabel={(count) => <FormattedMessage id="move.dialog.apply" values={{ count }} />}
         itemName={(id) => names.get(id) || undefined}
-        onApply={(resolution) => void apply(resolution)}
+        onApply={(resolution, deletePermanently) => void apply(resolution, deletePermanently)}
         onCancel={() => {
           setRequest(null);
           cancel();

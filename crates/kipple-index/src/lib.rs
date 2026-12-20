@@ -19,7 +19,8 @@ pub use index::{
     HashUpdate, IndexDb, Page, RowScan, StoredCandidate,
 };
 pub use journal::{
-    BatchEnd, BatchId, BatchRow, EntryId, EntryRow, EntryUpdate, NewBatch, NewEntry,
+    BatchEnd, BatchId, BatchRow, BatchSummary, EntryCounts, EntryId, EntryRow, EntryUpdate,
+    NewBatch, NewEntry,
 };
 pub use plans::{PlanBody, PlanRow};
 pub use query::{

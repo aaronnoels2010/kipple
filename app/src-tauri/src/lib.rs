@@ -4,6 +4,7 @@
 
 mod appearance;
 mod diagnostics;
+mod history;
 mod ipc;
 mod item_access;
 mod items;
@@ -15,6 +16,7 @@ mod open;
 mod own_data;
 mod own_files;
 mod permissions;
+mod pick;
 mod plans;
 mod portable;
 mod prefs;
@@ -102,7 +104,12 @@ pub fn run() {
             app.manage(scans::Scans::from_app(app.handle(), &locations)?);
             app.manage(items::Browse::new(locations.index_path()));
             app.manage(open::OpenState::default());
-            app.manage(plans::PlansState::from_app(app.handle(), &locations)?);
+            let plans = plans::PlansState::from_app(app.handle(), &locations)?;
+            // Before the first apply: batches a crash cut short become `interrupted` (K-4.7).
+            if let Err(e) = plans.reconcile(&kipple_platform::NativeDirectories) {
+                tracing::warn!(code = %e.code, "couldn't check for interrupted batches");
+            }
+            app.manage(plans);
             app.manage(rename_presets::Presets::from_app(app.handle())?);
             app.manage(locations);
             app.manage(preview::PreviewState::from_app(app.handle())?);

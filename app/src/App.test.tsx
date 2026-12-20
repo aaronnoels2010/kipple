@@ -15,6 +15,8 @@ const BACKEND: Record<string, unknown> = {
   scan_status: [],
   items_query: { items: [], next: null },
   items_search: { items: [], next: null },
+  history_list: { batches: [], next: null },
+  recovery_list: [],
 };
 
 type Handler = (cmd: string, args: unknown) => unknown;
@@ -223,7 +225,7 @@ describe("App shell", () => {
     expect(await screen.findByText("Version 1.2.3")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "About Kipple" })).toBeInTheDocument();
     await waitFor(() =>
-      expect([...new Set(calls)].sort()).toEqual(["app_info", "get_appearance", "get_locale", "locations_list", "settings_get"]),
+      expect([...new Set(calls)].sort()).toEqual(["app_info", "get_appearance", "get_locale", "locations_list", "recovery_list", "settings_get"]),
     );
   });
 

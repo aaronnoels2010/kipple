@@ -228,7 +228,7 @@ Implemented with **Radix UI primitives** plus Tailwind tokens. Every interactive
 | Confidence eggs | high / medium / low (+ label) | — | candidates, detector cards | MVP |
 | Tooltip | default (inverted) | `Tooltip` | icons, truncated names, reasons | MVP |
 | Banner | info, warn, danger, ok, **recovery** (dashed yolk) · with actions | — | overview, top of lists | MVP |
-| Toast | success + **Undo**, error + Show files | `Toast` | after every apply | MVP |
+| Toast | success + **Undo**, error + Show files · inverted, bottom centre, in an always-present `aria-live="polite"` region · leaves after 8 s, but not while hovered or focused | — | after every apply, Undo, Resume, Retry | MVP |
 | Progress | striped bar (scan), meter ring (overview) | `Progress` | scan, overview | MVP |
 | Skeleton | line, row | — | loading lists | MVP |
 | Dialog | dry-run confirm, conflict, **permanent-delete consent** (typed phrase), recovery | `Dialog` / `AlertDialog` | apply flows | MVP |
@@ -258,14 +258,14 @@ Implemented with **Radix UI primitives** plus Tailwind tokens. Every interactive
 |---|---|
 | **Review → Apply** | Selecting items shows the **action bar** with count + size. "Move N to Trash" opens the **dry-run dialog** (per-detector summary + total), and the confirm button repeats the count. After applying: a toast with **Undo**, then the **Trash reminder** banner |
 | **Conflicts** | A dialog with both files side by side and choice cards: *Keep both* (default) / *Replace* (says "the existing file goes to the Trash") / *Skip*, plus "Do this for the N other conflicts" |
-| **No Trash on this drive** | An AlertDialog in calm, plain words with the drive name. The user must type `delete N`; the confirm button stays disabled until then. The safe action ("Keep files") is the default focus |
-| **Recovery** | A dashed yolk banner at the top of Overview: what happened ("interrupted while moving 38 files"), what's done and not done, "Nothing was lost", plus **Resume** (primary) and **Roll back** |
-| **Skipped files** | A danger banner or toast with counts by reason, plus **Show files** and **Retry** |
+| **No Trash on this drive** | The second step of the dry-run dialog (it turns into an AlertDialog), in calm, plain words with the drive name (MVP: the count and size; the plan doesn't carry the drive name yet). The user must type `delete N` (the phrase is translated: `verwijder N` in Dutch; spaces and case don't matter, the number must be exact); the confirm button stays disabled until then. The safe action ("Keep files") is the default focus: it keeps these files where they are and still moves the others in the plan to the Trash |
+| **Recovery** | A dashed yolk banner at the top of the content (every screen until Overview has content): what happened ("interrupted while moving 38 files"), what's done and not done, "Nothing was lost" (only when no outcome is unknown; otherwise where to look), plus **Resume** (primary), **Roll back** and Dismiss (remembered; the batch keeps both buttons in History). An interrupted Undo has no Resume: undoing again from History finishes it |
+| **Skipped files** | A danger banner (and the toast) with counts by reason, plus **Show files** (a dialog listing names by reason) and **Retry** (only what can pass: in use, conflict settled, disk full…) |
 | **Sync root notice** | An info banner the first time a location inside OneDrive/iCloud/Dropbox is managed |
 | **Offline location** | A dimmed sidebar item + `wifi-off`, and a warn banner when it is opened. Items are kept |
 | **Online-only file** | A disabled row with the "Online only" badge and the reason "Not downloaded, so not checked" |
 | **Placeholder previews** | Show the type icon instead of a thumbnail. Never trigger a download |
-| **Undo everywhere** | Every toast for a change has Undo, and every History item has Undo. `⌘/Ctrl Z` undoes the last batch |
+| **Undo everywhere** | Every toast for a change has Undo, and every History item has Undo (per batch, and per file in its details). `⌘/Ctrl Z` undoes the last batch of this session, outside text fields and dialogs. A file changed or moved since is never forced back: Undo says what it left alone and why |
 
 ---
 
@@ -281,7 +281,7 @@ The mockups in `design.html` cover **Overview**, **Cleanup** and **Rename**. The
 | **Cleanup** | Detector chips · candidate list with reasons and confidence · preview pane with metadata and "Never suggest" · action bar · duplicate resolver view for `duplicate` |
 | **Rename** | Preset select · step pipeline · live before → after table with conflicts · action bar ("Rename 5, skip 1") |
 | **Tidy** | Preset cards ("Sort Desktop by type"…) · **folder-tree preview** of the result · dry-run summary |
-| **History** | Timeline grouped by day · filter by source (cleanup, rename, tidy, rule) · Undo per batch or entry · skipped details |
+| **History** | Timeline grouped by day (Today, Yesterday, then the date) · filter chips by source (All, cleanup, rename, tidy, move, undo; rule in v1), several at once · each row: icon by source, what it did, time · source · size · status, then Undo / Resume + Roll back / Show files / Details · Details lists each file (old → new name, outcome or reason) with its own Undo · "Show older" pages back |
 | **Settings** | General (language, theme, launch at login) · Locations · Thresholds · Updates · Privacy & diagnostics (export, redaction toggle) · **Remove all Kipple data** |
 | **v1** | Rules (cards + editor + dry run), Review inbox, Quick triage, Storage treemap, Holding area |
 

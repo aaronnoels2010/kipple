@@ -4,6 +4,7 @@ import { useIntl } from "react-intl";
 
 import { type BatchProgress, type BatchReportView, type Coded, commands, events, type TidyPreview } from "../../bindings";
 import { unlistenLater } from "../../events";
+import { useFeedback } from "../feedback/FeedbackProvider";
 import { planErrorKey } from "../plans/planErrors";
 import { categoryFolders, type PresetInfo } from "./model";
 
@@ -34,6 +35,7 @@ export function useTidy() {
   // Which dry run the screen still wants: an answer for an older one is dropped.
   const latest = useRef(0);
   const planId = useRef<string | null>(null);
+  const { applied } = useFeedback();
 
   const dropPlan = useCallback(() => {
     const id = planId.current;
@@ -79,6 +81,7 @@ export function useTidy() {
       unlistenLater(stop);
       if (result.status === "ok") {
         planId.current = null;
+        applied(result.data, "tidy");
         return setPhase({ kind: "done", report: result.data });
       }
       if (result.error.code === "plan_needs_confirmation") {
@@ -87,7 +90,7 @@ export function useTidy() {
       planId.current = null;
       setPhase({ kind: "failed", error: tidyError(result.error) });
     },
-    [phase],
+    [phase, applied],
   );
 
   return { phase, preview, discard, apply };
