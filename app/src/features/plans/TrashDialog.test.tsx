@@ -65,7 +65,8 @@ describe("Move to Trash", () => {
     const { calls, onClose } = setup();
     expect(await screen.findByRole("heading", { name: "Move 2 files to the Trash?" })).toBeInTheDocument();
     expect(called(calls, "plans_trash")).toEqual([{ itemIds: [1, 2] }]);
-    expect(screen.getByText(/2 files, 2 KB/)).toBeInTheDocument();
+    // The title shows while the plan is made: wait for the dry run itself.
+    expect(await screen.findByText(/2 files, 2 KB/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Move 2 files to the Trash" }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(called(calls, "plans_apply")).toEqual([{ planId: "plan-1", resolutions: [], consent: null }]);
@@ -100,7 +101,7 @@ describe("Move to Trash", () => {
   it("needs the typed `delete N` before deleting files on a drive without a Trash", async () => {
     const { calls } = setup(NO_TRASH, () => REPORT, [1, 2, 3]);
     expect(await screen.findByRole("heading", { name: "Move 3 files to the Trash?" })).toBeInTheDocument();
-    expect(screen.getByText(/2 files are on a drive without a Trash/)).toBeInTheDocument();
+    expect(await screen.findByText(/2 files are on a drive without a Trash/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Move 1 file to the Trash" }));
 
     const dialog = await screen.findByRole("alertdialog");
