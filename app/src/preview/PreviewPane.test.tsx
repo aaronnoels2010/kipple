@@ -80,8 +80,13 @@ describe("PreviewPane", () => {
     backend(opened("image"));
     const onOpenDefault = vi.fn();
     renderPane({ onOpenDefault });
-    fireEvent.error(await screen.findByRole("img"));
-    expect(await screen.findByText("This image can't be shown here.")).toBeInTheDocument();
+    // The pane can re-render and swap its <img> after it first appears (seen on a slow Windows
+    // runner); an error fired on the old element is lost, so fire on the current one until it lands.
+    await waitFor(() => {
+      const img = screen.queryByRole("img");
+      if (img) fireEvent.error(img);
+      expect(screen.getByText("This image can't be shown here.")).toBeInTheDocument();
+    });
     fireEvent.click(screen.getByRole("button", { name: "Open in default app" }));
     expect(onOpenDefault).toHaveBeenCalledOnce();
   });
