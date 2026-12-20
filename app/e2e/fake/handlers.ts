@@ -296,6 +296,38 @@ export function makeHandlers(world: World): Handlers {
         created: Date.now(),
       })),
     detectorsStatus: () => ({ phase: "idle", done: null, total: null }),
+
+    // K-5.9, roughly as `stat_daily` counts: done trash, rename and move steps, minus what an
+    // Undo put back; everything on today.
+    statsSummary: () => {
+      let bytes = 0;
+      let files = 0;
+      for (const batch of world.batches) {
+        const sign = batch.view.source === "undo" ? -1 : 1;
+        for (const { view, op } of batch.entries) {
+          if (view.status !== "done" || op.op === "create_dir") continue;
+          files += sign;
+          if (op.op === "trash") bytes += sign * op.size;
+        }
+      }
+      const now = new Date();
+      const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      const counted = files !== 0 || bytes !== 0;
+      return {
+        bytes_reclaimed: Math.max(0, bytes),
+        files_tidied: Math.max(0, files),
+        since: counted ? day : null,
+        days: counted ? [{ day, bytes_reclaimed: bytes, files_tidied: Math.max(0, files) }] : [],
+      };
+    },
+    scannedTotals: () => {
+      const files = world.items.filter((i) => {
+        const location = world.location(i.locationId);
+        return i.kind === "file" && location.enabled && location.online;
+      });
+      return { files: files.length, bytes: files.reduce((sum, i) => sum + i.size, 0) };
+    },
+    trashUsage: () => ({ bytes: world.trash.reduce((sum, i) => sum + i.size, 0), items: world.trash.length }),
     detectorsRun: () => {
       void events.detectorsProgress.emit({ phase: "detecting", done: 0, total: DETECTORS.length });
       setTimeout(detected, world.scanTickMs);

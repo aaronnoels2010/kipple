@@ -37,9 +37,10 @@ use kipple_core::names::is_case_only_change;
 use kipple_core::plan::{
     Issue, IssueKind, OpKind, Operation, PathRole, Plan, PlanKind, Severity, Source,
 };
-use kipple_core::time::Timestamp;
+use kipple_core::time::{Timestamp, local_day};
 use kipple_index::{
-    BatchEnd, BatchId, EntryId, EntryRow, EntryUpdate, NewBatch, NewEntry, StateDb, StateError,
+    BatchEnd, BatchId, EntryId, EntryRow, EntryUpdate, NewBatch, NewEntry, StatDelta, StateDb,
+    StateError,
 };
 use kipple_platform::{
     DirEntry, EntryKind, FileOps, PortResult, Trash, TrashError, VolumeInfo, Volumes,
@@ -182,6 +183,27 @@ pub struct BatchReport {
     pub errors: Vec<(ErrorCode, usize)>,
 }
 
+/// Adds a step that was done to the day's counts (nothing when `direction` is 0).
+fn count_step(stats: &mut StatDelta, step: &Step<'_>, bytes: u64, direction: i64) {
+    if direction == 0 {
+        return;
+    }
+    let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+    match step {
+        Step::Op(Operation::Trash { .. }) => {
+            stats.files_trashed += 1;
+            stats.bytes_reclaimed += bytes;
+        }
+        Step::Restore(_) => {
+            stats.files_trashed -= 1;
+            stats.bytes_reclaimed -= bytes;
+        }
+        Step::Op(Operation::Move { .. }) => stats.files_moved += direction,
+        Step::Op(Operation::Rename { .. }) => stats.files_renamed += direction,
+        Step::Op(Operation::CreateDir { .. } | Operation::RemoveEmptyDir { .. }) => {}
+    }
+}
+
 /// An operation's outcome.
 #[derive(Debug, Clone)]
 struct OpResult {
@@ -281,6 +303,8 @@ pub struct Executor<'a> {
     group: GroupCommit,
     controlled_folder_access: bool,
     trash_check: Option<&'a dyn TrashCheck>,
+    /// The local time zone (seconds east of UTC): `stat_daily` counts per local day.
+    utc_offset_secs: i32,
     // Run state.
     /// The volume of a folder, asked once per apply: each question reads the OS's mount table.
     volume_cache: RefCell<HashMap<PathBuf, VolumeInfo>>,
@@ -321,6 +345,7 @@ impl<'a> Executor<'a> {
             group: GroupCommit::default(),
             controlled_folder_access: false,
             trash_check: None,
+            utc_offset_secs: kipple_platform::local_utc_offset_secs(),
             volume_cache: RefCell::default(),
             queue: Vec::new(),
             last_flush: Timestamp(0),
@@ -336,6 +361,12 @@ impl<'a> Executor<'a> {
 
     pub fn with_clock(mut self, clock: impl Fn() -> Timestamp + 'a) -> Self {
         self.clock = Box::new(clock);
+        self
+    }
+
+    /// The time zone the statistics' days are in (default: the machine's, now).
+    pub fn with_utc_offset(mut self, secs: i32) -> Self {
+        self.utc_offset_secs = secs;
         self
     }
 
@@ -689,6 +720,8 @@ impl<'a> Executor<'a> {
         self.last_flush = now;
         self.last_event = None;
         let mut tally = Tally::default();
+        let direction = self.stat_direction(kind, request)?;
+        let mut stats = StatDelta::default();
         for p in &prepared {
             self.emit_progress(batch, prepared.len(), &tally, bytes_total, false);
             let result = match (&p.carry, &p.skip) {
@@ -697,6 +730,9 @@ impl<'a> Executor<'a> {
                 _ => self.run(p)?,
             };
             tally.add(&result, p.bytes);
+            if result.status == EntryStatus::Done {
+                count_step(&mut stats, &p.step, p.bytes, direction);
+            }
         }
 
         // A crash here leaves a batch whose entries are all final but possibly not yet written.
@@ -709,9 +745,40 @@ impl<'a> Executor<'a> {
             summary_code: Some("batch_applied".into()),
             summary_params_json: Some(report.summary_json()),
         };
-        self.state.finish_batch(batch, &end)?;
+        // The whole batch is counted when it finishes, with it (so a resumed one counts once).
+        let day = local_day(end.finished_at, self.utc_offset_secs);
+        self.state.finish_batch_counted(batch, &end, &day, &stats)?;
         self.emit(ApplyEvent::Finished(report.clone()));
         Ok(report)
+    }
+
+    /// How a batch's moves and renames count: +1 for a batch that does work, -1 for an Undo of
+    /// one (+1 for an Undo of an Undo…). Trash and restore count by what they are, whatever the
+    /// batch. 0 (nothing counts) for the rollback of an interrupted batch, never counted itself.
+    fn stat_direction(&self, kind: PlanKind, request: &ApplyRequest) -> Result<i64, ExecutorError> {
+        let mut direction = 1;
+        let (mut kind, mut source) = (kind, request.source_ref.clone());
+        // Bounded: a chain of undos is short, and a broken link stops it.
+        for _ in 0..64 {
+            if kind != PlanKind::Undo {
+                return Ok(direction);
+            }
+            let Some(undone) = source
+                .as_deref()
+                .and_then(|s| s.parse().ok())
+                .map(BatchId)
+                .and_then(|id| self.state.batch(id).transpose())
+                .transpose()?
+            else {
+                return Ok(-direction);
+            };
+            if undone.status == BatchStatus::Interrupted {
+                return Ok(0);
+            }
+            direction = -direction;
+            (kind, source) = (undone.source_kind, undone.source_ref);
+        }
+        Ok(direction)
     }
 
     fn check_policy(

@@ -13,6 +13,7 @@ mod query;
 mod schema;
 mod state;
 mod state_schema;
+mod stats;
 
 pub use index::{
     CandidateCursor, CandidatePage, Cursor, DetectorSummary, DuplicateGroup, DuplicateGroupWrite,
@@ -31,3 +32,4 @@ pub use rusqlite::Error;
 pub use schema::SCHEMA_VERSION;
 pub use state::{Migration, STATE_SCHEMA_VERSION, StateDb, StateError, backup_path};
 pub use state_schema::MIGRATIONS;
+pub use stats::{DailyStat, StatDelta, StatTotals};

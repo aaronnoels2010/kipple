@@ -28,6 +28,7 @@ mod rename;
 mod rename_presets;
 mod scans;
 mod settings;
+mod stats;
 mod tidy;
 
 use appearance::AppearanceState;

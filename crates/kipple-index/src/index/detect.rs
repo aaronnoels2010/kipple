@@ -505,6 +505,23 @@ impl IndexDb {
         .collect()
     }
 
+    /// Files and their bytes in the enabled, online Locations (OS metadata left out): what the
+    /// kipple meter measures the reclaimable bytes against.
+    pub fn scanned_totals(&self) -> Result<(u64, u64)> {
+        self.conn.query_row(
+            "SELECT count(*), coalesce(sum(i.size), 0) FROM item i \
+             JOIN location l ON l.id = i.location_id \
+             WHERE l.enabled = 1 AND l.online = 1 AND i.kind = 'file' AND i.is_os_metadata = 0",
+            [],
+            |r| {
+                Ok((
+                    u64::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
+                    u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                ))
+            },
+        )
+    }
+
     // ---- duplicates ----
 
     /// The stored duplicate group `id`.
