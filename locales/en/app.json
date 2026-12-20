@@ -2,6 +2,7 @@
   "common.files": "{count, plural, one {# file} other {# files}}",
   "trash.name": "{os, select, windows {Recycle Bin} other {Trash}}",
   "nav.label": "Sections",
+  "nav.skipToContent": "Skip to content",
   "nav.overview": "Overview",
   "nav.browse": "Browse",
   "nav.cleanup": "Cleanup",

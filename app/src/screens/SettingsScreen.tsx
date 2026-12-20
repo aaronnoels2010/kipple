@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import * as ToggleGroup from "@radix-ui/react-toggle-group";
 import { Monitor, Moon, Sun } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { FormattedMessage } from "react-intl";
 
 import { commands, type ThemePreference } from "../bindings";
@@ -21,6 +21,9 @@ const THEMES = [
 function ThemeSwitch() {
   const labelId = useId();
   const { appearance, setPreference } = useAppearance();
+  // Radix's single toggle group is a radiogroup whose arrows only move the focus; a radio's arrows
+  // choose too (WAI-ARIA APG, K-8.5). Captured before the item moves the focus.
+  const arrowed = useRef(false);
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <span id={labelId}>
@@ -32,12 +35,20 @@ function ThemeSwitch() {
         value={appearance?.preference ?? ""}
         // Radix reports "" when the active item is clicked again: keep the current choice.
         onValueChange={(value) => value && void setPreference(value as ThemePreference)}
+        onKeyDownCapture={(e) => {
+          arrowed.current = /^(Arrow(Left|Right|Up|Down)|Home|End)$/.test(e.key);
+        }}
         className="inline-flex gap-0.5 rounded-full border border-border bg-surface-2 p-[3px]"
       >
         {THEMES.map(({ value, icon: Icon, label }) => (
           <ToggleGroup.Item
             key={value}
             value={value}
+            onFocus={() => {
+              if (!arrowed.current) return;
+              arrowed.current = false;
+              void setPreference(value);
+            }}
             className="inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-semibold text-muted hover:text-text data-[state=on]:bg-surface data-[state=on]:text-text data-[state=on]:shadow-1"
           >
             <Icon size={14} strokeWidth={1.9} />

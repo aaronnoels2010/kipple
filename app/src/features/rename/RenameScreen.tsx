@@ -123,9 +123,11 @@ export function RenameScreen({ itemIds }: { itemIds: number[] }) {
         </p>
         <button
           type="button"
-          disabled={!canApply}
-          onClick={() => void plans.rename(itemIds, steps, apply)}
-          className="inline-flex h-[34px] items-center rounded-md bg-yolk px-4 font-semibold text-on-yolk shadow-1 hover:bg-yolk-hover disabled:opacity-50"
+          // Not `disabled`: after a rename there is nothing left to apply, and the focus stays here
+          // instead of being lost to the page (K-8.5).
+          aria-disabled={!canApply}
+          onClick={() => canApply && void plans.rename(itemIds, steps, apply)}
+          className="inline-flex h-[34px] items-center rounded-md bg-yolk px-4 font-semibold text-on-yolk shadow-1 hover:bg-yolk-hover aria-disabled:opacity-50"
         >
           <FormattedMessage id={plans.busy ? "rename.applying" : "rename.apply"} />
         </button>

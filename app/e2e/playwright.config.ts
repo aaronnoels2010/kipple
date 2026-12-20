@@ -2,10 +2,20 @@
 // K-8.7: the UI end to end in real browser engines, with the Tauri IPC replaced by the in-memory
 // fake in e2e/fake. WebKit is the engine of the macOS and Linux app; Chromium stands in for
 // WebView2 on Windows.
+import { fileURLToPath } from "node:url";
+
 import { defineConfig, devices } from "@playwright/test";
 
-// Not Vite's default preview port: another project's server there would be reused by mistake.
-const PORT = 4791;
+// Not Vite's default preview port, and one per checkout: two worktrees running the suite at once
+// on one port would race while building, and the loser's tests would load the winner's (older)
+// build. KIPPLE_E2E_PORT overrides it.
+const PORT = Number(process.env.KIPPLE_E2E_PORT) || 4700 + (hash(fileURLToPath(import.meta.url)) % 1000);
+
+function hash(text: string): number {
+  let h = 0;
+  for (const c of text) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return h;
+}
 
 export default defineConfig({
   testDir: ".",

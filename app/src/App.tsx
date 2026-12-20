@@ -101,6 +101,14 @@ function Shell({ start }: { start: Start }) {
   const { label, empty } = section(nav.section);
   return (
     <div className="grid h-screen grid-cols-[228px_1fr] bg-bg text-text">
+      {/* The first Tab stop: past the sidebar and the top bar to the screen's title (K-8.5). */}
+      <button
+        type="button"
+        onClick={() => titleRef.current?.focus()}
+        className="sr-only rounded-md bg-surface px-3 py-2 font-semibold text-text shadow-3 focus:not-sr-only focus:fixed focus:start-3 focus:top-3 focus:z-50"
+      >
+        <FormattedMessage id="nav.skipToContent" />
+      </button>
       <Sidebar current={nav.section} onSelect={(id) => setNav({ section: id, focusTitle: false })} />
       <div className="flex min-h-0 min-w-0 flex-col">
         <TopBar
