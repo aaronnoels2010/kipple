@@ -22,5 +22,8 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test-setup.ts"],
+    // findBy… waits up to 4 s each (test-setup.ts); a test with two of them must not hit
+    // Vitest's 5 s default on a busy machine.
+    testTimeout: 20_000,
   },
 });
