@@ -6,6 +6,7 @@ import { FormattedMessage, useIntl } from "react-intl";
 
 import { type Coded, commands, type LanguagePreference, type SettingsPatch, type SettingsView, type Thresholds } from "../bindings";
 import { Card } from "../components/Card";
+import { errorKey, Notice } from "../components/Notice";
 import { Switch } from "../components/Switch";
 import { LANGUAGE_CHANGED } from "../i18n/I18nProvider";
 import { settingsPatch } from "./settingsPatch";
@@ -163,9 +164,9 @@ export function PreferencesCard() {
         ))}
       </div>
       {error && (
-        <p role="alert" className="mt-3 rounded-md bg-comb-soft px-3 py-2 text-comb">
-          <FormattedMessage id={ERRORS[error.code] ?? "settings.error.unknown"} />
-        </p>
+        <Notice kind="error">
+          <FormattedMessage id={errorKey(ERRORS, error.code, "settings.error.unknown")} />
+        </Notice>
       )}
     </Card>
   );

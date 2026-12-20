@@ -9,12 +9,12 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use specta::Type;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
 use tauri_plugin_autostart::ManagerExt as _;
-use tauri_plugin_dialog::DialogExt;
 
 use crate::ipc::Coded;
 use crate::own_data::OwnDirs;
+use crate::pick::{Pick, PickError, pick};
 use crate::settings::{self, LanguagePreference, OnboardingStep, Settings, Thresholds};
 
 /// The marker and schema number of an exported config file.
@@ -81,7 +81,7 @@ fn apply(settings: &mut Settings, patch: &SettingsPatch, portable: bool) -> Resu
         settings.update_check = on;
     }
     if let Some(thresholds) = patch.thresholds {
-        settings.thresholds = thresholds.clamped();
+        settings.thresholds = thresholds;
     }
     if let Some(step) = patch.onboarding {
         settings.onboarding = step;
@@ -122,26 +122,21 @@ fn import_config(
     if file.get(CONFIG_KEY).and_then(Value::as_u64).is_none() {
         return Err(invalid());
     }
-    // The same lenient reading as settings.json: through Settings itself.
-    let picked: Settings = serde_json::from_value(Value::Object(
-        ["language", "theme", "thresholds", "update_check"]
-            .iter()
-            .filter_map(|key| Some((key.to_string(), file.get(*key)?.clone())))
-            .collect(),
-    ))
-    .map_err(|_| invalid())?;
-    let has = |key: &str| file.contains_key(key);
-    if has("language") {
-        settings.language = picked.language;
+    // A value that isn't valid is skipped: the current setting stays.
+    fn valid<T: serde::de::DeserializeOwned>(file: &Map<String, Value>, key: &str) -> Option<T> {
+        serde_json::from_value(file.get(key)?.clone()).ok()
     }
-    if has("theme") {
-        settings.theme = picked.theme;
+    if let Some(language) = valid(&file, "language") {
+        settings.language = language;
     }
-    if has("thresholds") {
-        settings.thresholds = picked.thresholds;
+    if let Some(theme) = valid(&file, "theme") {
+        settings.theme = theme;
     }
-    if has("update_check") {
-        settings.update_check = picked.update_check && !portable;
+    if let Some(on) = valid::<bool>(&file, "update_check") {
+        settings.update_check = on && !portable;
+    }
+    if let Some(given) = file.get("thresholds") {
+        settings.thresholds = settings.thresholds.merged(given);
     }
     let mut rules = 0;
     if let Some(Value::Array(imported)) = file.get("rules") {
@@ -175,43 +170,82 @@ fn view(app: &AppHandle) -> Result<SettingsView, Coded> {
 
 #[tauri::command]
 #[specta::specta]
-pub fn settings_get(app: AppHandle) -> Result<SettingsView, Coded> {
-    view(&app)
+pub async fn settings_get(app: AppHandle) -> Result<SettingsView, Coded> {
+    blocking(move || view(&app)).await
+}
+
+/// Saves the patch, then changes the login entry to match; if the OS refuses, the saved value
+/// goes back, so the file never says something the OS doesn't do.
+fn change_settings(
+    path: &std::path::Path,
+    patch: &SettingsPatch,
+    portable: bool,
+    set_login: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<Settings, Coded> {
+    // Refused before anything is written.
+    apply(&mut Settings::default(), patch, portable)?;
+    let mut before = false;
+    let saved = settings::update(path, |s| {
+        before = s.launch_at_login;
+        let _ = apply(s, patch, portable);
+    })
+    .map_err(|_| Coded::new("settings_save_failed"))?;
+    let changed = patch.launch_at_login.filter(|on| *on != before);
+    if let Some(Err(e)) = changed.map(set_login) {
+        tracing::warn!(error = %e, "couldn't change the login entry");
+        let _ = settings::update(path, |s| s.launch_at_login = before);
+        return Err(Coded::new("settings_autostart_failed"));
+    }
+    Ok(saved)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub fn settings_set(app: AppHandle, patch: SettingsPatch) -> Result<SettingsView, Coded> {
+pub async fn settings_set(app: AppHandle, patch: SettingsPatch) -> Result<SettingsView, Coded> {
     let dirs = dirs(&app)?;
-    // Refused early, before the login entry is touched.
-    apply(&mut Settings::default(), &patch, dirs.portable)?;
-    if let Some(on) = patch.launch_at_login {
+    blocking(move || {
         let autostart = app.autolaunch();
-        let result = if on {
-            autostart.enable()
-        } else {
-            autostart.disable()
-        };
-        if let Err(e) = result {
-            tracing::warn!(error = %e, "couldn't change the login entry");
-            return Err(Coded::new("settings_autostart_failed"));
-        }
-    }
-    let saved = settings::update(&dirs.settings_file(), |s| {
-        let _ = apply(s, &patch, dirs.portable);
+        let saved = change_settings(&dirs.settings_file(), &patch, dirs.portable, |on| {
+            let result = if on {
+                autostart.enable()
+            } else {
+                autostart.disable()
+            };
+            result.map_err(|e| e.to_string())
+        })?;
+        Ok(SettingsView::of(&saved, dirs.portable))
     })
-    .map_err(|_| Coded::new("settings_save_failed"))?;
-    Ok(SettingsView::of(&saved, dirs.portable))
+    .await
 }
 
 /// The language to show: the user's choice, or the OS's.
 #[tauri::command]
 #[specta::specta]
-pub fn get_locale(app: AppHandle) -> Option<String> {
-    let chosen = dirs(&app)
-        .ok()
-        .and_then(|d| settings::load(&d.settings_file()).language.locale());
+pub async fn get_locale(app: AppHandle) -> Option<String> {
+    let chosen = blocking(move || {
+        Ok(dirs(&app)
+            .ok()
+            .and_then(|d| settings::load(&d.settings_file()).language.locale()))
+    })
+    .await
+    .ok()
+    .flatten();
     chosen.map(str::to_owned).or_else(sys_locale::get_locale)
+}
+
+/// Runs file and settings I/O off the async runtime's threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Coded> + Send + 'static,
+) -> Result<T, Coded> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| Coded::new("settings_unavailable"))?
+}
+
+fn pick_error(e: PickError) -> Coded {
+    match e {
+        PickError::Failed | PickError::NotAPath => Coded::new("config_dialog_failed"),
+    }
 }
 
 /// Saves the config to a file the user picks. `false` if they cancelled.
@@ -219,27 +253,20 @@ pub fn get_locale(app: AppHandle) -> Option<String> {
 #[specta::specta]
 pub async fn config_export(app: AppHandle) -> Result<bool, Coded> {
     let dirs = dirs(&app)?;
-    let text = export_config(&settings::load(&dirs.settings_file()));
-    let picker = app.clone();
-    let chosen = tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = picker
-            .dialog()
-            .file()
-            .add_filter("JSON", &["json"])
-            .set_file_name("kipple-config.json");
-        if let Some(window) = picker.get_webview_window(crate::MAIN_WINDOW) {
-            dialog = dialog.set_parent(&window);
-        }
-        dialog.blocking_save_file()
-    })
-    .await
-    .map_err(|_| Coded::new("config_dialog_failed"))?;
-    let Some(path) = chosen.and_then(|p| p.into_path().ok()) else {
+    let save = Pick::Save {
+        name: "kipple-config.json",
+        extensions: &["json"],
+    };
+    let Some(path) = pick(&app, save).await.map_err(pick_error)? else {
         return Ok(false);
     };
-    crate::own_files::write_atomic(&path, text.as_bytes(), crate::own_files::Access::Normal)
-        .map_err(|_| Coded::new("config_write_failed"))?;
-    Ok(true)
+    blocking(move || {
+        let text = export_config(&settings::load(&dirs.settings_file()));
+        crate::own_files::write_atomic(&path, text.as_bytes(), crate::own_files::Access::Normal)
+            .map_err(|_| Coded::new("config_write_failed"))?;
+        Ok(true)
+    })
+    .await
 }
 
 /// Reads a config from a file the user picks. `None` if they cancelled.
@@ -247,36 +274,32 @@ pub async fn config_export(app: AppHandle) -> Result<bool, Coded> {
 #[specta::specta]
 pub async fn config_import(app: AppHandle) -> Result<Option<ImportReport>, Coded> {
     let dirs = dirs(&app)?;
-    let picker = app.clone();
-    let chosen = tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = picker.dialog().file().add_filter("JSON", &["json"]);
-        if let Some(window) = picker.get_webview_window(crate::MAIN_WINDOW) {
-            dialog = dialog.set_parent(&window);
-        }
-        dialog.blocking_pick_file()
-    })
-    .await
-    .map_err(|_| Coded::new("config_dialog_failed"))?;
-    let Some(path) = chosen.and_then(|p| p.into_path().ok()) else {
+    let Some(path) = pick(&app, Pick::File(&["json"]))
+        .await
+        .map_err(pick_error)?
+    else {
         return Ok(None);
     };
-    let too_big = std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_CONFIG_BYTES);
-    let text = if too_big {
-        None
-    } else {
-        std::fs::read_to_string(&path).ok()
-    };
-    let text = text.ok_or_else(|| Coded::new("config_invalid"))?;
-    let mut report = None;
-    let mut failure = None;
-    settings::update(&dirs.settings_file(), |s| {
-        match import_config(s, &text, dirs.portable) {
-            Ok(r) => report = Some(r),
-            Err(e) => failure = Some(e),
-        }
+    blocking(move || {
+        let too_big = std::fs::metadata(&path).map_or(true, |m| m.len() > MAX_CONFIG_BYTES);
+        let text = if too_big {
+            None
+        } else {
+            std::fs::read_to_string(&path).ok()
+        };
+        let text = text.ok_or_else(|| Coded::new("config_invalid"))?;
+        let mut report = None;
+        let mut failure = None;
+        settings::update(&dirs.settings_file(), |s| {
+            match import_config(s, &text, dirs.portable) {
+                Ok(r) => report = Some(r),
+                Err(e) => failure = Some(e),
+            }
+        })
+        .map_err(|_| Coded::new("settings_save_failed"))?;
+        failure.map_or(Ok(report), Err)
     })
-    .map_err(|_| Coded::new("settings_save_failed"))?;
-    failure.map_or(Ok(report), Err)
+    .await
 }
 
 #[cfg(test)]
@@ -311,8 +334,8 @@ mod tests {
         assert_eq!(s.theme, ThemePreference::Dark);
         assert_eq!(s.thresholds.installer_age_days, 90);
         assert_eq!(
-            s.thresholds.stale_months, 12,
-            "a threshold the file lacks is the default"
+            s.thresholds.stale_months, 6,
+            "a threshold the file lacks keeps its value"
         );
         assert!(!s.launch_at_login, "the login entry never travels");
     }
@@ -394,7 +417,7 @@ mod tests {
 
     #[test]
     fn thresholds_in_a_patch_are_kept_in_range() {
-        let mut s = Settings::default();
+        let (_dir, path) = file();
         let patch = SettingsPatch {
             thresholds: Some(Thresholds {
                 stale_months: 0,
@@ -403,8 +426,91 @@ mod tests {
             }),
             ..Default::default()
         };
-        apply(&mut s, &patch, false).unwrap();
+        let s = change_settings(&path, &patch, false, |_| Ok(())).unwrap();
         assert_eq!(s.thresholds.stale_months, 1);
         assert_eq!(s.thresholds.installer_age_days, 100_000);
+    }
+
+    #[test]
+    fn an_invalid_value_in_an_import_keeps_the_current_setting() {
+        let mut s = Settings::default();
+        s.language = LanguagePreference::Nl;
+        s.theme = ThemePreference::Dark;
+        s.thresholds.stale_months = 6;
+        import_config(
+            &mut s,
+            r#"{"kipple_config":1,"language":"klingon","theme":7,"thresholds":{"stale_months":"many","large_file_mb":9}}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(s.language, LanguagePreference::Nl);
+        assert_eq!(s.theme, ThemePreference::Dark);
+        assert_eq!(s.thresholds.stale_months, 6);
+        assert_eq!(s.thresholds.large_file_mb, 9);
+    }
+
+    fn file() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        (dir, path)
+    }
+
+    fn login(on: bool) -> SettingsPatch {
+        SettingsPatch {
+            launch_at_login: Some(on),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_login_entry_changes_only_after_the_file_was_saved() {
+        let (dir, path) = file();
+        // A folder where the file should be: the save fails, so the OS is never asked.
+        #[allow(clippy::disallowed_methods)] // test fixture
+        std::fs::create_dir(&path).unwrap();
+        let asked = std::cell::Cell::new(false);
+        let err = change_settings(&path, &login(true), false, |_| {
+            asked.set(true);
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(err.code, "settings_save_failed");
+        assert!(!asked.get());
+        drop(dir);
+    }
+
+    #[test]
+    fn a_refused_login_entry_rolls_the_saved_value_back() {
+        let (_dir, path) = file();
+        let err =
+            change_settings(&path, &login(true), false, |_| Err("denied".into())).unwrap_err();
+        assert_eq!(err.code, "settings_autostart_failed");
+        assert!(!settings::load(&path).launch_at_login);
+        let ok = change_settings(&path, &login(true), false, |on| {
+            assert!(on);
+            Ok(())
+        })
+        .unwrap();
+        assert!(ok.launch_at_login);
+        assert!(settings::load(&path).launch_at_login);
+    }
+
+    #[test]
+    fn the_login_entry_is_left_alone_when_the_value_did_not_change() {
+        let (_dir, path) = file();
+        change_settings(&path, &login(false), false, |_| panic!("not asked")).unwrap();
+        let patch = SettingsPatch {
+            language: Some(LanguagePreference::En),
+            ..Default::default()
+        };
+        change_settings(&path, &patch, false, |_| panic!("not asked")).unwrap();
+    }
+
+    #[test]
+    fn portable_mode_refuses_before_anything_is_saved() {
+        let (_dir, path) = file();
+        let err = change_settings(&path, &login(true), true, |_| Ok(())).unwrap_err();
+        assert_eq!(err.code, "settings_not_in_portable_mode");
+        assert!(!path.exists());
     }
 }

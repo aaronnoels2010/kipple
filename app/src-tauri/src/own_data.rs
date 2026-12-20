@@ -82,25 +82,60 @@ pub fn remove_all(dirs: &OwnDirs) -> Result<(), usize> {
     if failed == 0 { Ok(()) } else { Err(failed) }
 }
 
-/// Removes everything Kipple stores, then restarts it: with no files, it starts like new.
-#[tauri::command]
-#[specta::specta]
-pub async fn data_remove_all(app: AppHandle, confirmation: String) -> Result<(), Coded> {
-    if confirmation != REMOVE_ALL_CONFIRMATION {
-        return Err(Coded::new("data_remove_not_confirmed"));
-    }
-    let dirs = OwnDirs::from_app(&app).ok_or_else(|| Coded::new("data_remove_failed"))?;
-    // Scans write to the index: stop them, and give them a moment to let go of it.
+/// Lets go of every file Kipple holds open in its own folders: Windows can't delete a file that
+/// is open. Scans stop first (they write to the index); logging stops last.
+fn release_handles(app: &AppHandle) {
     if let Some(scans) = app.try_state::<crate::scans::Scans>() {
         scans.cancel(None);
         scans.wait(std::time::Duration::from_secs(5));
     }
+    if let Some(browse) = app.try_state::<crate::items::Browse>() {
+        browse.close();
+    }
+    if let Some(preview) = app.try_state::<crate::preview::PreviewState>() {
+        preview.release_index();
+    }
+    if let Some(locations) = app.try_state::<crate::locations::LocationsState>() {
+        locations.release_index();
+    }
+    crate::logging::close();
+}
+
+/// The removal in order, with the parts that touch the app passed in: nothing is touched unless
+/// the confirmation is the right one.
+fn remove_data(
+    dirs: &OwnDirs,
+    confirmation: &str,
+    release: impl FnOnce(),
+    disable_login: impl FnOnce(),
+) -> Result<(), Coded> {
+    if confirmation != REMOVE_ALL_CONFIRMATION {
+        return Err(Coded::new("data_remove_not_confirmed"));
+    }
+    release();
     // The OS login entry is Kipple's own too.
-    let _ = tauri_plugin_autostart::ManagerExt::autolaunch(&app).disable();
-    let removed = tauri::async_runtime::spawn_blocking(move || remove_all(&dirs))
-        .await
-        .map_err(|_| Coded::new("data_remove_failed"))?;
-    removed.map_err(|_| Coded::new("data_remove_incomplete"))?;
+    disable_login();
+    remove_all(dirs).map_err(|_| Coded::new("data_remove_incomplete"))
+}
+
+/// Removes everything Kipple stores, then restarts it: with no files, it starts like new.
+#[tauri::command]
+#[specta::specta]
+pub async fn data_remove_all(app: AppHandle, confirmation: String) -> Result<(), Coded> {
+    let dirs = OwnDirs::from_app(&app).ok_or_else(|| Coded::new("data_remove_failed"))?;
+    let worker = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        remove_data(
+            &dirs,
+            &confirmation,
+            || release_handles(&worker),
+            || {
+                let _ = tauri_plugin_autostart::ManagerExt::autolaunch(&worker).disable();
+            },
+        )
+    })
+    .await
+    .map_err(|_| Coded::new("data_remove_failed"))??;
     app.restart()
 }
 
@@ -184,5 +219,52 @@ mod tests {
         assert_eq!(remove_all(&d), Err(1));
         assert!(d.home.join("Documents/report.pdf").exists());
         assert!(!d.data.exists());
+    }
+
+    #[test]
+    fn a_wrong_confirmation_touches_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let d = dirs(root.path());
+        touch(&d.data.join("index.db"));
+        let calls = std::cell::Cell::new(0);
+        for word in ["", "remove", "REMOVE-ALL-KIPPLE-DATA"] {
+            let err = remove_data(
+                &d,
+                word,
+                || calls.set(calls.get() + 1),
+                || calls.set(calls.get() + 1),
+            )
+            .unwrap_err();
+            assert_eq!(err.code, "data_remove_not_confirmed");
+        }
+        assert_eq!(calls.get(), 0);
+        assert!(d.data.join("index.db").exists());
+    }
+
+    #[test]
+    fn handles_are_released_and_the_login_entry_removed_before_the_folders_go() {
+        let root = tempfile::tempdir().unwrap();
+        let d = dirs(root.path());
+        touch(&d.data.join("index.db"));
+        let log = std::cell::RefCell::new(Vec::new());
+        let data = d.data.clone();
+        remove_data(
+            &d,
+            REMOVE_ALL_CONFIRMATION,
+            || log.borrow_mut().push(("release", data.exists())),
+            || log.borrow_mut().push(("login", data.exists())),
+        )
+        .unwrap();
+        assert_eq!(*log.borrow(), [("release", true), ("login", true)]);
+        assert!(!d.data.exists());
+    }
+
+    #[test]
+    fn folders_that_could_not_be_removed_are_an_error_not_a_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let mut d = dirs(root.path());
+        d.cache = d.home.clone();
+        let err = remove_data(&d, REMOVE_ALL_CONFIRMATION, || {}, || {}).unwrap_err();
+        assert_eq!(err.code, "data_remove_incomplete");
     }
 }

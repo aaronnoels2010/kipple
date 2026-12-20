@@ -87,7 +87,7 @@ impl Redactor {
             Some(('"', len)) => (len, self.tag(&unescape(&s[..len]))),
             Some((_, len)) => (len, self.tag(&s[..len])),
             None => {
-                let len = unquoted_len(s);
+                let len = unquoted_len(s, prev);
                 (len, self.tag(&s[..len]))
             }
         }
@@ -173,29 +173,40 @@ fn quoted_len(s: &str, quote: char) -> Option<usize> {
     None
 }
 
-/// Whitespace ends the path, unless the next word has a separator too ("My Documents/x.pdf").
-/// Trailing punctuation ("a.txt:", "(…/x)", "`…`") stays outside.
-fn unquoted_len(s: &str) -> usize {
-    let word_end = |from: usize| {
-        s[from..]
-            .find(|c: char| c.is_whitespace() || "\"'`".contains(c))
-            .map_or(s.len(), |n| from + n)
+/// An unquoted path can't be told from the words after it ("/Users/zoe/Vakantie fotos.pdf"), so
+/// it runs to the end of the line, and a leak is worse than a lost word. It stops early only
+/// where the text clearly goes on with something else: a double quote or backtick, the bracket
+/// that closes the one it was written in, `: ` (an error message follows) and a ` key=value`
+/// pair. Trailing punctuation stays outside.
+fn unquoted_len(s: &str, prev: Option<char>) -> usize {
+    let closer = match prev {
+        Some('(') => Some(')'),
+        Some('[') => Some(']'),
+        Some('{') => Some('}'),
+        Some('<') => Some('>'),
+        _ => None,
     };
-    let mut end = word_end(0);
-    loop {
-        let next = end + s[end..].len() - s[end..].trim_start_matches(' ').len();
-        if next == end || next == s.len() {
+    let mut end = s.len();
+    for (i, c) in s.char_indices() {
+        let rest = &s[i + c.len_utf8()..];
+        let stop = matches!(c, '\n' | '\r' | '"' | '`')
+            || Some(c) == closer
+            || (c == ':' && rest.starts_with(' '))
+            || (c == ' ' && starts_key_value(rest.trim_start()));
+        if stop {
+            end = i;
             break;
         }
-        let next_end = word_end(next);
-        if !s[next..next_end].contains(['/', '\\']) || starts_path(&s[next..]) {
-            break;
-        }
-        end = next_end;
     }
     s[..end]
-        .trim_end_matches(['.', ',', ';', ':', ')', ']', '}', '>', '!', '?'])
+        .trim_end_matches(['.', ',', ';', ':', ')', ']', '}', '>', '!', '?', ' '])
         .len()
+}
+
+/// `key=…` at the start of `s`.
+fn starts_key_value(s: &str) -> bool {
+    let key = s.find(|c: char| !(c.is_alphanumeric() || "_.-".contains(c)));
+    key.is_some_and(|n| n > 0 && s[n..].starts_with('='))
 }
 
 #[cfg(test)]
@@ -238,14 +249,58 @@ mod tests {
     }
 
     #[test]
-    fn unquoted_paths_end_at_the_last_segment_with_a_separator() {
+    fn unquoted_paths_run_to_the_end_of_the_line() {
+        // Over-redacting loses a word; under-redacting leaks a file name.
         let out = scrubbed(
             "moved /Users/zoë/My Documents/old/setup.dmg to Trash",
-            &["zoë", "Documents", "setup"],
+            &["zoë", "Documents", "setup", "Trash"],
         );
         assert!(
-            out.starts_with("moved <path#") && out.ends_with("> to Trash"),
+            out.starts_with("moved <path#") && out.ends_with('>'),
             "{out}"
+        );
+        scrubbed(
+            "/Users/zoe/Vakantie fotos.pdf",
+            &["zoe", "Vakantie", "fotos"],
+        );
+        scrubbed(
+            "failed /Users/zoe/Vakantie fotos/IMG 1.jpg",
+            &["zoe", "Vakantie", "fotos", "IMG", "jpg"],
+        );
+        scrubbed(
+            r"C:\Users\Zoë Smit\Mijn foto's\a b.png",
+            &["Zoë", "Smit", "foto", "a b"],
+        );
+        scrubbed(
+            r"\\nas\family photos\Zoë Smit\x y.png",
+            &["nas", "family", "Smit", "x y"],
+        );
+        scrubbed(
+            "~/Mijn documenten/belasting aangifte.pdf",
+            &["documenten", "belasting"],
+        );
+        scrubbed("a\n/Users/zoe/x y\nb", &["zoe", "x y"]);
+    }
+
+    #[test]
+    fn an_unquoted_path_still_stops_at_clear_boundaries() {
+        let r = redactor();
+        let tag = r.tag("/Users/zoe/My Files/a b.txt");
+        assert_eq!(
+            r.scrub("/Users/zoe/My Files/a b.txt: Permission denied"),
+            format!("{tag}: Permission denied")
+        );
+        assert_eq!(
+            r.scrub("skipped /Users/zoe/My Files/a b.txt reason=locked"),
+            format!("skipped {tag} reason=locked")
+        );
+        assert_eq!(
+            r.scrub("(/Users/zoe/My Files/a b.txt) done"),
+            format!("({tag}) done")
+        );
+        assert_eq!(
+            r.scrub("line one\n/Users/zoe/My Files/a b.txt\nline three"),
+            format!("line one\n{tag}\nline three")
         );
     }
 

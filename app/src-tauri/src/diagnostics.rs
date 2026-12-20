@@ -12,10 +12,10 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 use tauri::AppHandle;
-use tauri_plugin_dialog::DialogExt;
 use zip::write::SimpleFileOptions;
 
 use crate::ipc::Coded;
+use crate::logging::{random_key, read_key};
 use crate::own_data::OwnDirs;
 use crate::redact::Redactor;
 use crate::settings;
@@ -154,13 +154,15 @@ pub fn build(
     Ok(zip.finish()?.into_inner())
 }
 
-/// The newest log files, each cut to its last [`MAX_LOG_BYTES`].
+/// The newest log files, each cut to its last [`MAX_LOG_BYTES`] (only that much is read).
+/// Links are skipped: a log folder entry that points elsewhere isn't a log.
 fn read_logs(dir: &Path) -> Vec<(String, String)> {
     let mut files: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "log"))
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
         .collect();
     // Daily files are named by date: the last names are the newest.
     files.sort_by_key(|e| e.file_name());
@@ -169,28 +171,31 @@ fn read_logs(dir: &Path) -> Vec<(String, String)> {
         .rev()
         .take(MAX_LOG_FILES)
         .filter_map(|e| {
-            let bytes = std::fs::read(e.path()).ok()?;
-            let tail = &bytes[bytes.len().saturating_sub(MAX_LOG_BYTES)..];
+            let tail = read_tail(&e.path(), MAX_LOG_BYTES)?;
             Some((
                 e.file_name().to_string_lossy().into_owned(),
-                String::from_utf8_lossy(tail).into_owned(),
+                String::from_utf8_lossy(&tail).into_owned(),
             ))
         })
         .collect()
+}
+
+/// The last `max` bytes of a file.
+fn read_tail(path: &Path, max: usize) -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(max as u64)))
+        .ok()?;
+    let mut bytes = Vec::new();
+    file.take(max as u64).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 fn user_name(home: &Path) -> String {
     home.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
-}
-
-fn salt(key_file: &Path) -> [u8; 32] {
-    std::fs::read(key_file)
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        // No key yet (no log was ever written): a throwaway one, tags then match nothing.
-        .unwrap_or([0; 32])
 }
 
 /// Writes the diagnostics zip to a place the user picks. `false` if they cancelled.
@@ -211,21 +216,14 @@ pub async fn diagnostics_export(app: AppHandle, include_paths: bool) -> Result<b
             })
             .collect();
     let version = app.package_info().version.to_string();
-    let picker = app.clone();
-    let chosen = tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = picker
-            .dialog()
-            .file()
-            .add_filter("Zip", &["zip"])
-            .set_file_name("kipple-diagnostics.zip");
-        if let Some(window) = tauri::Manager::get_webview_window(&picker, crate::MAIN_WINDOW) {
-            dialog = dialog.set_parent(&window);
-        }
-        dialog.blocking_save_file()
-    })
-    .await
-    .map_err(|_| Coded::new("diagnostics_failed"))?;
-    let Some(target) = chosen.and_then(|p| p.into_path().ok()) else {
+    let save = crate::pick::Pick::Save {
+        name: "kipple-diagnostics.zip",
+        extensions: &["zip"],
+    };
+    let Some(target) = crate::pick::pick(&app, save)
+        .await
+        .map_err(|_| Coded::new("diagnostics_failed"))?
+    else {
         return Ok(false);
     };
     tauri::async_runtime::spawn_blocking(move || {
@@ -240,7 +238,7 @@ pub async fn diagnostics_export(app: AppHandle, include_paths: bool) -> Result<b
             logs: read_logs(&dirs.logs),
             user: &user_name(&dirs.home),
         };
-        let redactor = Redactor::new(salt(&dirs.key_file()));
+        let redactor = Redactor::new(read_key(&dirs.key_file()).unwrap_or_else(random_key));
         let bytes = build(&report, include_paths, &redactor)
             .map_err(|_| Coded::new("diagnostics_failed"))?;
         crate::own_files::write_atomic(&target, &bytes, crate::own_files::Access::Normal)
@@ -401,5 +399,27 @@ mod tests {
         assert_eq!(logs.len(), MAX_LOG_FILES);
         assert_eq!(logs[0].0, "kipple.2026-01-09.log");
         assert!(logs.iter().all(|(n, _)| n.ends_with(".log")));
+    }
+
+    #[test]
+    fn a_big_log_is_cut_to_its_end_and_a_linked_one_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        #[allow(clippy::disallowed_methods)] // test fixture
+        {
+            let big = format!("START{}END", "x".repeat(MAX_LOG_BYTES));
+            std::fs::write(dir.path().join("kipple.2026-01-02.log"), big).unwrap();
+            std::fs::write(dir.path().join("elsewhere.txt"), "secret").unwrap();
+        }
+        #[cfg(unix)]
+        #[allow(clippy::disallowed_methods)] // test fixture
+        std::os::unix::fs::symlink(
+            dir.path().join("elsewhere.txt"),
+            dir.path().join("kipple.2026-01-03.log"),
+        )
+        .unwrap();
+        let logs = read_logs(dir.path());
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].1.len(), MAX_LOG_BYTES);
+        assert!(logs[0].1.ends_with("END") && !logs[0].1.contains("START"));
     }
 }

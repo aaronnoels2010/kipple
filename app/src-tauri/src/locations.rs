@@ -9,7 +9,6 @@
 //! can take a long time.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
@@ -22,7 +21,6 @@ use kipple_platform::{NativeSyncRoots, NativeVolumes, Os, ProtectedPaths, SyncRo
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
-use tauri_plugin_dialog::DialogExt;
 use tauri_specta::Event;
 
 use crate::ipc::Coded;
@@ -145,8 +143,6 @@ pub struct LocationsState {
     volumes: Box<dyn Volumes>,
     sync_roots: Box<dyn SyncRoots>,
     inner: Mutex<Inner>,
-    /// One folder dialog at a time.
-    dialog_open: AtomicBool,
 }
 
 pub(crate) fn now() -> Timestamp {
@@ -240,7 +236,6 @@ impl LocationsState {
                 writable,
                 index,
             }),
-            dialog_open: AtomicBool::new(false),
         }
     }
 
@@ -422,6 +417,14 @@ async fn off_main_thread<T: Send + 'static>(
 }
 
 impl LocationsState {
+    /// Closes the index file (Settings → Remove all Kipple data): Windows can't delete an open
+    /// file. The mirror is replaced by an empty in-memory one, so nothing is lost on disk.
+    pub fn release_index(&self) {
+        if let Ok(empty) = IndexDb::open_in_memory() {
+            self.lock().index = empty;
+        }
+    }
+
     /// Checks every Location's online state: all of them as they are now, and those that
     /// flipped.
     fn refresh_reporting_changes(&self) -> (Vec<LocationView>, Vec<LocationView>) {
@@ -496,28 +499,12 @@ pub async fn locations_add_default(
 #[tauri::command]
 #[specta::specta]
 pub async fn locations_add_via_dialog(app: AppHandle) -> Result<Option<LocationView>, Coded> {
-    let state = app.state::<LocationsState>();
-    if state.dialog_open.swap(true, Ordering::SeqCst) {
-        return Ok(None);
-    }
-    let window = app.get_webview_window(crate::MAIN_WINDOW);
-    let picker = app.clone();
-    // The dialog blocks until the user answers: off the async runtime's threads.
-    let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = picker.dialog().file();
-        if let Some(window) = &window {
-            dialog = dialog.set_parent(window);
-        }
-        dialog.blocking_pick_folder()
-    })
-    .await;
-    state.dialog_open.store(false, Ordering::SeqCst);
-    let Some(folder) = picked.map_err(|_| Coded::new("location_dialog_failed"))? else {
-        return Ok(None);
+    let path = match crate::pick::pick(&app, crate::pick::Pick::Folder).await {
+        Ok(Some(path)) => path,
+        Ok(None) => return Ok(None),
+        Err(crate::pick::PickError::Failed) => return Err(Coded::new("location_dialog_failed")),
+        Err(crate::pick::PickError::NotAPath) => return Err(Coded::new("location_not_a_folder")),
     };
-    let path = folder
-        .into_path()
-        .map_err(|_| Coded::new("location_not_a_folder"))?;
     let added = off_main_thread(app.clone(), move |state| {
         state.add(&path, LocationKind::Custom)
     })

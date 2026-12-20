@@ -6,6 +6,7 @@
 //! change.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use kipple_core::category::TypeCategory;
@@ -308,6 +309,8 @@ fn filter_from(filter: &ItemsFilter) -> Result<ItemFilter, Coded> {
 pub struct Browse {
     index: PathBuf,
     pool: Mutex<Vec<IndexDb>>,
+    /// Set when the data is being removed: no connection is opened again.
+    closed: AtomicBool,
 }
 
 impl Browse {
@@ -315,7 +318,18 @@ impl Browse {
         Self {
             index,
             pool: Mutex::new(Vec::new()),
+            closed: AtomicBool::new(false),
         }
+    }
+
+    /// Closes every pooled connection and opens no more (Settings → Remove all Kipple data):
+    /// Windows can't delete an open file.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.pool
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     pub(crate) fn with<T>(
@@ -327,13 +341,16 @@ impl Browse {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pop();
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(Coded::new("items_closed"));
+        }
         let db = match pooled {
             Some(db) => db,
             None => IndexDb::open_for_browse(&self.index).map_err(failed)?,
         };
         let result = work(&db).map_err(failed);
         let mut pool = self.pool.lock().unwrap_or_else(PoisonError::into_inner);
-        if pool.len() < POOL {
+        if pool.len() < POOL && !self.closed.load(Ordering::SeqCst) {
             pool.push(db);
         }
         result

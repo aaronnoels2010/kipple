@@ -64,19 +64,20 @@ pub struct PreviewOpened {
 
 /// Looks Items up in the index and their Locations in the Locations state.
 struct AppCatalog {
-    index: Mutex<IndexDb>,
+    /// `None` once the data is being removed (`PreviewState::release_index`).
+    index: Arc<Mutex<Option<IndexDb>>>,
     location: Box<dyn Fn(LocationId) -> Option<Location> + Send + Sync>,
 }
 
 impl AppCatalog {
-    fn index(&self) -> MutexGuard<'_, IndexDb> {
+    fn index(&self) -> MutexGuard<'_, Option<IndexDb>> {
         self.index.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl Catalog for AppCatalog {
     fn target(&self, id: ItemId) -> Option<Target> {
-        let item = self.index().item(id).ok()??;
+        let item = self.index().as_ref()?.item(id).ok()??;
         let location = (self.location)(item.location);
         Some(preview_target(item, location))
     }
@@ -89,6 +90,8 @@ pub struct PreviewState {
     scheduler: Arc<Scheduler>,
     /// Thumbnail jobs not finished, by (Item, size bucket), with everyone waiting for each.
     pending: Arc<Mutex<Pending>>,
+    /// The catalog's connection to index.db, kept to close it ([`Self::release_index`]).
+    index: Option<Arc<Mutex<Option<IndexDb>>>>,
 }
 
 type ThumbAnswer = Result<Option<PreviewOpened>, Coded>;
@@ -109,8 +112,9 @@ impl PreviewState {
         let locations = app.state::<LocationsState>();
         let index = IndexDb::open(&locations.index_path())?;
         let handle = app.clone();
+        let index = Arc::new(Mutex::new(Some(index)));
         let catalog = AppCatalog {
-            index: Mutex::new(index),
+            index: Arc::clone(&index),
             location: Box::new(move |id| handle.state::<LocationsState>().location(id)),
         };
         // The thumbnail cache lives in the app's cache folder (a protected path of Kipple's own).
@@ -124,12 +128,22 @@ impl PreviewState {
             .map(|cache| Thumbnailer::new(Arc::new(NativeThumbnails::new()), cache))
             .inspect_err(|e| tracing::warn!(error = %e, "no thumbnail cache: no thumbnails"))
             .ok();
-        Ok(Self::new(
+        let mut state = Self::new(
             Arc::new(catalog),
             locations.protected().clone(),
             thumbnails,
             app.state::<crate::scans::Scans>().scheduler(),
-        ))
+        );
+        state.index = Some(index);
+        Ok(state)
+    }
+
+    /// Closes the index file (Settings → Remove all Kipple data): Windows can't delete an open
+    /// file. Previews find nothing afterwards.
+    pub fn release_index(&self) {
+        if let Some(index) = &self.index {
+            index.lock().unwrap_or_else(PoisonError::into_inner).take();
+        }
     }
 
     /// A second handle on the same previewer, scheduler and pending jobs.
@@ -138,6 +152,7 @@ impl PreviewState {
             previewer: Arc::clone(&self.previewer),
             scheduler: Arc::clone(&self.scheduler),
             pending: Arc::clone(&self.pending),
+            index: self.index.clone(),
         }
     }
 
@@ -155,6 +170,7 @@ impl PreviewState {
             previewer: Arc::new(previewer),
             scheduler,
             pending: Arc::default(),
+            index: None,
         }
     }
 
@@ -363,7 +379,7 @@ mod tests {
         };
         index.upsert_items(&[item], Timestamp(0)).unwrap();
         let catalog = AppCatalog {
-            index: Mutex::new(index),
+            index: Arc::new(Mutex::new(Some(index))),
             location: Box::new(move |_| Some(location(&root, online))),
         };
         let scheduler = Arc::new(Scheduler::new(2, |_| {}).unwrap());

@@ -12,7 +12,7 @@
 use std::fmt;
 use std::io::{self, Write};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use tracing::field::Field;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
@@ -127,6 +127,61 @@ fn appender(log_dir: &Path) -> Result<RollingFileAppender, tracing_appender::rol
         .build(log_dir)
 }
 
+/// The log file, which can be let go: Windows can't delete a folder with an open file in it
+/// (Settings → Remove all Kipple data). After [`Sink::close`] every write is dropped.
+#[derive(Clone)]
+pub struct Sink(Arc<Mutex<Option<RollingFileAppender>>>);
+
+impl Sink {
+    fn new(appender: RollingFileAppender) -> Self {
+        Self(Arc::new(Mutex::new(Some(appender))))
+    }
+
+    /// Closes the file; later log lines go nowhere.
+    pub fn close(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    #[cfg(test)]
+    fn is_open(&self) -> bool {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+}
+
+impl Write for Sink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            Some(file) => file.write(buf),
+            None => Ok(buf.len()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            Some(file) => file.flush(),
+            None => Ok(()),
+        }
+    }
+}
+
+impl<'a> MakeWriter<'a> for Sink {
+    type Writer = Sink;
+
+    fn make_writer(&'a self) -> Sink {
+        self.clone()
+    }
+}
+
+/// The log file of this run, once logging started.
+static SINK: OnceLock<Sink> = OnceLock::new();
+
+/// Stops logging to the file and lets it go.
+pub fn close() {
+    if let Some(sink) = SINK.get() {
+        sink.close();
+    }
+}
+
 /// Starts logging to `log_dir`. Never fails the app: without logs, Kipple still works.
 pub fn init(log_dir: &Path, key_path: &Path) {
     let redactor = Arc::new(Redactor::new(load_or_create_key(key_path)));
@@ -140,7 +195,9 @@ pub fn init(log_dir: &Path, key_path: &Path) {
             return;
         }
     };
-    if tracing::subscriber::set_global_default(subscriber(appender, redactor)).is_ok() {
+    let sink = Sink::new(appender);
+    if tracing::subscriber::set_global_default(subscriber(sink.clone(), redactor)).is_ok() {
+        let _ = SINK.set(sink);
         let _ = tracing_log::LogTracer::init();
         install_panic_hook();
     }
@@ -158,20 +215,27 @@ fn install_panic_hook() {
 /// The per-install salt for path hashes. Created on first run, and replaced if it's damaged
 /// (not exactly 32 bytes). It's not a log, so it's never part of a diagnostics export. If it
 /// can't be stored, this run uses a throwaway one (tags then only match within one run).
-// Kipple's own data file, not a user file: ADR-0002's Executor rule covers managed locations.
-#[allow(clippy::disallowed_methods)]
 fn load_or_create_key(path: &Path) -> [u8; 32] {
-    if let Some(key) = std::fs::read(path)
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-    {
+    if let Some(key) = read_key(path) {
         return key;
     }
-    let mut key = [0; 32];
-    getrandom::fill(&mut key).expect("the OS random source is available");
+    let key = random_key();
     if let Err(e) = store_key(path, &key) {
         eprintln!("Kipple: log tags won't match across runs: {e}");
     }
+    key
+}
+
+/// The stored salt, if the file holds a whole one.
+// Kipple's own data file, not a user file: ADR-0002's Executor rule covers managed locations.
+#[allow(clippy::disallowed_methods)]
+pub fn read_key(path: &Path) -> Option<[u8; 32]> {
+    std::fs::read(path).ok()?.try_into().ok()
+}
+
+pub fn random_key() -> [u8; 32] {
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).expect("the OS random source is available");
     key
 }
 
@@ -341,5 +405,19 @@ mod tests {
         std::fs::File::create(&blocker).unwrap();
         // A path "inside" a regular file can never be created.
         assert_ne!(load_or_create_key(&blocker.join("redaction.key")), [0; 32]);
+    }
+
+    #[test]
+    fn a_closed_sink_drops_lines_and_lets_the_file_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sink = Sink::new(appender(dir.path()).unwrap());
+        sink.write_all(b"before\n").unwrap();
+        assert!(sink.is_open());
+        sink.close();
+        assert!(!sink.is_open());
+        sink.write_all(b"after\n").unwrap();
+        sink.flush().unwrap();
+        let logs = read_logs(dir.path());
+        assert!(logs.contains("before") && !logs.contains("after"));
     }
 }

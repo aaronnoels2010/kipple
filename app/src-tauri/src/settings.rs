@@ -158,19 +158,26 @@ fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Re
 
 /// Thresholds with a bad value keep the others; out-of-range ones are clamped.
 fn lenient_thresholds<'de, D: Deserializer<'de>>(d: D) -> Result<Thresholds, D::Error> {
-    let value = Value::deserialize(d)?;
-    let defaults = serde_json::to_value(Thresholds::default()).unwrap_or_default();
-    let (Some(given), Value::Object(mut merged)) = (value.as_object(), defaults) else {
-        return Ok(Thresholds::default());
-    };
-    for (key, value) in given {
-        if value.is_u64() && merged.contains_key(key) {
-            merged.insert(key.clone(), value.clone());
+    Ok(Thresholds::default().merged(&Value::deserialize(d)?))
+}
+
+impl Thresholds {
+    /// These thresholds with every valid value in `given` (a JSON object) taken over, clamped.
+    /// A missing or invalid value keeps the one here.
+    pub fn merged(self, given: &Value) -> Self {
+        let Some(given) = given.as_object() else {
+            return self;
+        };
+        let Ok(Value::Object(mut merged)) = serde_json::to_value(self) else {
+            return self;
+        };
+        for (key, value) in given {
+            if value.is_u64() && merged.contains_key(key) {
+                merged.insert(key.clone(), value.clone());
+            }
         }
+        serde_json::from_value::<Self>(Value::Object(merged)).map_or(self, Self::clamped)
     }
-    Ok(serde_json::from_value::<Thresholds>(Value::Object(merged))
-        .unwrap_or_default()
-        .clamped())
 }
 
 /// Missing or unreadable files give the defaults. A file that isn't a JSON object is renamed to

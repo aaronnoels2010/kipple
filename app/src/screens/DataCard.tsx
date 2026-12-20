@@ -8,6 +8,7 @@ import { FormattedMessage, useIntl } from "react-intl";
 
 import { type Coded, commands } from "../bindings";
 import { Card } from "../components/Card";
+import { errorKey, Notice } from "../components/Notice";
 import { Modal } from "../components/Modal";
 import { Switch } from "../components/Switch";
 
@@ -76,9 +77,9 @@ function RemoveDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (op
         />
       </label>
       {error && (
-        <p role="alert" className="mt-3 rounded-md bg-comb-soft px-3 py-2 text-comb">
-          <FormattedMessage id={ERRORS[error.code] ?? "data.error.removeFailed"} />
-        </p>
+        <Notice kind="error">
+          <FormattedMessage id={errorKey(ERRORS, error.code, "data.error.removeFailed")} />
+        </Notice>
       )}
       <div className="mt-4 flex justify-end gap-2">
         <Dialog.Close className={BUTTON}>
@@ -168,14 +169,14 @@ export function DataCard() {
       </button>
 
       {outcome && "error" in outcome && (
-        <p role="alert" className="mt-3 rounded-md bg-comb-soft px-3 py-2 text-comb">
-          <FormattedMessage id={ERRORS[outcome.error.code] ?? "data.error.unknown"} />
-        </p>
+        <Notice kind="error">
+          <FormattedMessage id={errorKey(ERRORS, outcome.error.code, "data.error.unknown")} />
+        </Notice>
       )}
       {outcome && "message" in outcome && (
-        <p role="status" className="mt-3 text-muted">
+        <Notice kind="status">
           <FormattedMessage id={outcome.message} values={outcome.values} />
-        </p>
+        </Notice>
       )}
 
       <p className="mt-5 mb-2 font-semibold">
