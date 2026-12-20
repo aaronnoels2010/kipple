@@ -4,7 +4,7 @@
 //! Only these folders are ever deleted, never a user file, and a folder that could hold anything
 //! else (the home folder or a parent of it, a drive root) is refused.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use tauri::{AppHandle, Manager};
 
@@ -55,11 +55,15 @@ impl OwnDirs {
 }
 
 /// Can `dir` be deleted as a whole? Not if it is, or contains, the home folder, or is a root.
+/// The home folder is compared without regard to case too (macOS and Windows ignore it), and a
+/// `..` could lead anywhere.
 fn is_safe_to_remove(dir: &Path, home: &Path) -> bool {
     dir.is_absolute()
         && dir.file_name().is_some()
+        && !dir.components().any(|c| c == Component::ParentDir)
         && dir.components().count() >= 3
         && !home.starts_with(dir)
+        && !kipple_core::paths::is_within(dir, home, false)
 }
 
 /// Deletes Kipple's folders. Each unsafe one is left alone; the result says how many couldn't be
@@ -153,14 +157,21 @@ mod tests {
 
     #[test]
     fn refuses_the_home_folder_a_parent_of_it_and_a_root() {
-        let home = Path::new("/Users/zoe");
-        assert!(!is_safe_to_remove(home, home));
-        assert!(!is_safe_to_remove(Path::new("/Users"), home));
-        assert!(!is_safe_to_remove(Path::new("/"), home));
-        assert!(!is_safe_to_remove(Path::new("relative/kipple"), home));
+        // A root of the OS the tests run on: `/Users` has no drive on Windows, so isn't absolute.
+        let root = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+        let home = root.join("Users").join("zoe");
+        assert!(!is_safe_to_remove(&home, &home));
+        assert!(!is_safe_to_remove(&root.join("Users"), &home));
+        assert!(!is_safe_to_remove(&root.join("USERS").join("Zoe"), &home));
+        assert!(!is_safe_to_remove(&root, &home));
+        assert!(!is_safe_to_remove(Path::new("relative/kipple"), &home));
+        assert!(!is_safe_to_remove(&home.join("kipple").join(".."), &home));
         assert!(is_safe_to_remove(
-            Path::new("/Users/zoe/Library/Application Support/kipple"),
-            home
+            &home
+                .join("Library")
+                .join("Application Support")
+                .join("kipple"),
+            &home
         ));
     }
 
