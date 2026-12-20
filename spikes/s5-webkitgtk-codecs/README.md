@@ -15,22 +15,34 @@ The answer decides what `MediaPreview` (K-3.3) promises on Linux.
 3. It installs the extra plugins (Ubuntu: libav, bad, ugly; Fedora: RPM Fusion libav,
    bad-freeworld, ugly) and probes again.
 
-Run it by hand: Actions, "Spike S5 · WebKitGTK codecs", Run workflow. It runs on
-`workflow_dispatch` only. The JSON of each run is in the job summary and the `s5-*` artifacts.
+Run it by hand: Actions, "Spike S5 · WebKitGTK codecs", Run workflow (once the file is on
+`main`), or push a change to the workflow or this folder on `mvp`. The JSON of each run is in
+the job summary and the `s5-*` artifacts.
 
 ## Results
 
-Not run yet.
+Run [50628011358](https://github.com/aaronnoels2010/kipple/actions/runs/50628011358) on
+2026-12-20 (Ubuntu 24.04: WebKitGTK 2.52.6; Fedora 45: WebKitGTK 2.54.5, GStreamer 1.28.10).
+"plays" means the clock passed 0.2 s; "refused" means `play()` rejected with
+`NotSupportedError`; "stalls" means `canPlayType` said `probably` but the clock did not move
+within 12 s and no media error came.
 
-| Distro        | Plugins            | H.264 | HEVC | VP9 |
-| ------------- | ------------------ | ----- | ---- | --- |
-| Ubuntu 24.04  | stock              |       |      |     |
-| Ubuntu 24.04  | + libav, bad, ugly |       |      |     |
-| Fedora latest | stock              |       |      |     |
-| Fedora latest | + RPM Fusion       |       |      |     |
+| Distro        | Plugins                       | H.264   | HEVC   | VP9    |
+| ------------- | ----------------------------- | ------- | ------ | ------ |
+| Ubuntu 24.04  | stock                         | refused | refused | plays |
+| Ubuntu 24.04  | + libav, bad, ugly            | plays   | stalls | plays  |
+| Fedora 45     | stock                         | refused | refused | plays |
+| Fedora 45     | + libav (free), bad-freeworld, ugly | refused | plays | stalls |
+
+Fedora's own `gstreamer1-plugin-libav` is built on `ffmpeg-free`, which has no H.264 decoder,
+so H.264 stays refused there; RPM Fusion's full `ffmpeg` (or `gstreamer1-plugin-openh264`)
+is what adds it. That variant was not probed. The two "stalls" cells are single runs with
+software rendering in a container and may be timing, not codec support.
 
 ## Decision and fallback
 
-Fill in after the run. Whatever the outcome, a video that fails to play shows the "Open in
-default app" action of `MediaPreview`, which hands the file to the user's own player. If a
-codec fails on stock installs, the docs say so and no code changes.
+Only VP9 plays on a stock install of either distro; H.264 and HEVC need the distro's extra
+codec packages. No code changes: a video that does not play shows the "Open in default app"
+action of `MediaPreview` (K-3.3, covered by a test), which hands the file to the user's own
+player, and `canPlayType` is not trusted because it says `probably` for clips that then stall.
+The Linux install notes say that H.264 and HEVC previews need the extra GStreamer plugins.

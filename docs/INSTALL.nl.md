@@ -55,6 +55,11 @@ Start het niet en gaat de melding over FUSE, installeer het dan: `sudo apt insta
 
 **.rpm**: `sudo dnf install ./Kipple-*.x86_64.rpm`
 
+**Videovoorbeelden**: Kipple toont video's met de GStreamer van je systeem. Een standaardinstallatie speelt VP9 en WebM af, maar geen H.264 of HEVC; bij die bestanden zie je in plaats daarvan **Openen in standaardapp**. Wil je ze in Kipple bekijken, installeer dan de extra plug-ins:
+
+- Ubuntu en Debian: `sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` (voegt H.264 toe)
+- Fedora: zet [RPM Fusion](https://rpmfusion.org/Configuration) aan en voer dan `sudo dnf swap ffmpeg-free ffmpeg --allowerasing` en `sudo dnf install gstreamer1-plugin-libav gstreamer1-plugins-bad-freeworld` uit (voegt H.264 en HEVC toe)
+
 ## Je download controleren
 
 Bij elke versie hoort een `SHA256SUMS.txt` met de controlesom van elk bestand. Download het naar dezelfde map als je bestand en voer dan uit:

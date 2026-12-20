@@ -55,6 +55,11 @@ If it doesn't start and mentions FUSE, install it: `sudo apt install libfuse2t64
 
 **.rpm**: `sudo dnf install ./Kipple-*.x86_64.rpm`
 
+**Video previews**: Kipple previews video with your system's GStreamer. A stock install plays VP9 and WebM but not H.264 or HEVC; those files show **Open in default app** instead. To preview them in Kipple, add the extra plugins:
+
+- Ubuntu and Debian: `sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly` (adds H.264)
+- Fedora: enable [RPM Fusion](https://rpmfusion.org/Configuration), then `sudo dnf swap ffmpeg-free ffmpeg --allowerasing` and `sudo dnf install gstreamer1-plugin-libav gstreamer1-plugins-bad-freeworld` (adds H.264 and HEVC)
+
 ## Check your download
 
 Every release has a `SHA256SUMS.txt` with the checksum of each file. Download it into the same folder as your file, then:

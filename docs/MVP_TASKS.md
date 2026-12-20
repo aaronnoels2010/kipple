@@ -340,9 +340,9 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - `Space` toggles the preview, with arrow keys moving between items.
     - The metadata panel shows size, dates, location, origin, last used (with its source), EXIF, duration and page count, cached back into `meta_json`.
     - There are placeholder and offline states.
-- [ ] **K-3.5 Spike S5: WebKitGTK codecs** · S
+- [x] **K-3.5 Spike S5: WebKitGTK codecs** · S
   - **Done when:** H.264, HEVC and VP9 playback is tested on Ubuntu and Fedora, and the fallback UX is confirmed.
-  - **Notes from K-3.5:** the probe and workflow are in (`spikes/s5-webkitgtk-codecs/`, `.github/workflows/spike-webkitgtk-codecs.yml`: manual run, or a push of that file on `mvp`). It runs a real WebKitGTK view under Xvfb in clean `ubuntu:24.04` and `fedora:latest` containers, with the stock GStreamer plugins and then with the usual extra codec packages. **Not run yet**: the table in the README is empty until the lead runs it in CI. The fallback UX (message plus "Open in default app") is built in K-3.3 (`MediaPreview`) and covered by a test.
+  - **Notes from K-3.5:** the probe and workflow are in (`spikes/s5-webkitgtk-codecs/`, `.github/workflows/spike-webkitgtk-codecs.yml`: manual run, or a push of that file on `mvp`). It runs a real WebKitGTK view under Xvfb in clean `ubuntu:24.04` and `fedora:latest` containers, with the stock GStreamer plugins and then with the usual extra codec packages. **Run on 20 Dec 2026** (CI run 50628011358): the results table and decision are in the README. Stock Ubuntu and Fedora play VP9 only; with the extra packages Ubuntu adds H.264 (HEVC stalls) and Fedora adds HEVC (H.264 stays refused, VP9 stalls). No code change: `canPlayType` is not trusted and the fallback covers refused and stalled files; `docs/INSTALL.md` (+ nl) tells Linux users which packages to add. The fallback UX (message plus "Open in default app") is built in K-3.3 (`MediaPreview`) and covered by a test.
 
 ---
 
