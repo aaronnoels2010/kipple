@@ -148,7 +148,7 @@ describe("Rename screen", () => {
     renderWith(<RenameScreen itemIds={[1]} />);
     addStep("prefix");
     const button = await screen.findByRole("button", { name: "Rename" });
-    await waitFor(() => expect(button).toBeEnabled());
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(button);
     expect(await screen.findByText("Renamed 1 file.")).toBeInTheDocument();
     expect(called(calls, "plans_rename")[0].itemIds).toEqual([1]);
@@ -173,16 +173,16 @@ describe("Rename screen", () => {
     renderWith(<RenameScreen itemIds={[1]} />);
     addStep("prefix");
     const button = await screen.findByRole("button", { name: "Rename" });
-    await waitFor(() => expect(button).toBeEnabled());
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(button);
     expect(await screen.findByText("Renamed 1 file.")).toBeInTheDocument();
     // The table still shows the old names: they can't be applied a second time.
     await waitFor(() => expect(release).toBeDefined());
-    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(button);
     release!();
     expect(await screen.findByTitle("x_x_a.txt")).toBeInTheDocument();
-    await waitFor(() => expect(button).toBeEnabled());
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled", "true"));
     expect(called(calls, "plans_rename")).toHaveLength(1);
   });
 
@@ -194,7 +194,7 @@ describe("Rename screen", () => {
     renderWith(<RenameScreen itemIds={[1]} />);
     addStep("prefix");
     const button = await screen.findByRole("button", { name: "Rename" });
-    await waitFor(() => expect(button).toBeEnabled());
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(button);
     expect(await screen.findByRole("alert")).toHaveTextContent("The files changed since the preview.");
     await waitFor(() => expect(called(calls, "plans_discard")).toEqual([{ planId: "plan-1" }]));
@@ -211,7 +211,7 @@ describe("Rename screen", () => {
     renderWith(<RenameScreen itemIds={[1]} />);
     addStep("prefix");
     const button = await screen.findByRole("button", { name: "Rename" });
-    await waitFor(() => expect(button).toBeEnabled());
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(button);
     expect(await screen.findByRole("alert")).toHaveTextContent("This change is bigger than Kipple allows in one go.");
   });
@@ -231,7 +231,7 @@ describe("Rename screen", () => {
     renderWith(<RenameScreen itemIds={[1]} />);
     addStep("prefix");
     const button = await screen.findByRole("button", { name: "Rename" });
-    await waitFor(() => expect(button).toBeEnabled());
+    await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled", "true"));
     fireEvent.click(button);
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent("500 files");

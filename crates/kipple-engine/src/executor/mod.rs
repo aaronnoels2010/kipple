@@ -247,6 +247,12 @@ impl Step<'_> {
         }
     }
 
+    /// One of the user's files, as reports count them: not a folder made or removed on the way
+    /// ([`OpKind::is_folder_step`]).
+    fn is_file(&self) -> bool {
+        self.op().is_none_or(|op| !op.kind().is_folder_step())
+    }
+
     /// The bytes it moves (a folder counts none).
     fn bytes(&self) -> u64 {
         match self {
@@ -722,14 +728,15 @@ impl<'a> Executor<'a> {
         let mut tally = Tally::default();
         let direction = self.stat_direction(kind, request)?;
         let mut stats = StatDelta::default();
+        let files = prepared.iter().filter(|p| p.step.is_file()).count();
         for p in &prepared {
-            self.emit_progress(batch, prepared.len(), &tally, bytes_total, false);
+            self.emit_progress(batch, files, &tally, bytes_total, false);
             let result = match (&p.carry, &p.skip) {
                 (Some(Carry::Settled(result)), _) => result.clone(),
                 (_, Some(info)) => self.skip(p, info.clone())?,
                 _ => self.run(p)?,
             };
-            tally.add(&result, p.bytes);
+            tally.add(&result, p.bytes, p.step.is_file());
             if result.status == EntryStatus::Done {
                 count_step(&mut stats, &p.step, p.bytes, direction);
             }
@@ -738,7 +745,7 @@ impl<'a> Executor<'a> {
         // A crash here leaves a batch whose entries are all final but possibly not yet written.
         self.fault(prepared.len(), "", Phase::Before)?;
         self.flush()?;
-        let report = tally.report(batch, prepared.len());
+        let report = tally.report(batch, files);
         let end = BatchEnd {
             status: report.status,
             finished_at: self.now(),
@@ -1514,11 +1521,14 @@ fn temp_name(from: &Path, plan_id: &str, seq: usize) -> PathBuf {
     kipple_core::paths::child(dir, format!(".kipple-case-{tag}-{seq}").as_ref())
 }
 
-/// Counts by operation while a batch runs.
+/// Counts while a batch runs: of the user's files, not of the folders made or removed on the way
+/// (those only make the batch partial when they don't get done).
 #[derive(Default)]
 struct Tally {
-    /// Operations finished (in any way).
+    /// Files finished (in any way).
     ops: usize,
+    /// A folder step didn't get done.
+    folder_left: bool,
     done: usize,
     skipped: usize,
     failed: usize,
@@ -1528,7 +1538,11 @@ struct Tally {
 }
 
 impl Tally {
-    fn add(&mut self, result: &OpResult, bytes: u64) {
+    fn add(&mut self, result: &OpResult, bytes: u64, file: bool) {
+        if !file {
+            self.folder_left |= result.status != EntryStatus::Done;
+            return;
+        }
         self.ops += 1;
         match result.status {
             EntryStatus::Done => {
@@ -1550,7 +1564,7 @@ impl Tally {
     fn report(self, batch: BatchId, ops_total: usize) -> BatchReport {
         BatchReport {
             batch,
-            status: if self.done == ops_total {
+            status: if self.done == ops_total && !self.folder_left {
                 BatchStatus::Completed
             } else {
                 BatchStatus::Partial

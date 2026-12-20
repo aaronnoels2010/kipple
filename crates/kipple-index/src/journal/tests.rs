@@ -274,3 +274,29 @@ fn history_counts_a_case_only_rename_once() {
     let page = db.batches_page(None, &[], &[], 10).unwrap();
     assert_eq!((page[0].counts.done, page[0].counts.pending), (1, 0));
 }
+
+#[test]
+fn history_counts_files_not_the_folders_made_or_removed_on_the_way() {
+    let mut db = StateDb::open_in_memory().unwrap();
+    let folder = |seq, op_kind| NewEntry {
+        op_kind,
+        src_path: None,
+        ..entry(seq, "")
+    };
+    let (_, entries) = db
+        .begin_batch(
+            &batch(4),
+            &[
+                folder(0, OpKind::CreateDir),
+                entry(1, ""),
+                entry(2, ""),
+                folder(3, OpKind::RemoveEmptyDir),
+            ],
+        )
+        .unwrap();
+    db.update_entries(&[done(entries[0], 1), done(entries[1], 1)])
+        .unwrap();
+    let page = db.batches_page(None, &[], &[], 10).unwrap();
+    let c = &page[0].counts;
+    assert_eq!((c.files, c.done, c.pending), (2, 1, 1));
+}

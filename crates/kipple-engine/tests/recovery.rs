@@ -166,11 +166,12 @@ fn resuming_after_a_crash_at_any_point_finishes_the_batch_and_loses_nothing() {
 
             let row = rig.db.batch(batch).unwrap().unwrap();
             if unknown == 0 {
-                assert_eq!((report.done, report.unknown), (6, 0), "{context}");
+                // 4 files: the folders made and removed on the way aren't counted.
+                assert_eq!((report.done, report.unknown), (4, 0), "{context}");
                 assert_eq!(row.status, BatchStatus::Completed, "{context}");
             } else {
                 // The trashed file is in the Trash, where nobody can say: not guessed at.
-                assert_eq!((report.done, report.unknown), (5, 1), "{context}");
+                assert_eq!((report.done, report.unknown), (3, 1), "{context}");
                 assert_eq!(row.status, BatchStatus::Partial, "{context}");
             }
             assert!(row.finished_at.is_some(), "{context}");

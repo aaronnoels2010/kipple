@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { type DragEvent, useCallback, useMemo, useRef, useState } from "react";
+import { type DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, FolderInput, FolderSearch, PencilLine, Scissors, Trash2 } from "lucide-react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { EmptyState } from "../../components/EmptyState";
+import { rescueFocus } from "../../components/focus";
 import { Kbd } from "../../components/Kbd";
 import type { ItemView } from "../../bindings";
 import { useBrowseState } from "./BrowseProvider";
@@ -97,6 +98,13 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
   const canTrash = selected !== undefined && !selected.is_placeholder && !selected.offline;
   const noLocations = locations.data?.length === 0;
   const searching = state.search.trim() !== "";
+  // When the selected file goes (trashed, moved), so do its action buttons: if one had the
+  // focus, it goes back to the files rather than being lost to the page (K-8.5).
+  const screenRef = useRef<HTMLDivElement>(null);
+  const hasSelection = selected !== undefined;
+  useEffect(() => {
+    if (!hasSelection) rescueFocus(screenRef.current?.querySelector<HTMLElement>('[role="listbox"], [role="grid"]'));
+  }, [hasSelection]);
 
   let body;
   if (query.isError) {
@@ -133,6 +141,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
 
   return (
     <div
+      ref={screenRef}
       className="flex min-h-0 flex-1 flex-col gap-3"
       onKeyDown={(e) => {
         const target = e.target as HTMLElement;

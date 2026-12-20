@@ -48,6 +48,7 @@ pub struct HistoryBatch {
     pub status: String,
     /// Milliseconds since the epoch.
     pub created_at: f64,
+    /// Its files: the folders made or removed on the way aren't counted.
     pub op_count: f64,
     pub bytes: f64,
     /// Operations by outcome.
@@ -113,7 +114,8 @@ fn batch_view(summary: &BatchSummary) -> HistoryBatch {
         source: b.source_kind.code().to_owned(),
         status: b.status.code().to_owned(),
         created_at: (b.created_at.0 / 1_000_000) as f64,
-        op_count: b.op_count as f64,
+        // The user's files, not the folders a tidy made for them (`OpKind::is_folder_step`).
+        op_count: n(c.files),
         bytes: n(b.bytes),
         done: n(c.done),
         failed: n(c.failed),
@@ -437,7 +439,7 @@ pub async fn recovery_rollback(app: AppHandle, batch_id: u32) -> Result<UndoRepo
 #[cfg(test)]
 #[allow(clippy::disallowed_methods)] // test fixtures make and change real files
 mod tests {
-    use kipple_core::plan::OpKind;
+    use kipple_core::plan::{OpKind, Operation};
     use kipple_index::{NewBatch, NewEntry};
 
     use super::*;
@@ -498,6 +500,39 @@ mod tests {
             list(&db, None, &["nonsense".into()], 10).unwrap_err().code,
             "history_bad_filter"
         );
+    }
+
+    #[test]
+    fn a_tidy_counts_the_files_it_moved_not_the_folders_it_made() {
+        let f = fixture(&["a.txt", "b.txt"]);
+        let items: Vec<_> = crate::item_access::checked_items(&f.browse, &f.locations, &f.ids)
+            .unwrap()
+            .into_iter()
+            .map(|(_, item)| item.unwrap())
+            .collect();
+        let folder = f.root.join("Documents");
+        let mut ops = vec![Operation::CreateDir {
+            path: folder.clone(),
+        }];
+        ops.extend(kipple_engine::plans::move_operations(&items, &folder));
+        let view = f
+            .plans
+            .build(PlanKind::Tidy, ops, &f.locations, Vec::new())
+            .unwrap();
+        let (report, _) = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!((report.ops_total, report.done), (2.0, 2.0));
+        let page = list(&f.plans.db().unwrap(), None, &[], 10).unwrap();
+        let batch = &page.batches[0];
+        assert_eq!((batch.op_count, batch.done, batch.pending), (2.0, 2.0, 0.0));
     }
 
     #[test]

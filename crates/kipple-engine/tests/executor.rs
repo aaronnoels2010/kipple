@@ -180,6 +180,48 @@ fn a_folder_is_created_and_used_by_a_later_operation() {
 }
 
 #[test]
+fn the_report_and_the_progress_count_files_not_the_folders_made_for_them() {
+    let mut rig = Rig::new();
+    rig.file("a.txt", "one");
+    rig.file("b.txt", "two");
+    let plan = rig.plan(vec![
+        rig.create_dir("new"),
+        rig.mv("a.txt", "new/a.txt"),
+        rig.mv("b.txt", "new/b.txt"),
+    ]);
+    let clock = Cell::new(0);
+    let (report, events) = rig.apply_with_events(
+        &plan,
+        &ApplyRequest::manual(),
+        &clock,
+        GroupCommit::default(),
+    );
+    assert_eq!(report.status, BatchStatus::Completed);
+    assert_eq!((report.ops_total, report.done), (2, 2));
+    let totals: Vec<usize> = events
+        .iter()
+        .filter_map(|e| match e {
+            ApplyEvent::Progress(p) => Some(p.ops_total),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        !totals.is_empty() && totals.iter().all(|&t| t == 2),
+        "{totals:?}"
+    );
+}
+
+#[test]
+fn a_folder_that_could_not_be_made_still_makes_the_batch_partial() {
+    let mut rig = Rig::new();
+    rig.file("new", "a file where the folder should go");
+    let plan = rig.plan(vec![rig.create_dir("new")]);
+    let report = rig.apply(&plan);
+    assert_eq!(report.status, BatchStatus::Partial);
+    assert_eq!((report.ops_total, report.done), (0, 0));
+}
+
+#[test]
 fn an_empty_folder_is_removed() {
     let mut rig = Rig::new();
     rig.dir("old");
@@ -203,7 +245,9 @@ fn a_folder_that_is_not_empty_is_not_removed() {
     rig.file("old/keep.txt", "x");
     let plan = rig.plan(vec![rig.remove_dir("old")]);
     let report = rig.apply(&plan);
-    assert_eq!((report.done, report.failed), (0, 1));
+    // A folder step isn't one of the user's files: not counted, but the batch is partial.
+    assert_eq!(report.status, BatchStatus::Partial);
+    assert_eq!((report.done, report.failed), (0, 0));
     assert!(rig.path("old/keep.txt").exists());
     assert_eq!(error_of(&rig.entries(report.batch)[0]), ErrorCode::NotEmpty);
 }

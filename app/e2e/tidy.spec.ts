@@ -26,9 +26,8 @@ test("tidy the Desktop by type, then undo it from History", async ({ page }) => 
   expect(await desktop(page)).toEqual(DESKTOP);
 
   await page.getByRole("button", { name: "Move 5 files" }).click();
-  // Counted by operation, like the backend's BatchReport: 5 moves and 4 new folders. (Reported
-  // with K-8.7: the toast and History should count files.)
-  await expect(toast(page)).toContainText("Tidied 9 files.");
+  // Files, not the 4 folders made for them (K-7.3).
+  await expect(toast(page)).toContainText("Tidied 5 files.");
   expect(await desktop(page)).toEqual([
     "desktop/Documents",
     "desktop/Documents/notes.txt",
@@ -42,10 +41,10 @@ test("tidy the Desktop by type, then undo it from History", async ({ page }) => 
   ]);
 
   await goTo(page, "History");
-  const batch = page.getByRole("listitem").filter({ hasText: "Tidied 9 files" });
+  const batch = page.getByRole("listitem").filter({ hasText: "Tidied 5 files" });
   await expect(batch).toBeVisible();
   await checkA11y(page, "history");
   await batch.getByRole("button", { name: "Undo", exact: true }).click();
-  await expect(toast(page)).toContainText("Put back 9 files.");
+  await expect(toast(page)).toContainText("Put back 5 files.");
   expect(await desktop(page)).toEqual(DESKTOP);
 });

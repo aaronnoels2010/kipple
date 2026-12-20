@@ -71,16 +71,16 @@ Two themes: **Eggshell** (light) and **Night coop** (dark). By default Kipple **
 | `--border-strong` | Input outlines, checkboxes (≥ 3:1) | `#8F8574` | `#7A705F` |
 | `--text` | Primary text | `#211C15` | `#F2ECDF` |
 | `--text-muted` | Secondary text | `#6A6052` | `#A69C8B` |
-| `--text-faint` | Placeholders, decorative only | `#9A907F` | `#756C5E` |
+| `--text-faint` | Tertiary text: section labels, line numbers (still ≥ 4.5:1) | `#706759` | `#918879` |
 | `--yolk` | **Brand accent**: primary buttons, selection, meter | `#F6B91A` | `#FFC53D` |
 | `--yolk-hover` | Primary hover | `#E8A90A` | `#FFD166` |
 | `--yolk-soft` | Selected rows, highlights | `#FDF0C8` | `#3A2F12` |
 | `--on-yolk` | Text on yolk | `#211C15` | `#1A150C` |
 | `--yolk-ink` | Accent as text/icon | `#8A5800` | `#FFC53D` |
 | `--comb` | **Destructive only** | `#C2372B` | `#FF7A6B` |
-| `--comb-soft` | Destructive tint, conflicts | `#FBE3DF` | `#3D1D19` |
+| `--comb-soft` | Destructive tint, conflicts | `#FCE8E4` | `#3D1D19` |
 | `--on-comb` | Text on comb | `#FFFFFF` | `#14120E` |
-| `--sage` / `--sage-soft` | Keep, success, space saved | `#2C7A4B` / `#DFF0E5` | `#62C48E` / `#16301F` |
+| `--sage` / `--sage-soft` | Keep, success, space saved | `#2C7A4B` / `#E4F2E9` | `#62C48E` / `#16301F` |
 | `--amber` / `--amber-soft` | Warning, stale, offline | `#955700` / `#FCEBD0` | `#F2A93B` / `#36270F` |
 | `--sky` / `--sky-soft` | Info, links, online-only | `#2F62C9` / `#E1EAFB` | `#7FAEFF` / `#17243D` |
 | `--focus` | Focus ring | `#2F62C9` | `#8DB6FF` |
@@ -114,17 +114,23 @@ Values are measured on `--bg` / `--surface-2`.
 |---|---|---|---|---|
 | Text | `#211C15` | 15.8 / 14.5 | `#F2ECDF` | 15.9 / 13.6 |
 | Text muted | `#6A6052` | 5.8 / 5.3 | `#A69C8B` | 6.9 / 5.9 |
+| Text faint | `#706759` | 5.2 / 4.8 | `#918879` | 5.3 / 4.6 |
 | Yolk ink | `#8A5800` | 5.6 / 5.2 | `#FFC53D` | 11.9 / 10.1 |
 | Comb | `#C2372B` | 5.1 / 4.6 | `#FF7A6B` | 7.3 / 6.3 |
 | Sage | `#2C7A4B` | 4.9 / 4.5 | `#62C48E` | 8.7 / 7.5 |
 | Amber | `#955700` | 5.4 / 4.9 | `#F2A93B` | 9.4 / 8.0 |
 | Sky | `#2F62C9` | 5.3 / 4.9 | `#7FAEFF` | 8.4 / 7.2 |
+| Comb on comb-soft (Rename's old part, problems) | | 4.6 | | 5.9 |
+| Sage on sage-soft | | 4.6 | | 6.6 |
+| Amber / Sky / Yolk ink on their tints | | 4.9 / 4.7 / 5.3 | | 7.2 / 6.9 / 8.3 |
 | Text on yolk | | 9.6 | | 11.5 |
 | Text on comb | white | 5.4 | ink | 7.3 |
 | Focus ring vs bg | | 5.3 | | 9.1 |
 | Border-strong vs surface (non-text, ≥ 3:1) | | 3.6 | | 3.6 |
 
-All text pairs pass **AA (≥ 4.5:1)**. `--text-faint` is for placeholders and decoration only. A **high-contrast theme** is planned for v1.
+All text pairs pass **AA (≥ 4.5:1)**, on `--surface` and `--sidebar` too. A **high-contrast theme** is planned for v1.
+
+**Re-verified in K-8.5** (December 2026), light and dark: `--text-faint` was `#9A907F` / `#756C5E` (2.7–3.6:1, so the sidebar's "LOCATIONS" heading failed axe) and is now `#706759` / `#918879`; it stays a step lighter than `--text-muted` but is real text now. `--comb-soft` (`#FBE3DF` → `#FCE8E4`) and `--sage-soft` (`#DFF0E5` → `#E4F2E9`) were lightened a little in light so comb and sage text on them reach 4.5:1 (they were 4.4). `src/styles/tokens.test.ts` computes every pair in this table from `tokens.css`, so a token change that drops below AA (or below 3:1 for the focus ring and strong borders) fails `pnpm test`; the e2e suite runs axe `color-contrast` on every screen.
 
 ---
 
@@ -290,7 +296,7 @@ The mockups in `design.html` cover **Overview**, **Cleanup** and **Rename**. The
 ## 11. Accessibility
 
 - **WCAG 2.2 AA** for both themes (see §3.3). The high-contrast theme comes in v1.
-- **Focus:** a 2 px `--focus` ring with 2 px offset on every interactive element. It is never removed.
+- **Focus:** a 2 px `--focus` ring with 2 px offset on every interactive element. It is never removed. A dialog gives the focus back to what opened it (or the screen's title if that is gone), and when a control the focus is on goes away the focus moves to its natural successor, never to the page. "Skip to content" is the first Tab stop.
 - **Keyboard-first** (shown in the cheat-sheet, `?`):
 
 | Keys | Action |

@@ -114,6 +114,9 @@ pub struct EntryRow {
 /// How many entries of a batch are in each state.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EntryCounts {
+    /// The batch's files: its operations, less the folders made or removed on the way
+    /// (`OpKind::is_folder_step`).
+    pub files: u64,
     pub pending: u64,
     pub done: u64,
     pub failed: u64,
@@ -353,16 +356,31 @@ impl StateDb {
             }
         };
         let filter = one_of("source_kind", kinds.len()) + &one_of("status", statuses.len());
-        // Counted by operation: the first step of a case-only rename isn't one of its own.
-        let counted = |status: &str| {
+        // Counted by file: the first step of a case-only rename isn't one of its own, and a
+        // folder made or removed for the others isn't one of the user's files.
+        let folder_steps = OpKind::ALL
+            .iter()
+            .filter(|k| k.is_folder_step())
+            .map(|k| format!("'{}'", k.code()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let counted = |status: Option<&str>| {
+            let status = status.map_or(String::new(), |s| format!(" AND e.status = '{s}'"));
             format!(
                 "(SELECT COUNT(*) FROM journal_entry e WHERE e.batch_id = batch.id \
-                 AND e.step <> 'to_temp' AND e.status = '{status}')"
+                 AND e.step <> 'to_temp' AND e.op_kind NOT IN ({folder_steps}){status})"
             )
         };
-        let counts = ["pending", "done", "failed", "skipped", "unknown"]
-            .map(counted)
-            .join(", ");
+        let counts = [
+            None,
+            Some("pending"),
+            Some("done"),
+            Some("failed"),
+            Some("skipped"),
+            Some("unknown"),
+        ]
+        .map(counted)
+        .join(", ");
         let sql = format!(
             "SELECT {BATCH_COLUMNS}, {counts} \
              FROM batch WHERE id < ?{filter} ORDER BY id DESC LIMIT ?"
@@ -376,11 +394,12 @@ impl StateDb {
             Ok(BatchSummary {
                 batch: batch_row(row)?,
                 counts: EntryCounts {
-                    pending: count(row, 12)?,
-                    done: count(row, 13)?,
-                    failed: count(row, 14)?,
-                    skipped: count(row, 15)?,
-                    unknown: count(row, 16)?,
+                    files: count(row, 12)?,
+                    pending: count(row, 13)?,
+                    done: count(row, 14)?,
+                    failed: count(row, 15)?,
+                    skipped: count(row, 16)?,
+                    unknown: count(row, 17)?,
                 },
             })
         })?;

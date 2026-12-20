@@ -89,6 +89,32 @@ describe("Tidy screen", () => {
     expect(screen.getByText(/1 hidden file/)).toBeDefined();
   });
 
+  it("makes the presets one Tab stop that the arrow keys move through, choosing as they go", async () => {
+    const calls = backend();
+    renderTidy();
+    const radios = await screen.findAllByRole("radio");
+    expect(radios.map((r) => r.tabIndex)).toEqual([0, -1, -1]);
+    radios[0]!.focus();
+    fireEvent.keyDown(radios[0]!, { key: "ArrowRight" });
+    expect(radios[1]).toHaveFocus();
+    await waitFor(() => expect(radios[1]).toHaveAttribute("aria-checked", "true"));
+    expect(radios.map((r) => r.tabIndex)).toEqual([-1, 0, -1]);
+    expect(called(calls, "plans_tidy").at(-1)).toMatchObject({ preset: "archive_by_date" });
+    fireEvent.keyDown(radios[1]!, { key: "End" });
+    await waitFor(() => expect(radios[2]).toHaveAttribute("aria-checked", "true"));
+    expect(radios[2]).toHaveFocus();
+  });
+
+  it("puts the focus on Tidy again once the Move button it was on is gone", async () => {
+    backend();
+    renderTidy();
+    fireEvent.click(await screen.findByRole("radio", { name: /Archive by year and month/ }));
+    const move = await screen.findByRole("button", { name: "Move 2 files" });
+    move.focus();
+    fireEvent.click(move);
+    expect(await screen.findByRole("button", { name: "Tidy again" })).toHaveFocus();
+  });
+
   it("walks the tree with the arrow keys and closes and opens a folder", async () => {
     backend();
     renderTidy();

@@ -17,6 +17,34 @@ function block(css: string, selector: string): Map<string, string> {
   return new Map([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.trim()]));
 }
 
+/** WCAG 2.2 relative luminance of `#RRGGBB`. */
+function luminance(hex: string): number {
+  const [r, g, b] = [1, 3, 5].map((i) => {
+    const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi! + 0.05) / (lo! + 0.05);
+}
+
+/** Text tokens on the backgrounds they sit on (DESIGN.md §3.3): each must reach AA, 4.5:1. */
+const TEXT_PAIRS: [string, string[]][] = [
+  ["--text", ["--bg", "--surface", "--surface-2", "--sidebar"]],
+  ["--text-muted", ["--bg", "--surface", "--surface-2", "--sidebar"]],
+  ["--text-faint", ["--bg", "--surface", "--surface-2", "--sidebar"]],
+  ["--yolk-ink", ["--bg", "--surface", "--surface-2", "--yolk-soft"]],
+  ["--comb", ["--bg", "--surface", "--surface-2", "--comb-soft"]],
+  ["--sage", ["--bg", "--surface", "--surface-2", "--sage-soft"]],
+  ["--amber", ["--bg", "--surface", "--surface-2", "--amber-soft"]],
+  ["--sky", ["--bg", "--surface", "--surface-2", "--sky-soft"]],
+  ["--on-yolk", ["--yolk"]],
+  ["--on-comb", ["--comb"]],
+];
+
 describe("design tokens", () => {
   const light = block(tokensCss, ":root");
   const dark = block(tokensCss, ':root[data-theme="dark"]');
@@ -35,6 +63,28 @@ describe("design tokens", () => {
     const used = [...appCss.matchAll(/var\((--[\w-]+)\)/g)].map((m) => m[1]!);
     expect(used.length).toBeGreaterThan(10);
     expect(used.filter((t) => !light.has(t))).toEqual([]);
+  });
+
+  it.each([
+    ["light", light],
+    ["dark", dark],
+  ])("text tokens reach WCAG AA (4.5:1) on their backgrounds in %s", (_, theme) => {
+    const failing = TEXT_PAIRS.flatMap(([fg, bgs]) =>
+      bgs
+        .map((bg) => ({ pair: `${fg} on ${bg}`, ratio: contrast(theme.get(fg)!, theme.get(bg)!) }))
+        .filter((p) => p.ratio < 4.5),
+    );
+    expect(failing).toEqual([]);
+  });
+
+  it.each([
+    ["light", light],
+    ["dark", dark],
+  ])("the focus ring and strong borders reach 3:1 (non-text) in %s", (_, theme) => {
+    for (const bg of ["--bg", "--surface", "--surface-2"]) {
+      expect(contrast(theme.get("--focus")!, theme.get(bg)!)).toBeGreaterThanOrEqual(3);
+      expect(contrast(theme.get("--border-strong")!, theme.get(bg)!)).toBeGreaterThanOrEqual(3);
+    }
   });
 
   it("never uses raw colours outside tokens.css", () => {

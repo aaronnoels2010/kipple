@@ -240,6 +240,25 @@ describe("App shell", () => {
     expect(calls).toEqual([{ preference: "dark" }]);
   });
 
+  it("chooses the theme with the arrow keys, as a radio group does", async () => {
+    const calls: unknown[] = [];
+    mockBackend((cmd, args) => {
+      if (cmd !== "set_theme_preference") return BACKEND[cmd];
+      calls.push(args);
+      return { preference: "dark", effective: "dark" };
+    });
+    await renderApp();
+    press("7", { ctrlKey: true });
+    const theme = screen.getByRole("radiogroup", { name: "Theme" });
+    const system = within(theme).getByRole("radio", { name: "System" });
+    await waitFor(() => expect(system).toBeChecked());
+    system.focus();
+    fireEvent.keyDown(system, { key: "ArrowLeft" });
+    // Radix moves the focus on a timer.
+    await waitFor(() => expect(within(theme).getByRole("radio", { name: "Dark" })).toHaveFocus());
+    await waitFor(() => expect(calls).toEqual([{ preference: "dark" }]));
+  });
+
   it("shows the version reported by the backend in Settings", async () => {
     const calls = mockBackend();
     await renderApp();

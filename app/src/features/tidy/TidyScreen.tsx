@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useId, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { EmptyState } from "../../components/EmptyState";
+import { rescueFocus } from "../../components/focus";
 import { locationName } from "../browse/format";
 import { useLocations } from "../browse/useLocations";
 import { PRESETS, type PresetInfo, SKIP_KEYS } from "./model";
@@ -22,6 +23,11 @@ export function TidyScreen() {
   const [preset, setPreset] = useState<PresetInfo["id"] | null>(null);
   const [chosen, setChosen] = useState<number | null>(null);
   const labelId = useId();
+  const presetsRef = useRef<HTMLDivElement>(null);
+  // Back to the presets (the one Tab stop of the group) when a discard took the focused button away.
+  useEffect(() => {
+    if (phase.kind === "idle" || phase.kind === "failed") rescueFocus(presetsRef.current?.querySelector<HTMLElement>('[tabindex="0"]'));
+  }, [phase.kind]);
 
   if (!locations.data) return null;
   const usable = locations.data.filter((l) => l.enabled && l.online);
@@ -45,6 +51,19 @@ export function TidyScreen() {
     setPreset(id);
     setChosen(location);
     if (location !== null) void preview(id, location);
+  };
+  // A radio group (WAI-ARIA APG): one Tab stop, the arrows move to and choose the next preset.
+  const current = preset ?? PRESETS[0]?.id;
+  const onPresetKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+    const at = PRESETS.findIndex((p) => p.id === current);
+    const to = e.key === "Home" ? 0 : e.key === "End" ? PRESETS.length - 1 : step === undefined ? null : (at + step + PRESETS.length) % PRESETS.length;
+    if (to === null) return;
+    e.preventDefault();
+    const next = PRESETS[to];
+    if (busy || !next) return;
+    presetsRef.current?.querySelectorAll<HTMLElement>('[role="radio"]')[to]?.focus();
+    run(next.id, chosen);
   };
 
   return (
@@ -70,7 +89,12 @@ export function TidyScreen() {
           ))}
         </select>
       </div>
-      <div role="radiogroup" aria-label={intl.formatMessage({ id: "tidy.presets" })} className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(220px,1fr))]">
+      <div
+        ref={presetsRef}
+        role="radiogroup"
+        aria-label={intl.formatMessage({ id: "tidy.presets" })}
+        onKeyDown={onPresetKey}
+        className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(220px,1fr))]">
         {PRESETS.map(({ id, icon: Icon, title, body }) => {
           const selected = preset === id;
           return (
@@ -79,9 +103,11 @@ export function TidyScreen() {
               type="button"
               role="radio"
               aria-checked={selected}
-              disabled={busy}
-              onClick={() => run(id, chosen)}
-              className={`grid gap-1 rounded-lg border p-4 text-start shadow-1 transition-colors disabled:opacity-60 ${
+              tabIndex={id === current ? 0 : -1}
+              // Not `disabled`: that would take the focus away while the preview is made.
+              aria-disabled={busy}
+              onClick={() => busy || run(id, chosen)}
+              className={`grid gap-1 rounded-lg border p-4 text-start shadow-1 transition-colors aria-disabled:opacity-60 ${
                 selected ? "border-yolk bg-surface" : "border-border bg-surface hover:bg-surface-2"
               }`}
             >
@@ -117,27 +143,32 @@ function Result({ phase, onApply, onDiscard }: { phase: TidyPhase; onApply: (con
           <FormattedMessage id={phase.error.id} values={phase.error.values} />
         </p>
       );
-    case "done": {
-      const { report } = phase;
-      const clean = report.status === "completed";
-      return (
-        <div className="flex flex-wrap items-center gap-3">
-          <p role="status" className="rounded-md bg-surface-2 px-3 py-2">
-            <FormattedMessage
-              id={clean ? "tidy.done" : "tidy.partial"}
-              values={{ done: report.done ?? 0, skipped: report.skipped ?? 0, failed: report.failed ?? 0 }}
-            />
-          </p>
-          <button type="button" onClick={onDiscard} className={SECONDARY}>
-            <FormattedMessage id="tidy.again" />
-          </button>
-        </div>
-      );
-    }
+    case "done":
+      return <Done report={phase.report} onDiscard={onDiscard} />;
     case "ready":
     case "applying":
       return <Preview phase={phase} onApply={onApply} onDiscard={onDiscard} />;
   }
+}
+
+function Done({ report, onDiscard }: { report: Extract<TidyPhase, { kind: "done" }>["report"]; onDiscard: () => void }) {
+  const again = useRef<HTMLButtonElement>(null);
+  // The Move button that had the focus is gone.
+  useEffect(() => rescueFocus(again.current), []);
+  const clean = report.status === "completed";
+  return (
+    <div className="flex flex-wrap items-center gap-3">
+      <p role="status" className="rounded-md bg-surface-2 px-3 py-2">
+        <FormattedMessage
+          id={clean ? "tidy.done" : "tidy.partial"}
+          values={{ done: report.done ?? 0, skipped: report.skipped ?? 0, failed: report.failed ?? 0 }}
+        />
+      </p>
+      <button ref={again} type="button" onClick={onDiscard} className={SECONDARY}>
+        <FormattedMessage id="tidy.again" />
+      </button>
+    </div>
+  );
 }
 
 function Preview({
