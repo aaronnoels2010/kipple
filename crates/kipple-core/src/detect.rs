@@ -609,7 +609,8 @@ impl KeepRule {
 pub struct DupCopy {
     pub item: ItemId,
     pub path: PathBuf,
-    /// Created time, or the modified time where the volume has none.
+    /// The earlier of the created and modified times (the modified time where the volume has no
+    /// created time).
     pub born: Timestamp,
     /// Lies inside a Location that is the user's Documents folder.
     pub in_documents: bool,

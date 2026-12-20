@@ -203,13 +203,20 @@ pub fn keep_for_group(
         .filter_map(|item| {
             Some(DupCopy {
                 item: item.id?,
-                born: item.created.unwrap_or(item.content.modified),
+                born: born(item.created, item.content.modified),
                 in_documents: documents.contains(&item.location),
                 path: item.identity.path,
             })
         })
         .collect();
     Ok(suggest_keep(&copies, rule))
+}
+
+/// When a copy's content first existed: the earlier of its created and modified times. A copy
+/// keeps its source's modified time but gets a new created time; and Linux keeps the created time
+/// even when the modified time is set before it (macOS moves it back).
+fn born(created: Option<Timestamp>, modified: Timestamp) -> Timestamp {
+    created.map_or(modified, |c| c.min(modified))
 }
 
 /// The marks, with each folder mark's folder found where it is now (a folder moved since it was
@@ -480,7 +487,7 @@ impl Run<'_> {
             .map(|((item, in_documents), _)| DupCopy {
                 item: item.id.expect("a stored Item has an ID"),
                 path: item.identity.path.clone(),
-                born: item.created.unwrap_or(item.content.modified),
+                born: born(item.created, item.content.modified),
                 in_documents: *in_documents,
             })
             .collect();

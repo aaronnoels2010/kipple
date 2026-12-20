@@ -163,8 +163,12 @@ pub fn file(path: &Path, content: impl AsRef<[u8]>) {
 /// Sets the modified time of `path` to `days` days ago.
 pub fn age(path: &Path, days: u64) {
     let when = SystemTime::now() - Duration::from_secs(days * 86_400);
-    fs::OpenOptions::new()
-        .write(true)
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    // Windows opens a folder only with FILE_FLAG_BACKUP_SEMANTICS.
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0200_0000);
+    options
         .open(path)
         .or_else(|_| fs::File::open(path))
         .unwrap()
