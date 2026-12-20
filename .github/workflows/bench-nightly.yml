@@ -10,6 +10,12 @@ name: Nightly benchmark
 on:
   schedule:
     - cron: "23 3 * * *" # 03:23 UTC, off the hour (scheduled runs queue up on the hour)
+  # Until this file is on main (schedule and dispatch only work there), a change to it on mvp
+  # runs the default 100k benchmark plus idle memory, to fill the Windows and Linux numbers.
+  push:
+    branches: [mvp]
+    paths:
+      - .github/workflows/bench-nightly.yml
   workflow_dispatch:
     inputs:
       files:
@@ -82,7 +88,7 @@ jobs:
   # memory target. By hand only: it builds the whole app on three runners.
   idle-memory:
     name: Idle memory (${{ matrix.key }})
-    if: github.event_name == 'workflow_dispatch' && inputs.idle_memory
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.idle_memory)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:

@@ -1,9 +1,15 @@
 # Spike S5 (K-3.5): which video codecs does WebKitGTK play on Linux?
-# Manual only: Actions → "Spike S5 · WebKitGTK codecs" → Run workflow.
+# Manual: Actions → "Spike S5 · WebKitGTK codecs" → Run workflow (once this file is on main).
+# Also runs when the probe or this file changes on mvp, so the spike can run before main has it.
 name: Spike S5 · WebKitGTK codecs
 
 on:
   workflow_dispatch:
+  push:
+    branches: [mvp]
+    paths:
+      - .github/workflows/spike-webkitgtk-codecs.yml
+      - spikes/s5-webkitgtk-codecs/**
 
 permissions:
   contents: read
