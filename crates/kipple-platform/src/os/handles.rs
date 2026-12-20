@@ -61,15 +61,21 @@ pub fn path_of_open_file(file: &File) -> io::Result<PathBuf> {
                 buf.resize(len, 0);
                 continue;
             }
-            let path = std::ffi::OsString::from_wide(&buf[..len]);
-            let text = path.to_string_lossy();
-            return Ok(if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-                PathBuf::from(format!(r"\\{rest}"))
-            } else if let Some(rest) = text.strip_prefix(r"\\?\") {
-                PathBuf::from(rest)
+            // `\\?\` off as UTF-16, not through a lossy string: a name that isn't valid UTF-16
+            // must stay the name it is.
+            let wide = &buf[..len];
+            let units = |text: &str| text.encode_utf16().collect::<Vec<u16>>();
+            let plain: Vec<u16> = if let Some(rest) = wide.strip_prefix(&units(r"\\?\UNC\")[..]) {
+                units(r"\\")
+                    .into_iter()
+                    .chain(rest.iter().copied())
+                    .collect()
             } else {
-                PathBuf::from(path)
-            });
+                wide.strip_prefix(&units(r"\\?\")[..])
+                    .unwrap_or(wide)
+                    .to_vec()
+            };
+            return Ok(std::ffi::OsString::from_wide(&plain).into());
         }
     }
 }
