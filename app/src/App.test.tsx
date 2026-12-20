@@ -17,6 +17,8 @@ const BACKEND: Record<string, unknown> = {
   items_search: { items: [], next: null },
   history_list: { batches: [], next: null },
   recovery_list: [],
+  candidates_summary: { detectors: [], count: 0, reclaim_bytes: 0 },
+  detectors_status: { phase: "idle", done: 0, total: null },
 };
 
 type Handler = (cmd: string, args: unknown) => unknown;
@@ -83,7 +85,8 @@ describe("App shell", () => {
     expect(pageTitle()).toHaveTextContent("Cleanup");
     expect(within(sidebar()).getByRole("button", { name: "Cleanup" })).toHaveAttribute("aria-current", "page");
     expect(within(sidebar()).getByRole("button", { name: "Overview" })).not.toHaveAttribute("aria-current");
-    expect(screen.getByRole("heading", { level: 2, name: "Not a speck of kipple." })).toBeInTheDocument();
+    // Cleanup asks the backend first.
+    expect(await screen.findByRole("heading", { level: 2, name: "Not a speck of kipple." })).toBeInTheDocument();
     expect(screen.getByRole("main").querySelector('svg[data-state="happy"]')).not.toBeNull();
   });
 
@@ -92,7 +95,7 @@ describe("App shell", () => {
     await renderApp();
     for (const name of ["Overview", "Browse", "Cleanup", "Rename", "Tidy", "History"]) {
       fireEvent.click(within(sidebar()).getByRole("button", { name }));
-      // Browse asks the backend first.
+      // Browse and Cleanup ask the backend first.
       await waitFor(() => expect(screen.getByRole("main").querySelector("svg[data-state]"), name).not.toBeNull());
     }
     fireEvent.click(within(sidebar()).getByRole("button", { name: "Settings" }));
@@ -199,7 +202,7 @@ describe("App shell", () => {
     await renderApp();
     expect(await within(sidebar()).findByRole("button", { name: "Overzicht" })).toBeInTheDocument();
     fireEvent.click(within(sidebar()).getByRole("button", { name: "Opruimen" }));
-    expect(screen.getByRole("heading", { level: 2, name: "Geen spatje kipple." })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Geen spatje kipple." })).toBeInTheDocument();
   });
 
   it("changes the theme from Settings", async () => {

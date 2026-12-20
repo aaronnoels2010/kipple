@@ -506,6 +506,7 @@ The safety foundation. **This slice gets the most thorough tests.**
     - The **dry-run dialog** shows a per-detector summary.
     - The **Trash reminder** appears after applying.
     - Placeholder rows are disabled.
+  - **Notes:** `app/src/features/cleanup`. Chips across the top (DESIGN.md §7; `design.html` draws a side list) filter by detector, "All" first; a selection spans chips, so the dry run (the shared `PlanDialog`, with a `details` slot) has a line per detector from the selected rows minus what the plan left out. Keep pins the selection (`marks_set pinned`), the preview's Never suggest marks the file; Delete/Backspace in the list opens the dry run. After applying, the K-4.10 toast with Undo (and its skipped banner for what was left out), then the reminder (`TrashReminder`): what went and that the space comes back once the Trash is emptied. The status line follows `DetectorsProgress`. Shortcuts K/P and the overlay preview below 1100 px are not done.
 - [ ] **K-5.8 Duplicate resolver UI** · M
   - **Done when:** copies are shown side by side with a Keep marker, the keep rule can be selected, and bulk resolve works across groups.
 - [ ] **K-5.9 Stats** · S

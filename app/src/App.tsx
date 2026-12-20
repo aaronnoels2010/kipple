@@ -6,6 +6,7 @@ import { FormattedMessage } from "react-intl";
 import { EmptyState } from "./components/EmptyState";
 import { BrowseProvider, useBrowseState } from "./features/browse/BrowseProvider";
 import { BrowseScreen } from "./features/browse/BrowseScreen";
+import { CleanupScreen } from "./features/cleanup/CleanupScreen";
 import { MoveProvider } from "./features/move/MoveProvider";
 import { Onboarding } from "./features/onboarding/Onboarding";
 import { useOnboardingStep } from "./features/onboarding/useOnboarding";
@@ -117,6 +118,8 @@ function Shell({ start }: { start: SectionId }) {
             />
           ) : nav.section === "rename" ? (
             <RenameScreen itemIds={renameIds} />
+          ) : nav.section === "cleanup" ? (
+            <CleanupScreen />
           ) : nav.section === "tidy" ? (
             <TidyScreen />
           ) : nav.section === "history" ? (
