@@ -293,7 +293,8 @@ mod tests {
         let text = "&".repeat(4_000_000);
         let started = std::time::Instant::now();
         assert_eq!(unescape_xml(&text), text);
-        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // Linear is under a second; quadratic would take hours. The slack is for a busy CI machine.
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
         assert_eq!(unescape_xml("é&é;é &amp;"), "é&é;é &");
     }
 
