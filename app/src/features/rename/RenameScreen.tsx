@@ -83,6 +83,7 @@ export function RenameScreen({ itemIds }: { itemIds: number[] }) {
           <label className="flex items-center gap-2 text-[13px] font-semibold text-muted">
             <Plus size={15} strokeWidth={1.9} aria-hidden="true" />
             <select
+              aria-label={intl.formatMessage({ id: "rename.steps.add" })}
               className="h-[32px] rounded-md border border-border bg-surface px-2 font-normal text-text"
               value=""
               onChange={(e) => {

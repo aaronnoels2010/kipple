@@ -117,3 +117,96 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Trash and restore on APFS, HFS+, ExFAT and FAT32 images
         run: cargo test -p kipple-platform --test trash_images --locked -- --ignored --test-threads 1
+
+  # K-8.7: the UI end to end with Playwright, the Tauri IPC replaced by the in-memory fake in
+  # app/e2e/fake (only in the `e2e` Vite mode; the build proves the release bundle has none).
+  # WebKit is the engine of the macOS and Linux app; Chromium stands in for WebView2.
+  e2e:
+    name: E2E (Playwright)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Chromium and WebKit, with their system libraries
+        run: pnpm -C app exec playwright install --with-deps chromium webkit
+      - name: Playwright (axe violations are listed, not failed, until K-8.5)
+        run: pnpm -C app e2e
+      - name: Report and traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwright-report
+          path: |
+            app/playwright-report
+            app/test-results
+          retention-days: 7
+
+  # K-8.7: the real app through WebDriver (tauri-driver): the debug build starts and its main
+  # window shows the onboarding welcome or Overview. Linux drives WebKitGTK (WebKitWebDriver),
+  # Windows drives WebView2 (msedgedriver of the same version); macOS has no WebDriver for WKWebView.
+  tauri-driver:
+    name: tauri-driver smoke (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: WebKitGTK, its WebDriver and a virtual display (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev webkit2gtk-driver xvfb
+      - name: Install pinned Rust toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Build the debug app (frontend included)
+        run: pnpm -C app tauri build --debug --no-bundle
+      - name: tauri-driver
+        # Outside the repo: rust-toolchain.toml would pick the toolchain for the install.
+        working-directory: ${{ runner.temp }}
+        run: cargo install tauri-driver --version 2.2.0 --locked
+      - name: msedgedriver for the installed WebView2 (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $version = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv
+          Write-Output "WebView2 $version"
+          Invoke-WebRequest "https://msedgedriver.microsoft.com/$version/edgedriver_win64.zip" -OutFile "$env:RUNNER_TEMP\edgedriver.zip"
+          Expand-Archive "$env:RUNNER_TEMP\edgedriver.zip" -DestinationPath "$env:RUNNER_TEMP\edgedriver"
+          "NATIVE_DRIVER=$env:RUNNER_TEMP\edgedriver\msedgedriver.exe" >> $env:GITHUB_ENV
+      - name: Smoke test
+        run: |
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a sh -c 'tauri-driver --native-driver /usr/bin/WebKitWebDriver & node app/e2e/smoke/tauri-driver.mjs target/debug/kipple tauri-driver-smoke.png'
+          else
+            tauri-driver --native-driver "$NATIVE_DRIVER" &
+            node app/e2e/smoke/tauri-driver.mjs target/debug/kipple.exe tauri-driver-smoke.png
+          fi
+      - name: Screenshot
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: tauri-driver-smoke-${{ matrix.os }}
+          path: tauri-driver-smoke.png
+          if-no-files-found: ignore
+          retention-days: 7
