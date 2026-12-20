@@ -167,7 +167,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev webkit2gtk-driver xvfb
+          sudo apt-get install -y -qq libwebkit2gtk-4.1-dev xvfb
+          # WebKitWebDriver is in webkitgtk-webdriver from Ubuntu 26.04 on, webkit2gtk-driver before.
+          sudo apt-get install -y -qq webkitgtk-webdriver || sudo apt-get install -y -qq webkit2gtk-driver
+          echo "NATIVE_DRIVER=$(command -v WebKitWebDriver)" >> "$GITHUB_ENV"
       - name: Install pinned Rust toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -196,17 +199,30 @@ jobs:
           "NATIVE_DRIVER=$env:RUNNER_TEMP\edgedriver\msedgedriver.exe" >> $env:GITHUB_ENV
       - name: Smoke test
         run: |
+          mkdir -p tauri-driver-diagnostics
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a sh -c 'tauri-driver --native-driver /usr/bin/WebKitWebDriver & node app/e2e/smoke/tauri-driver.mjs target/debug/kipple tauri-driver-smoke.png'
+            xvfb-run -a sh -c "tauri-driver --native-driver '$NATIVE_DRIVER' & node app/e2e/smoke/tauri-driver.mjs target/debug/kipple tauri-driver-smoke.png"
           else
+            # tauri-driver starts msedgedriver without a log. Start a verbose one on the native
+            # port (4445) first: the one tauri-driver starts then can't bind and exits ("port not
+            # available"), and tauri-driver forwards every request to the logged one. Same
+            # environment as tauri-driver gives its own.
+            # Windows-style paths (D:/a/...): msedgedriver and node are not MSYS programs.
+            NATIVE_DRIVER_LOG="$(cygpath -m "$PWD")/tauri-driver-diagnostics/msedgedriver.log"
+            export NATIVE_DRIVER_LOG
+            TAURI_AUTOMATION=true TAURI_WEBVIEW_AUTOMATION=true \
+              "$(cygpath -u "$NATIVE_DRIVER")" --port=4445 --verbose --log-path="$NATIVE_DRIVER_LOG" &
+            for _ in $(seq 60); do curl -sf http://127.0.0.1:4445/status > /dev/null && break; sleep 1; done
             tauri-driver --native-driver "$NATIVE_DRIVER" &
             node app/e2e/smoke/tauri-driver.mjs target/debug/kipple.exe tauri-driver-smoke.png
           fi
-      - name: Screenshot
+      - name: Screenshot and diagnostics
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tauri-driver-smoke-${{ matrix.os }}
-          path: tauri-driver-smoke.png
+          path: |
+            tauri-driver-smoke.png
+            tauri-driver-diagnostics
           if-no-files-found: ignore
           retention-days: 7
