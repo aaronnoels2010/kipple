@@ -112,11 +112,15 @@ pub enum ErrorCode {
     NotEmpty,
     /// A path outside the online Locations or a protected one (Validator).
     Protected,
-    Placeholder,
     /// The Trash took the item but couldn't say where: it can't be restored by Kipple.
     TrashLocationUnknown,
     /// An earlier step of the same operation failed.
     PreviousStepFailed,
+    /// The app stopped before this step ran, and the batch was rolled back instead of resumed.
+    Interrupted,
+    /// The app stopped during this step, and the file system no longer says what came of it
+    /// (the file is at none of the places the step knows). Never guessed (ADR-0002).
+    OutcomeUnknown,
     /// Anything else the OS said (the OS error code is not kept: it names no file, but it also
     /// helps nobody).
     Io,
@@ -137,9 +141,10 @@ impl ErrorCode {
         Self::Conflict,
         Self::NotEmpty,
         Self::Protected,
-        Self::Placeholder,
         Self::TrashLocationUnknown,
         Self::PreviousStepFailed,
+        Self::Interrupted,
+        Self::OutcomeUnknown,
         Self::Io,
     ];
 
@@ -159,9 +164,10 @@ impl ErrorCode {
             Self::Conflict => "conflict",
             Self::NotEmpty => "not_empty",
             Self::Protected => "protected",
-            Self::Placeholder => "placeholder",
             Self::TrashLocationUnknown => "trash_location_unknown",
             Self::PreviousStepFailed => "previous_step_failed",
+            Self::Interrupted => "interrupted",
+            Self::OutcomeUnknown => "outcome_unknown",
             Self::Io => "io",
         }
     }

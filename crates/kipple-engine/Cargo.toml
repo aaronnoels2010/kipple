@@ -34,6 +34,8 @@ blake3 = "=1.8.9"
 libc = "=0.2.191"
 
 [dev-dependencies]
+# The in-memory Trash.
+kipple-platform = { path = "../kipple-platform", features = ["fakes"] }
 proptest = "=1.12.0"
 # Tests compute the full hash they expect the hash passes to store.
 blake3 = "=1.8.9"

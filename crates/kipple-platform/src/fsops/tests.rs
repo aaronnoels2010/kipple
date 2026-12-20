@@ -138,7 +138,7 @@ fn only_an_empty_folder_is_removed() {
 }
 
 #[test]
-fn permanent_removal_takes_files_and_folders_and_never_follows_a_link() {
+fn permanent_removal_takes_files_and_empty_folders_and_never_follows_a_link() {
     let tmp = dir();
     let (file, folder, target) = (
         tmp.path().join("f"),
@@ -149,6 +149,11 @@ fn permanent_removal_takes_files_and_folders_and_never_follows_a_link() {
     fs::create_dir_all(folder.join("inner")).unwrap();
     fs::write(folder.join("inner").join("y"), "y").unwrap();
     NativeFileOps.remove_permanently(&file).unwrap();
+    // Not a folder with something in it: that was added or left after the review.
+    assert!(NativeFileOps.remove_permanently(&folder).is_err());
+    assert!(folder.join("inner").join("y").exists());
+    fs::remove_file(folder.join("inner").join("y")).unwrap();
+    fs::remove_dir(folder.join("inner")).unwrap();
     NativeFileOps.remove_permanently(&folder).unwrap();
     assert!(!file.exists() && !folder.exists());
     #[cfg(unix)]
@@ -208,4 +213,31 @@ fn a_rename_changes_the_ctime_but_not_the_file_id() {
     assert_eq!(before.file_id, after.file_id);
     assert_eq!(before.modified, after.modified);
     assert_eq!(before.size, after.size);
+}
+
+#[test]
+fn a_folder_can_be_synced_and_a_missing_one_says_so() {
+    let tmp = dir();
+    NativeFileOps.sync_dir(tmp.path()).unwrap();
+    if cfg!(unix) {
+        let gone = tmp.path().join("gone");
+        assert_eq!(
+            NativeFileOps.sync_dir(&gone).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+    }
+}
+
+#[test]
+fn dots_are_resolved_in_the_text_like_win32_does() {
+    use std::path::{Path, PathBuf};
+    let clean = |p: &str| super::without_dots(Path::new(p));
+    assert_eq!(
+        clean("/r/real/../real/f.txt"),
+        PathBuf::from("/r/real/f.txt")
+    );
+    assert_eq!(clean("/r/./a/./b"), PathBuf::from("/r/a/b"));
+    assert_eq!(clean("/../a"), PathBuf::from("/a"));
+    assert_eq!(clean("/a/b/../../.."), PathBuf::from("/"));
+    assert_eq!(clean("a/../../b"), PathBuf::from("../b"));
 }

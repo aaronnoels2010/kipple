@@ -19,10 +19,12 @@ use windows_sys::Win32::Foundation::{
     ERROR_NOT_SUPPORTED, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_REPARSE_POINT,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_GENERIC_READ, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdBothDirectoryInfo, GetDriveTypeW,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileBasicInfo,
+    FileIdBothDirectoryInfo, GetDriveTypeW, GetFileInformationByHandle,
     GetFileInformationByHandleEx, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
     GetVolumePathNameW, OPEN_EXISTING,
 };
@@ -491,6 +493,73 @@ fn is_placeholder_attributes(attributes: u32) -> bool {
             | FILE_ATTRIBUTE_RECALL_ON_OPEN
             | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)
         != 0
+}
+
+/// What is at `path`, without listing its folder: the same facts [`list_by_handle`] gives (the
+/// file ID is the 64-bit index both calls report). A link is reported, not followed. Errors
+/// other than "not found" are the caller's to retry with a listing.
+pub(crate) fn stat_path(path: &Path) -> io::Result<DirEntry> {
+    let name = path.file_name().unwrap_or_default().to_owned();
+    let wide_path = verbatim(path);
+    // SAFETY: `wide_path` is NUL-terminated and outlives the call; no data access is asked for.
+    let handle = unsafe {
+        CreateFileW(
+            wide_path.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let handle = Handle(handle);
+    // SAFETY: plain-data structs of integers, for which all-zero is a valid value.
+    let mut basic: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let mut tag: FILE_ATTRIBUTE_TAG_INFO = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: an open handle and out-structs of the sizes passed.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            handle.0,
+            FileBasicInfo,
+            (&raw mut basic).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        ) != 0
+            && GetFileInformationByHandleEx(
+                handle.0,
+                FileAttributeTagInfo,
+                (&raw mut tag).cast(),
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            ) != 0
+            && GetFileInformationByHandle(handle.0, &raw mut info) != 0
+    };
+    if !ok {
+        return Err(io::Error::last_os_error());
+    }
+    let kind = kind_of(basic.FileAttributes, tag.ReparseTag);
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok(DirEntry {
+        name,
+        kind,
+        size: if kind == EntryKind::Dir {
+            0
+        } else {
+            (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow)
+        },
+        modified: filetime(basic.LastWriteTime),
+        changed: Some(filetime(basic.ChangeTime)),
+        created: Some(filetime(basic.CreationTime)),
+        file_id: Some(FileId(u128::from(index))),
+        hidden: basic.FileAttributes & FILE_ATTRIBUTE_HIDDEN != 0,
+        placeholder: is_placeholder_attributes(basic.FileAttributes),
+        mount_point: false,
+    })
 }
 
 /// `None` where the filesystem doesn't support the bulk call: then use [`list_plain`].

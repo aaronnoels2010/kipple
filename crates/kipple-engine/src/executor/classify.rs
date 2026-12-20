@@ -132,6 +132,16 @@ pub fn from_issue(issue: &Issue) -> Option<ErrorInfo> {
     })
 }
 
+/// Why an operation is skipped, from the blocking Issues found for it: the first one with a
+/// code of its own. A blocking Issue with none (one added to the Validator without a code here)
+/// still stops the operation, as a conflict: never run it for lack of a name for the reason.
+pub fn skip_reason(blocking: &[&Issue]) -> Option<ErrorInfo> {
+    blocking
+        .iter()
+        .find_map(|issue| from_issue(issue))
+        .or_else(|| (!blocking.is_empty()).then(|| ErrorInfo::new(ErrorCode::Conflict)))
+}
+
 #[cfg(test)]
 mod tests {
     use io::ErrorKind as K;
@@ -242,6 +252,22 @@ mod tests {
                 provider: "onedrive".into()
             }))
             .is_none()
+        );
+    }
+
+    #[test]
+    fn a_blocking_issue_without_a_code_still_skips_the_operation() {
+        let issue = Issue::new(Some(0), IssueKind::Placeholder);
+        // Not blocking, so the Executor never passes it: this is the safety net's contract.
+        assert_eq!(skip_reason(&[]), None);
+        assert_eq!(
+            skip_reason(&[&issue]).map(|i| i.code),
+            Some(ErrorCode::Conflict)
+        );
+        let locked = Issue::new(Some(0), IssueKind::Locked { app: None });
+        assert_eq!(
+            skip_reason(&[&issue, &locked]).map(|i| i.code),
+            Some(ErrorCode::LockedByProcess)
         );
     }
 

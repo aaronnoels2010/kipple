@@ -12,6 +12,7 @@ pub mod locations;
 pub mod marks;
 pub mod plans;
 pub mod platform_facts;
+pub mod recovery;
 pub mod rename;
 pub mod scan;
 pub mod validator;

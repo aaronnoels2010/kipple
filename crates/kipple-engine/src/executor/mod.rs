@@ -25,6 +25,7 @@ mod classify;
 mod faults;
 mod undo;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,16 +34,22 @@ use kipple_core::identity::{ContentStamp, Identity};
 use kipple_core::item::ItemKind;
 use kipple_core::journal::{ApplyPolicy, BatchStatus, EntryStatus, ErrorCode, OnExceed};
 use kipple_core::names::is_case_only_change;
-use kipple_core::plan::{Issue, IssueKind, Operation, PathRole, Plan, Severity, Source};
+use kipple_core::plan::{
+    Issue, IssueKind, OpKind, Operation, PathRole, Plan, PlanKind, Severity, Source,
+};
 use kipple_core::time::Timestamp;
 use kipple_index::{
-    BatchEnd, BatchId, EntryId, EntryUpdate, NewBatch, NewEntry, StateDb, StateError,
+    BatchEnd, BatchId, EntryId, EntryRow, EntryUpdate, NewBatch, NewEntry, StateDb, StateError,
 };
-use kipple_platform::{DirEntry, EntryKind, FileOps, Trash, Volumes};
+use kipple_platform::{
+    DirEntry, EntryKind, FileOps, PortResult, Trash, TrashError, VolumeInfo, Volumes,
+};
 
 pub use classify::ErrorInfo;
 pub use faults::{Fault, FaultPoint, Faults, NoFaults, Phase};
-pub use undo::UndoInfo;
+pub use undo::{
+    Restore, Select, UndoInfo, UndoPlan, UndoSkip, UndoSkipReason, UndoStep, UndoWarning, Undoer,
+};
 
 use crate::validator::{Facts, normalises_names, validate};
 
@@ -53,6 +60,8 @@ const EVENT_INTERVAL_NS: i64 = 100_000_000;
 /// volume the new spelling "exists" (it is the file itself).
 pub const STEP_TO_TEMP: &str = "to_temp";
 pub const STEP_TO_FINAL: &str = "to_final";
+/// The step of an Undo or rollback that puts an item back from the Trash.
+pub const STEP_RESTORE: &str = "restore";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExecutorError {
@@ -66,11 +75,29 @@ pub enum ExecutorError {
     /// `confirmed` once the user said yes. Nothing was written.
     #[error("the plan is bigger than the apply policy allows, and needs confirmation")]
     NeedsConfirmation { ops: usize, bytes: u64 },
+    /// Not an interrupted batch of this plan (resume), so nothing was done.
+    #[error("the batch can't be resumed")]
+    NotResumable,
+    /// Not a finished batch, so there is nothing to undo (a running or interrupted one is
+    /// recovered, not undone).
+    #[error("the batch can't be undone")]
+    NotUndoable,
     #[error(transparent)]
     State(#[from] StateError),
     /// A [`Fault`] stopped the Executor on the spot, like a killed process. Tests only.
     #[error("crashed (fault injection)")]
     Crashed,
+}
+
+/// How an Undo or a rollback went: the batch it ran as, and what it left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoReport {
+    pub batch: BatchReport,
+    /// Steps of the original batch that can't be undone (the file isn't the same any more, it
+    /// is gone, it was deleted for good…).
+    pub skipped: Vec<UndoSkip>,
+    /// Steps that were undone, with a note for the user.
+    pub warnings: Vec<UndoWarning>,
 }
 
 /// What the caller decided about one apply.
@@ -148,6 +175,7 @@ pub struct BatchReport {
 }
 
 /// An operation's outcome.
+#[derive(Debug, Clone)]
 struct OpResult {
     status: EntryStatus,
     error: Option<ErrorInfo>,
@@ -173,10 +201,55 @@ impl OpResult {
     }
 }
 
+/// One thing a batch does: an Operation of a plan, or (Undo, rollback) putting an item back
+/// from the Trash, which is no Operation of a plan because a plan never reaches into the Trash.
+#[derive(Debug, Clone, Copy)]
+enum Step<'p> {
+    Op(&'p Operation),
+    Restore(&'p Restore),
+}
+
+impl Step<'_> {
+    fn op(&self) -> Option<&Operation> {
+        match self {
+            Self::Op(op) => Some(op),
+            Self::Restore(_) => None,
+        }
+    }
+
+    /// The bytes it moves (a folder counts none).
+    fn bytes(&self) -> u64 {
+        match self {
+            Self::Op(op) => op
+                .source()
+                .filter(|s| s.kind != ItemKind::Dir)
+                .map_or(0, |s| s.content.size),
+            Self::Restore(r) if r.kind != ItemKind::Dir => r.content.size,
+            Self::Restore(_) => 0,
+        }
+    }
+}
+
+/// What a resumed batch already knows about one of its steps.
+#[derive(Debug, Clone)]
+enum Carry {
+    /// Not run again: it has this outcome already.
+    Settled(OpResult),
+    /// A case-only rename whose first step is done: the file waits at its temporary name.
+    BetweenSteps,
+}
+
+/// An interrupted batch that is being resumed: its entries, as reconciliation left them.
+struct Resume {
+    batch: BatchId,
+    entries: Vec<EntryRow>,
+}
+
 /// One operation, ready to run: its journal entries and what was decided about it up front.
 struct Prepared<'p> {
     index: usize,
-    op: &'p Operation,
+    step: Step<'p>,
+    carry: Option<Carry>,
     /// (step name, entry), in order.
     steps: Vec<(&'static str, EntryId)>,
     /// The temporary name of a case-only rename.
@@ -200,6 +273,8 @@ pub struct Executor<'a> {
     group: GroupCommit,
     controlled_folder_access: bool,
     // Run state.
+    /// The volume of a folder, asked once per apply: each question reads the OS's mount table.
+    volume_cache: RefCell<HashMap<PathBuf, VolumeInfo>>,
     queue: Vec<EntryUpdate>,
     last_flush: Timestamp,
     last_event: Option<Timestamp>,
@@ -233,6 +308,7 @@ impl<'a> Executor<'a> {
             events: None,
             group: GroupCommit::default(),
             controlled_folder_access: false,
+            volume_cache: RefCell::default(),
             queue: Vec::new(),
             last_flush: Timestamp(0),
             last_event: None,
@@ -278,87 +354,323 @@ impl<'a> Executor<'a> {
         plan: &Plan,
         request: &ApplyRequest,
     ) -> Result<BatchReport, ExecutorError> {
-        let now = self.now();
-        if plan.is_expired(now) {
+        if plan.is_expired(self.now()) {
             return Err(ExecutorError::Expired);
         }
-        let bytes_total: u64 = plan
-            .operations
-            .iter()
-            .filter_map(Operation::source)
-            .filter(|s| s.kind != ItemKind::Dir)
-            .map(|s| s.content.size)
-            .sum();
-        self.check_policy(plan.operations.len(), bytes_total, request)?;
+        let steps: Vec<_> = plan.operations.iter().map(Step::Op).collect();
+        let bytes: u64 = steps.iter().map(Step::bytes).sum();
+        self.check_policy(steps.len(), bytes, request)?;
+        self.run_batch(&plan.id.0, plan.kind, &steps, request, None)
+    }
 
-        // Against the file system as it is now: what the user reviewed may be hours old.
-        let issues = validate(&plan.operations, self.facts);
-        let mut blocking_by_op: HashMap<usize, Vec<&Issue>> = HashMap::new();
+    /// Runs what is left of an **interrupted** batch (K-4.7), in the same batch: the steps that
+    /// are done stay done, those that were not started run now, and what recovery could not
+    /// tell (`unknown`) is not touched. `plan` is the plan the batch was made from. It is
+    /// validated again against the files as they are now, like any apply; a plan that expired
+    /// can't be resumed, only rolled back.
+    pub fn resume(
+        &mut self,
+        batch: BatchId,
+        plan: &Plan,
+        request: &ApplyRequest,
+    ) -> Result<BatchReport, ExecutorError> {
+        if plan.is_expired(self.now()) {
+            return Err(ExecutorError::Expired);
+        }
+        let row = self
+            .state
+            .batch(batch)?
+            .filter(|row| row.status == BatchStatus::Interrupted)
+            .ok_or(ExecutorError::NotResumable)?;
+        let entries = self.state.entries(batch)?;
+        let matches_plan = row.plan_id.as_deref() == Some(plan.id.0.as_str())
+            && row.op_count == plan.operations.len()
+            && entries.iter().all(|e| {
+                plan.operations
+                    .get(e.seq)
+                    .is_some_and(|op| op.kind() == e.op_kind)
+            });
+        if !matches_plan {
+            return Err(ExecutorError::NotResumable);
+        }
+        let steps: Vec<_> = plan.operations.iter().map(Step::Op).collect();
+        self.run_batch(
+            &plan.id.0,
+            plan.kind,
+            &steps,
+            request,
+            Some(Resume { batch, entries }),
+        )
+    }
+
+    /// Applies the inverse steps of Undo or rollback (K-4.7, K-4.8) as one batch of kind
+    /// `undo`. The steps come from [`undo::UndoPlan`], built from a batch's journal.
+    pub fn apply_undo(
+        &mut self,
+        plan: &undo::UndoPlan,
+        request: &ApplyRequest,
+    ) -> Result<BatchReport, ExecutorError> {
+        let steps: Vec<_> = plan
+            .steps
+            .iter()
+            .map(|step| match step {
+                undo::UndoStep::Op(op) => Step::Op(op),
+                undo::UndoStep::Restore(restore) => Step::Restore(restore),
+            })
+            .collect();
+        let request = ApplyRequest {
+            source_ref: Some(plan.batch.0.to_string()),
+            ..request.clone()
+        };
+        self.run_batch(&plan.id, PlanKind::Undo, &steps, &request, None)
+    }
+
+    /// Puts back what an interrupted batch did (K-4.7): the inverse of its `done` steps, built
+    /// from the journal and applied as a batch of kind `undo` (so a file that was changed or
+    /// moved since is skipped and reported, never forced). Then the batch is `rolled_back`, and
+    /// the steps that never ran are `skipped` as `interrupted`.
+    pub fn rollback(
+        &mut self,
+        batch: BatchId,
+        request: &ApplyRequest,
+    ) -> Result<UndoReport, ExecutorError> {
+        self.state
+            .batch(batch)?
+            .filter(|row| row.status == BatchStatus::Interrupted)
+            .ok_or(ExecutorError::NotResumable)?;
+        let report = self.undo_batch(batch, Select::Batch, request)?;
+        let now = self.now();
+        let never_ran: Vec<EntryUpdate> = self
+            .state
+            .entries(batch)?
+            .into_iter()
+            .filter(|e| e.status == EntryStatus::Pending)
+            .map(|e| EntryUpdate {
+                entry: e.id,
+                status: EntryStatus::Skipped,
+                undo_json: None,
+                error: Some(ErrorCode::Interrupted),
+                error_params_json: None,
+                updated_at: now,
+            })
+            .collect();
+        self.state.update_entries(&never_ran)?;
+        self.state.finish_batch(
+            batch,
+            &BatchEnd {
+                status: BatchStatus::RolledBack,
+                finished_at: now,
+                summary_code: Some("batch_rolled_back".into()),
+                summary_params_json: Some(report.batch.summary_json()),
+            },
+        )?;
+        Ok(report)
+    }
+
+    /// Undoes (part of) a batch that finished (K-4.8): `Select::Batch` for all of it, or the
+    /// operations the user picked. The inverse is built from the journal and applied as a batch
+    /// of kind `undo`. **A step is undone only if the file is still the same file** where the
+    /// batch left it (identity): a file the user moved, deleted or replaced is skipped and
+    /// listed in [`UndoReport::skipped`]; a file that is the same but edited is put back, with a
+    /// warning. A Trash is undone by restoring the item, which never replaces what is at the
+    /// target now (`conflict`). Something deleted for good can't be undone.
+    pub fn undo(
+        &mut self,
+        batch: BatchId,
+        select: Select<'_>,
+        request: &ApplyRequest,
+    ) -> Result<UndoReport, ExecutorError> {
+        self.state
+            .batch(batch)?
+            .filter(|row| matches!(row.status, BatchStatus::Completed | BatchStatus::Partial))
+            .ok_or(ExecutorError::NotUndoable)?;
+        self.undo_batch(batch, select, request)
+    }
+
+    /// A rollback or undo of `batch` that was interrupted may have left a file under the
+    /// temporary name of a case-only rename (between its two steps). Finishes those renames, so
+    /// no file stays under a hidden name: the file is moved on only if it is the file the
+    /// journal says it is, and never onto something that is there.
+    fn settle_stranded(&mut self, batch: BatchId) -> Result<(), ExecutorError> {
+        let source_ref = batch.0.to_string();
+        let interrupted = self
+            .state
+            .batches_with_status(&[BatchStatus::Interrupted])?
+            .into_iter()
+            .filter(|b| b.source_kind == PlanKind::Undo)
+            .filter(|b| b.source_ref.as_deref() == Some(source_ref.as_str()));
+        for undo in interrupted {
+            let entries = self.state.entries(undo.id)?;
+            let mut settled = Vec::new();
+            for pair in entries.windows(2) {
+                let [first, second] = pair else { continue };
+                let stranded = first.seq == second.seq
+                    && first.step == STEP_TO_TEMP
+                    && second.step == STEP_TO_FINAL
+                    && (first.status, second.status) == (EntryStatus::Done, EntryStatus::Pending);
+                let (Some(tmp), Some(dst), true) = (&second.src_path, &second.dst_path, stranded)
+                else {
+                    continue;
+                };
+                let identity: Option<Identity> = second
+                    .identity_json
+                    .as_deref()
+                    .and_then(|json| serde_json::from_str(json).ok());
+                let here = self
+                    .files
+                    .stat(tmp)
+                    .ok()
+                    .and_then(|entry| identity_from(self.volumes, tmp, &entry));
+                if identity.zip(here).is_some_and(|(a, b)| a.same_file(&b))
+                    && self.files.rename_no_replace(tmp, dst).is_ok()
+                {
+                    let _ = self.files.sync_dir(dst.parent().unwrap_or(dst));
+                    settled.push(EntryUpdate {
+                        entry: second.id,
+                        status: EntryStatus::Done,
+                        undo_json: None,
+                        error: None,
+                        error_params_json: None,
+                        updated_at: self.now(),
+                    });
+                }
+            }
+            self.state.update_entries(&settled)?;
+        }
+        Ok(())
+    }
+
+    /// Builds the inverse of (part of) `batch` and applies it.
+    fn undo_batch(
+        &mut self,
+        batch: BatchId,
+        select: Select<'_>,
+        request: &ApplyRequest,
+    ) -> Result<UndoReport, ExecutorError> {
+        self.settle_stranded(batch)?;
+        let plan = Undoer {
+            files: self.files,
+            volumes: self.volumes,
+        }
+        .build(self.state, batch, select)?;
+        let applied = self.apply_undo(&plan, request)?;
+        Ok(UndoReport {
+            batch: applied,
+            skipped: plan.skipped,
+            warnings: plan.warnings,
+        })
+    }
+
+    fn run_batch(
+        &mut self,
+        plan_id: &str,
+        kind: PlanKind,
+        steps: &[Step<'_>],
+        request: &ApplyRequest,
+        resume: Option<Resume>,
+    ) -> Result<BatchReport, ExecutorError> {
+        let now = self.now();
+        let bytes_total: u64 = steps.iter().map(Step::bytes).sum();
+        let carries: Vec<Option<Carry>> = (0..steps.len())
+            .map(|index| resume.as_ref().and_then(|r| carry_of(&r.entries, index)))
+            .collect();
+
+        // Against the file system as it is now: what the user reviewed may be hours old. Only
+        // the operations that will run are validated: the others have happened already.
+        let to_run: Vec<usize> = (0..steps.len())
+            .filter(|&i| carries[i].is_none() && steps[i].op().is_some())
+            .collect();
+        let operations: Vec<Operation> = to_run
+            .iter()
+            .filter_map(|&i| steps[i].op().cloned())
+            .collect();
+        let issues = validate(&operations, self.facts);
+        let mut blocking_by_step: HashMap<usize, Vec<&Issue>> = HashMap::new();
         for issue in issues.iter().filter(|i| i.severity() == Severity::Blocking) {
-            if let Some(index) = issue.operation {
-                blocking_by_op.entry(index).or_default().push(issue);
+            if let Some(position) = issue.operation {
+                blocking_by_step
+                    .entry(to_run[position])
+                    .or_default()
+                    .push(issue);
             }
         }
-        let permanent = permanent_deletes(plan, &blocking_by_op, request);
+        let permanent = permanent_deletes(steps, &blocking_by_step, request);
 
-        let mut prepared = Vec::with_capacity(plan.operations.len());
+        let mut prepared = Vec::with_capacity(steps.len());
         let mut entries = Vec::new();
-        for (index, op) in plan.operations.iter().enumerate() {
-            let blocking: Vec<_> = issues
-                .iter()
-                .filter(|i| i.operation == Some(index) && i.severity() == Severity::Blocking)
-                .collect();
+        for (index, step) in steps.iter().enumerate() {
             let skip = if permanent.contains(&index) {
                 None
             } else {
-                blocking
-                    .iter()
-                    .find_map(|issue| classify::from_issue(issue))
+                blocking_by_step
+                    .get(&index)
+                    .and_then(|blocking| classify::skip_reason(blocking))
             };
-            let (steps, tmp, new_entries) = self.entries_for(plan, index, op);
+            let (names, tmp, new_entries) = self.entries_for(plan_id, index, step);
             prepared.push(Prepared {
                 index,
-                op,
-                steps: steps.into_iter().map(|name| (name, EntryId(0))).collect(),
+                step: *step,
+                carry: carries[index].clone(),
+                steps: names.into_iter().map(|name| (name, EntryId(0))).collect(),
                 tmp,
                 skip,
                 permanent: permanent.contains(&index),
-                bytes: op
-                    .source()
-                    .filter(|s| s.kind != ItemKind::Dir)
-                    .map_or(0, |s| s.content.size),
+                bytes: step.bytes(),
             });
             entries.extend(new_entries);
         }
 
-        // Write-ahead: the batch and every entry, on disk, before the first file operation.
-        let (batch, ids) = self.state.begin_batch(
-            &NewBatch {
-                plan_id: Some(plan.id.0.clone()),
-                source_kind: plan.kind,
-                source_ref: request.source_ref.clone(),
-                created_at: now,
-                op_count: plan.operations.len(),
-                bytes: bytes_total,
-            },
-            &entries,
-        )?;
-        let mut ids = ids.into_iter();
-        for p in &mut prepared {
-            for (_, entry) in &mut p.steps {
-                *entry = ids.next().expect("one ID per entry");
+        let batch = match &resume {
+            // Write-ahead: the batch and every entry, on disk, before the first file operation.
+            None => {
+                let (batch, ids) = self.state.begin_batch(
+                    &NewBatch {
+                        plan_id: Some(plan_id.to_owned()),
+                        source_kind: kind,
+                        source_ref: request.source_ref.clone(),
+                        created_at: now,
+                        op_count: steps.len(),
+                        bytes: bytes_total,
+                    },
+                    &entries,
+                )?;
+                let mut ids = ids.into_iter();
+                for p in &mut prepared {
+                    for (_, entry) in &mut p.steps {
+                        *entry = ids.next().expect("one ID per entry");
+                    }
+                }
+                batch
             }
-        }
+            // The entries were written ahead by the batch that was interrupted.
+            Some(resume) => {
+                for p in &mut prepared {
+                    for (name, entry) in &mut p.steps {
+                        *entry = resume
+                            .entries
+                            .iter()
+                            .find(|e| e.seq == p.index && e.step == *name)
+                            .map(|e| e.id)
+                            .ok_or(ExecutorError::NotResumable)?;
+                    }
+                }
+                self.state
+                    .set_batch_status(resume.batch, BatchStatus::Running)?;
+                resume.batch
+            }
+        };
 
         self.queue.clear();
+        self.volume_cache.borrow_mut().clear();
         self.last_flush = now;
         self.last_event = None;
         let mut tally = Tally::default();
         for p in &prepared {
             self.emit_progress(batch, prepared.len(), &tally, bytes_total, false);
-            let result = match &p.skip {
-                Some(info) => self.skip(p, info.clone())?,
-                None => self.run(p)?,
+            let result = match (&p.carry, &p.skip) {
+                (Some(Carry::Settled(result)), _) => result.clone(),
+                (_, Some(info)) => self.skip(p, info.clone())?,
+                _ => self.run(p)?,
             };
             tally.add(&result, p.bytes);
         }
@@ -397,20 +709,27 @@ impl<'a> Executor<'a> {
     /// The sub-steps of an operation, its temporary path if it has one, and its journal entries.
     fn entries_for(
         &self,
-        plan: &Plan,
+        plan_id: &str,
         index: usize,
-        op: &Operation,
+        step: &Step<'_>,
     ) -> (Vec<&'static str>, Option<PathBuf>, Vec<NewEntry>) {
-        let (identity_json, content_json) = op.source().map_or((None, None), |s| {
-            (
-                serde_json::to_string(&s.identity).ok(),
-                serde_json::to_string(&s.content).ok(),
-            )
-        });
+        let (identity_json, content_json) = match step {
+            Step::Op(op) => op.source().map_or((None, None), |s| {
+                (
+                    serde_json::to_string(&s.identity).ok(),
+                    serde_json::to_string(&s.content).ok(),
+                )
+            }),
+            Step::Restore(r) => (
+                serde_json::to_string(&r.identity).ok(),
+                serde_json::to_string(&r.content).ok(),
+            ),
+        };
+        let op_kind = step.op().map_or(OpKind::Move, Operation::kind);
         let entry =
             |step: &str, src: Option<&Path>, dst: Option<&Path>, tmp: Option<&Path>| NewEntry {
                 seq: index,
-                op_kind: op.kind(),
+                op_kind,
                 step: step.into(),
                 src_path: src.map(Path::to_path_buf),
                 dst_path: dst.map(Path::to_path_buf),
@@ -418,12 +737,23 @@ impl<'a> Executor<'a> {
                 identity_json: identity_json.clone(),
                 content_json: content_json.clone(),
             };
+        let Step::Op(op) = step else {
+            let Step::Restore(restore) = step else {
+                unreachable!("a step is an operation or a restore")
+            };
+            let from = restore.location.path();
+            return (
+                vec![STEP_RESTORE],
+                None,
+                vec![entry(STEP_RESTORE, from, Some(&restore.to), None)],
+            );
+        };
         let src = op.vacates();
         let dst = op.destination();
         if let (Operation::Rename { from, .. }, Some(dst)) = (op, &dst)
             && self.is_case_only(from, dst)
         {
-            let tmp = temp_name(from.path(), &plan.id.0, index);
+            let tmp = temp_name(from.path(), plan_id, index);
             let entries = vec![
                 entry(STEP_TO_TEMP, src, Some(&tmp), Some(&tmp)),
                 entry(STEP_TO_FINAL, Some(&tmp), Some(dst), Some(&tmp)),
@@ -433,10 +763,26 @@ impl<'a> Executor<'a> {
         (vec![""], None, vec![entry("", src, dst.as_deref(), None)])
     }
 
+    /// The volume of `path`. A file or link is on the volume of its folder, which is asked once;
+    /// a folder is asked for itself, as it can be a mount point.
+    fn volume_of(&self, path: &Path, is_dir: bool) -> PortResult<VolumeInfo> {
+        let Some(parent) = path.parent().filter(|_| !is_dir) else {
+            return self.volumes.volume_of(path);
+        };
+        if let Some(volume) = self.volume_cache.borrow().get(parent) {
+            return Ok(volume.clone());
+        }
+        let volume = self.volumes.volume_of(path)?;
+        self.volume_cache
+            .borrow_mut()
+            .insert(parent.to_owned(), volume.clone());
+        Ok(volume)
+    }
+
     /// Whether a rename only changes the case (or Unicode form) of the name on a volume that
     /// doesn't tell them apart.
     fn is_case_only(&self, from: &Source, dst: &Path) -> bool {
-        let Ok(volume) = self.volumes.volume_of(from.path()) else {
+        let Ok(volume) = self.volume_of(from.path(), from.kind == ItemKind::Dir) else {
             return false;
         };
         let normalises = normalises_names(&volume.fs_type, self.facts.os());
@@ -535,30 +881,74 @@ impl<'a> Executor<'a> {
     }
 
     fn run(&mut self, p: &Prepared<'_>) -> Result<OpResult, ExecutorError> {
-        match p.op {
-            Operation::Move { from, to } => self.do_move(p, from, to),
-            Operation::Rename { from, new_name } => self.do_rename(p, from, new_name),
-            Operation::Trash { target } => self.do_trash(p, target),
-            Operation::CreateDir { path } => self.do_create_dir(p, path),
-            Operation::RemoveEmptyDir { path } => self.do_remove_dir(p, path),
+        match p.step {
+            Step::Restore(restore) => self.do_restore(p, restore),
+            Step::Op(Operation::Move { from, to }) => self.do_move(p, from, to),
+            Step::Op(Operation::Rename { from, new_name }) => self.do_rename(p, from, new_name),
+            Step::Op(Operation::Trash { target }) => self.do_trash(p, target),
+            Step::Op(Operation::CreateDir { path }) => self.do_create_dir(p, path),
+            Step::Op(Operation::RemoveEmptyDir { path }) => self.do_remove_dir(p, path),
         }
     }
 
-    /// One file system step: asks the fault hook, runs `call`, asks again. The error, if any, is
-    /// classified.
+    /// One step that changes something: asks the fault hook, runs `call`, asks again. `Err` of
+    /// the inner result is the step's own failure (or the injected one, made by `injected`).
+    fn faulted<E>(
+        &self,
+        seq: usize,
+        step: &'static str,
+        injected: impl FnOnce(io::ErrorKind) -> E,
+        call: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<(), E>, ExecutorError> {
+        let outcome = match self.fault(seq, step, Phase::Before)? {
+            Some(kind) => Err(injected(kind)),
+            None => call(),
+        };
+        self.fault(seq, step, Phase::After)?;
+        Ok(outcome)
+    }
+
+    /// One file system step. If it worked, the folders it changed (`changed`) are flushed
+    /// before it can be recorded as done. The error, if any, is classified.
     fn step_io(
         &mut self,
         seq: usize,
         step: &'static str,
         role: PathRole,
+        changed: &[&Path],
         call: impl FnOnce(&dyn FileOps) -> io::Result<()>,
     ) -> Result<Result<(), ErrorInfo>, ExecutorError> {
-        let outcome = match self.fault(seq, step, Phase::Before)? {
-            Some(kind) => Err(io::Error::from(kind)),
-            None => call(self.files),
-        };
-        self.fault(seq, step, Phase::After)?;
+        let files = self.files;
+        let outcome = self.faulted(seq, step, io::Error::from, || {
+            call(files)?;
+            // A rename is two folder changes, and a file system may hold them in memory. Best
+            // effort: the step happened, and a failed flush can't undo it.
+            for dir in changed {
+                let _ = files.sync_dir(dir);
+            }
+            Ok(())
+        })?;
         Ok(outcome.map_err(|e| self.classify_io(&e, role)))
+    }
+
+    /// The destination's folder must still be a real folder (not a link, not gone) right before
+    /// the move: the plan was reviewed some time ago, and a folder replaced by a link would
+    /// send the file somewhere the user never saw.
+    fn check_destination_folder(&self, dst: &Path) -> Result<(), ErrorInfo> {
+        let Some(parent) = dst.parent() else {
+            return Err(ErrorInfo::new(ErrorCode::NameInvalid).at(PathRole::Destination));
+        };
+        let entry = self
+            .files
+            .stat(parent)
+            .map_err(|e| self.classify_io(&e, PathRole::Destination))?;
+        if entry.kind == EntryKind::Dir {
+            Ok(())
+        } else {
+            Err(ErrorInfo::new(ErrorCode::Conflict)
+                .at(PathRole::Destination)
+                .because("destination_not_folder"))
+        }
     }
 
     fn classify_io(&self, error: &io::Error, role: PathRole) -> ErrorInfo {
@@ -571,7 +961,17 @@ impl<'a> Executor<'a> {
     /// stamps change with what is inside it, including what earlier operations of this plan did,
     /// so only its identity counts.
     fn check_source(&self, source: &Source) -> Result<DirEntry, ErrorInfo> {
-        let path = source.path();
+        self.check_source_at(source, source.path(), true)
+    }
+
+    /// [`Self::check_source`] for the file as found at `path` (where an earlier step left it);
+    /// `content` false compares only which file it is.
+    fn check_source_at(
+        &self,
+        source: &Source,
+        path: &Path,
+        content: bool,
+    ) -> Result<DirEntry, ErrorInfo> {
         let entry = self
             .files
             .stat(path)
@@ -582,7 +982,7 @@ impl<'a> Executor<'a> {
         if !source.identity.same_file(&actual) {
             return Err(ErrorInfo::new(ErrorCode::IdentityMismatch));
         }
-        if source.kind != ItemKind::Dir && source.content.may_differ(&stamp_of(&entry)) {
+        if content && source.kind != ItemKind::Dir && source.content.may_differ(&stamp_of(&entry)) {
             return Err(ErrorInfo::new(ErrorCode::ContentChanged));
         }
         Ok(entry)
@@ -591,7 +991,7 @@ impl<'a> Executor<'a> {
     /// `volume_id + file_id` of what is at `path`; the file ID only where the volume's IDs are
     /// stable.
     fn identity_of(&self, path: &Path, entry: &DirEntry) -> Option<Identity> {
-        let volume = self.volumes.volume_of(path).ok()?;
+        let volume = self.volume_of(path, entry.kind == EntryKind::Dir).ok()?;
         Some(Identity {
             volume: volume.id,
             file: if volume.caps.stable_file_ids {
@@ -655,8 +1055,12 @@ impl<'a> Executor<'a> {
                 ErrorInfo::new(ErrorCode::Conflict).because("into_itself"),
             );
         }
+        if let Err(info) = self.check_destination_folder(to) {
+            return self.fail(p, info);
+        }
         let (src, dst) = (from.path().to_owned(), to.to_owned());
-        let outcome = self.step_io(p.index, "", PathRole::Destination, |f| {
+        let changed = parents(&src, &dst);
+        let outcome = self.step_io(p.index, "", PathRole::Destination, &changed, |f| {
             f.rename_no_replace(&src, &dst)
         })?;
         self.finish_step(p.steps[0].1, outcome, |me| me.moved_undo(from, to))
@@ -674,18 +1078,34 @@ impl<'a> Executor<'a> {
             (parts.next(), parts.next()),
             (Some(std::path::Component::Normal(_)), None)
         );
-        let Some(dst) = p.op.destination().filter(|_| single) else {
+        let Some(dst) = p
+            .step
+            .op()
+            .and_then(Operation::destination)
+            .filter(|_| single)
+        else {
             return self.fail(
                 p,
                 ErrorInfo::new(ErrorCode::NameInvalid).at(PathRole::Destination),
             );
         };
-        if let Err(info) = self.check_source(from) {
+        // Resuming between the two steps of a case-only rename: the file waits at the temporary
+        // name, where only its identity counts (the first step changed its ctime).
+        let between = matches!(p.carry, Some(Carry::BetweenSteps));
+        let checked = match &p.tmp {
+            Some(tmp) if between => self.check_source_at(from, tmp, false),
+            _ => self.check_source_at(from, from.path(), true),
+        };
+        if let Err(info) = checked {
+            return self.fail(p, info);
+        }
+        if let Err(info) = self.check_destination_folder(&dst) {
             return self.fail(p, info);
         }
         let src = from.path().to_owned();
+        let changed = parents(&src, &dst);
         let Some(tmp) = &p.tmp else {
-            let outcome = self.step_io(p.index, "", PathRole::Destination, |f| {
+            let outcome = self.step_io(p.index, "", PathRole::Destination, &changed, |f| {
                 f.rename_no_replace(&src, &dst)
             })?;
             return self.finish_step(p.steps[0].1, outcome, |me| me.moved_undo(from, &dst));
@@ -693,19 +1113,31 @@ impl<'a> Executor<'a> {
 
         // Case-only: through a temporary name, each step journaled.
         let (first, second) = (p.steps[0].1, p.steps[1].1);
-        let outcome = self.step_io(p.index, STEP_TO_TEMP, PathRole::Destination, |f| {
-            f.rename_no_replace(&src, tmp)
-        })?;
-        if let Err(info) = outcome {
-            self.record(first, EntryStatus::Failed, None, Some(&info), false)?;
-            let skipped = ErrorInfo::new(ErrorCode::PreviousStepFailed);
-            self.record(second, EntryStatus::Skipped, None, Some(&skipped), false)?;
-            return Ok(OpResult::failed(info));
+        if !between {
+            let outcome = self.step_io(
+                p.index,
+                STEP_TO_TEMP,
+                PathRole::Destination,
+                &changed,
+                |f| f.rename_no_replace(&src, tmp),
+            )?;
+            if let Err(info) = outcome {
+                self.record(first, EntryStatus::Failed, None, Some(&info), false)?;
+                let skipped = ErrorInfo::new(ErrorCode::PreviousStepFailed);
+                self.record(second, EntryStatus::Skipped, None, Some(&skipped), false)?;
+                return Ok(OpResult::failed(info));
+            }
+            // Where the file waits is what a rollback needs if the app stops before the second.
+            let undo = self.moved_undo(from, tmp);
+            self.record(first, EntryStatus::Done, Some(&undo), None, false)?;
         }
-        self.record(first, EntryStatus::Done, None, None, false)?;
-        let outcome = self.step_io(p.index, STEP_TO_FINAL, PathRole::Destination, |f| {
-            f.rename_no_replace(tmp, &dst)
-        })?;
+        let outcome = self.step_io(
+            p.index,
+            STEP_TO_FINAL,
+            PathRole::Destination,
+            &changed,
+            |f| f.rename_no_replace(tmp, &dst),
+        )?;
         match outcome {
             Ok(()) => {
                 let undo = self.moved_undo(from, &dst);
@@ -724,6 +1156,44 @@ impl<'a> Executor<'a> {
         }
     }
 
+    /// Puts an item back from the Trash (Undo, rollback). Never replaces: `conflict` if
+    /// something is at the target now.
+    fn do_restore(
+        &mut self,
+        p: &Prepared<'_>,
+        restore: &Restore,
+    ) -> Result<OpResult, ExecutorError> {
+        if let Err(info) = self.check_destination_folder(&restore.to) {
+            return self.fail(p, info);
+        }
+        let location = restore.location.clone();
+        let to = restore.to.clone();
+        let injected = |kind| TrashError::Io(io::Error::from(kind));
+        let outcome = self.faulted(p.index, STEP_RESTORE, injected, || {
+            self.trash.restore(&location, &to)
+        })?;
+        match outcome {
+            Ok(()) => {
+                if let Some(parent) = restore.to.parent() {
+                    let _ = self.files.sync_dir(parent);
+                }
+                self.record(
+                    p.steps[0].1,
+                    EntryStatus::Done,
+                    Some(&UndoInfo::Restored { kind: restore.kind }),
+                    None,
+                    true,
+                )?;
+                Ok(OpResult::done())
+            }
+            Err(error) => {
+                let info =
+                    classify::from_trash(&error, self.facts.os(), self.controlled_folder_access);
+                self.fail(p, info)
+            }
+        }
+    }
+
     fn do_trash(&mut self, p: &Prepared<'_>, target: &Source) -> Result<OpResult, ExecutorError> {
         let entry = p.steps[0].1;
         let before = match self.check_source(target) {
@@ -734,7 +1204,8 @@ impl<'a> Executor<'a> {
         if p.permanent {
             // The user consented to this, per batch, for a volume with no Trash. Irreversible,
             // so it is journaled at once.
-            let outcome = self.step_io(p.index, "", PathRole::Source, |f| {
+            let parent: Vec<&Path> = path.parent().into_iter().collect();
+            let outcome = self.step_io(p.index, "", PathRole::Source, &parent, |f| {
                 f.remove_permanently(&path)
             })?;
             return match outcome {
@@ -752,12 +1223,16 @@ impl<'a> Executor<'a> {
             };
         }
 
-        if let Some(kind) = self.fault(p.index, "", Phase::Before)? {
-            let info = self.classify_io(&io::Error::from(kind), PathRole::Source);
-            return self.fail(p, info);
-        }
-        let trashed = self.trash.trash(&path);
-        self.fault(p.index, "", Phase::After)?;
+        let mut trashed = None;
+        let injected = |kind| TrashError::Io(io::Error::from(kind));
+        let outcome = self.faulted(p.index, "", injected, || {
+            trashed = Some(self.trash.trash(&path)?);
+            Ok(())
+        })?;
+        let trashed = match outcome {
+            Ok(()) => Ok(trashed.flatten()),
+            Err(error) => Err(error),
+        };
         match trashed {
             Ok(Some(location)) => {
                 // Done only now that the location is recorded, and committed at once: it is the
@@ -786,7 +1261,10 @@ impl<'a> Executor<'a> {
 
     fn do_create_dir(&mut self, p: &Prepared<'_>, path: &Path) -> Result<OpResult, ExecutorError> {
         let dir = path.to_owned();
-        let outcome = self.step_io(p.index, "", PathRole::Destination, |f| f.create_dir(&dir))?;
+        let parent: Vec<&Path> = path.parent().into_iter().collect();
+        let outcome = self.step_io(p.index, "", PathRole::Destination, &parent, |f| {
+            f.create_dir(&dir)
+        })?;
         self.finish_step(p.steps[0].1, outcome, |me| UndoInfo::Created {
             identity: me
                 .files
@@ -808,25 +1286,27 @@ impl<'a> Executor<'a> {
             }
         }
         let dir = path.to_owned();
-        let outcome = self.step_io(p.index, "", PathRole::Source, |f| f.remove_empty_dir(&dir))?;
+        let parent: Vec<&Path> = path.parent().into_iter().collect();
+        let outcome = self.step_io(p.index, "", PathRole::Source, &parent, |f| {
+            f.remove_empty_dir(&dir)
+        })?;
         self.finish_step(p.steps[0].1, outcome, |_| UndoInfo::RemovedDir)
     }
 }
 
-/// The operations that will be deleted for good: a Trash whose only blocking Issue is
+/// The steps that will be deleted for good: a Trash whose only blocking Issue is
 /// `NoTrashOnVolume`, when the policy allows it and the user consented to exactly this many.
 fn permanent_deletes(
-    plan: &Plan,
-    blocking_by_op: &HashMap<usize, Vec<&Issue>>,
+    steps: &[Step<'_>],
+    blocking_by_step: &HashMap<usize, Vec<&Issue>>,
     request: &ApplyRequest,
 ) -> HashSet<usize> {
-    let candidates: HashSet<usize> = plan
-        .operations
+    let candidates: HashSet<usize> = steps
         .iter()
         .enumerate()
-        .filter(|(index, op)| {
-            matches!(op, Operation::Trash { .. })
-                && blocking_by_op.get(index).is_some_and(|blocking| {
+        .filter(|(index, step)| {
+            matches!(step, Step::Op(Operation::Trash { .. }))
+                && blocking_by_step.get(index).is_some_and(|blocking| {
                     blocking
                         .iter()
                         .all(|i| matches!(i.kind, IssueKind::NoTrashOnVolume))
@@ -843,8 +1323,69 @@ fn permanent_deletes(
     }
 }
 
+/// What a resumed batch already knows about step `index`, from the entries reconciliation left:
+/// `None` if none of it was done (run it), or its outcome if it was settled. A case-only rename
+/// with its first step done and its second not is [`Carry::BetweenSteps`]. Whatever doesn't fit
+/// is carried as unknown: never run on a guess.
+fn carry_of(entries: &[EntryRow], index: usize) -> Option<Carry> {
+    let mine: Vec<&EntryRow> = entries.iter().filter(|e| e.seq == index).collect();
+    let status = |e: &&EntryRow| e.status;
+    let settled = |status: EntryStatus, error: Option<ErrorCode>| {
+        Some(Carry::Settled(OpResult {
+            status,
+            error: error.map(ErrorInfo::new),
+        }))
+    };
+    if mine.iter().all(|e| e.status == EntryStatus::Pending) {
+        return None;
+    }
+    if mine.iter().all(|e| e.status == EntryStatus::Done) {
+        return settled(EntryStatus::Done, None);
+    }
+    if let [first, second] = mine.as_slice()
+        && (first.status, second.status) == (EntryStatus::Done, EntryStatus::Pending)
+    {
+        return Some(Carry::BetweenSteps);
+    }
+    // Failed or skipped by the batch before it was interrupted (all the steps of the operation).
+    let first = mine.first()?;
+    if mine
+        .iter()
+        .all(|e| matches!(status(e), EntryStatus::Failed | EntryStatus::Skipped))
+    {
+        return settled(first.status, first.error);
+    }
+    settled(EntryStatus::Unknown, first.error)
+}
+
+/// `volume_id + file_id` of what is at `path`, for code that has no [`Executor`] (Recovery,
+/// Undo): the file ID only where the volume's IDs are stable.
+pub(crate) fn identity_from(
+    volumes: &dyn Volumes,
+    path: &Path,
+    entry: &DirEntry,
+) -> Option<Identity> {
+    let volume = volumes.volume_of(path).ok()?;
+    Some(Identity {
+        volume: volume.id,
+        file: if volume.caps.stable_file_ids {
+            entry.file_id
+        } else {
+            None
+        },
+        path: path.to_path_buf(),
+    })
+}
+
+/// The folders a rename of `src` to `dst` changes: one, or two.
+fn parents<'a>(src: &'a Path, dst: &'a Path) -> Vec<&'a Path> {
+    let mut folders: Vec<&Path> = src.parent().into_iter().chain(dst.parent()).collect();
+    folders.dedup();
+    folders
+}
+
 /// size + mtime + ctime of what a listing or `stat` reported.
-fn stamp_of(entry: &DirEntry) -> ContentStamp {
+pub(crate) fn stamp_of(entry: &DirEntry) -> ContentStamp {
     ContentStamp {
         size: entry.size,
         modified: entry.modified,

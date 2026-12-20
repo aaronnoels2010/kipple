@@ -199,3 +199,34 @@ fn the_status_codes_are_the_ones_the_schema_allows() {
         .unwrap_or_else(|e| panic!("{status:?}: {e}"));
     }
 }
+
+#[test]
+fn a_batch_is_marked_interrupted_and_running_again_without_losing_its_end() {
+    let mut db = StateDb::open_in_memory().unwrap();
+    let (id, _) = db.begin_batch(&batch(0), &[]).unwrap();
+    db.set_batch_status(id, BatchStatus::Interrupted).unwrap();
+    let row = db.batch(id).unwrap().unwrap();
+    assert_eq!(
+        (row.status, row.finished_at),
+        (BatchStatus::Interrupted, None)
+    );
+    db.set_batch_status(id, BatchStatus::Running).unwrap();
+    assert_eq!(db.batch(id).unwrap().unwrap().status, BatchStatus::Running);
+    // Rolled back is final: a finish time given before stays.
+    db.finish_batch(
+        id,
+        &BatchEnd {
+            status: BatchStatus::Partial,
+            finished_at: Timestamp(7),
+            summary_code: None,
+            summary_params_json: None,
+        },
+    )
+    .unwrap();
+    db.set_batch_status(id, BatchStatus::RolledBack).unwrap();
+    let row = db.batch(id).unwrap().unwrap();
+    assert_eq!(
+        (row.status, row.finished_at),
+        (BatchStatus::RolledBack, Some(Timestamp(7)))
+    );
+}

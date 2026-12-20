@@ -281,6 +281,18 @@ impl StateDb {
         Ok(())
     }
 
+    /// Changes a batch's status alone: startup marks a `running` batch `interrupted`, and
+    /// resuming makes it `running` again. `finished_at` is cleared for the two that aren't final.
+    pub fn set_batch_status(&mut self, id: BatchId, status: BatchStatus) -> Result<(), StateError> {
+        let open = matches!(status, BatchStatus::Running | BatchStatus::Interrupted);
+        self.conn().execute(
+            "UPDATE batch SET status = ?2, finished_at = CASE WHEN ?3 THEN NULL ELSE finished_at END \
+             WHERE id = ?1",
+            params![id.0, status.code(), open],
+        )?;
+        Ok(())
+    }
+
     pub fn batch(&self, id: BatchId) -> Result<Option<BatchRow>, StateError> {
         let sql = format!("SELECT {BATCH_COLUMNS} FROM batch WHERE id = ?1");
         match self.conn().query_row(&sql, [id.0], batch_row) {
