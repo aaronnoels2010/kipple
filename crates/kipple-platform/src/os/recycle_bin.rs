@@ -64,6 +64,43 @@ pub(crate) fn pair_of(item: &Path) -> Option<(PathBuf, PathBuf)> {
     ))
 }
 
+/// The original path in an item's `$I` record, as UTF-16 without the closing NUL. Version 1
+/// (Windows Vista to 8.1) has room for 260 characters; version 2 (Windows 10 on) says how many
+/// it has. Both start with the version, the size and the deletion time (8 bytes each).
+pub(crate) fn original_path(record: &[u8]) -> Option<Vec<u16>> {
+    let version = u64::from_le_bytes(record.get(..8)?.try_into().ok()?);
+    let text = match version {
+        1 => record.get(24..)?,
+        2 => {
+            let chars = u32::from_le_bytes(record.get(24..28)?.try_into().ok()?);
+            let end = usize::try_from(chars)
+                .ok()?
+                .checked_mul(2)?
+                .checked_add(28)?;
+            record.get(28..end)?
+        }
+        _ => return None,
+    };
+    let (pairs, _) = text.as_chunks::<2>();
+    let units: Vec<u16> = pairs
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .take_while(|&unit| unit != 0)
+        .collect();
+    (!units.is_empty()).then_some(units)
+}
+
+/// Where the item with Shell ID `item` (its `$R` path) was before it was recycled, from its `$I`
+/// record. Not the `trash` crate's `original_path()`: its name follows Explorer's "Hide
+/// extensions for known file types" (on by default), so `a.txt` comes back as `a`.
+#[cfg(windows)]
+pub(crate) fn original_path_of(item: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    let (_, record) = pair_of(item)?;
+    let units = original_path(&std::fs::read(record).ok()?)?;
+    Some(std::ffi::OsString::from_wide(&units).into())
+}
+
 /// Puts the item back at `to` with a no-overwrite move of its `$R` file (ADR-0002 §9), then
 /// removes its `$I` record. The Shell's own restore is not used: it checks that `to` is free
 /// and then replaces whatever appeared since.
@@ -170,6 +207,38 @@ mod tests {
         assert_eq!(i, dir.join("$IABC123.txt"));
         assert_eq!(pair_of(&dir.join("$IABC123.txt")).unwrap().0, r);
         assert!(pair_of(&dir.join("report.txt")).is_none());
+    }
+
+    /// A `$I` record of `version` for `path`, as the Shell writes it.
+    fn record(version: u64, path: &str) -> Vec<u8> {
+        let mut units: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let mut bytes = version.to_le_bytes().to_vec();
+        bytes.extend(1234u64.to_le_bytes()); // size
+        bytes.extend(0x01d9_0000_0000_0000u64.to_le_bytes()); // deletion time
+        if version == 2 {
+            bytes.extend(u32::try_from(units.len()).unwrap().to_le_bytes());
+        } else {
+            units.resize(260, 0);
+        }
+        bytes.extend(units.iter().flat_map(|unit| unit.to_le_bytes()));
+        bytes
+    }
+
+    #[test]
+    fn the_record_names_the_original_path_extension_and_all() {
+        let path = r"C:\Users\zoe\Downloads\rapport été.txt";
+        let want: Vec<u16> = path.encode_utf16().collect();
+        assert_eq!(original_path(&record(2, path)), Some(want.clone()));
+        assert_eq!(original_path(&record(1, path)), Some(want));
+    }
+
+    #[test]
+    fn a_record_that_is_cut_short_or_unknown_names_nothing() {
+        let full = record(2, r"C:\a.txt");
+        assert_eq!(original_path(&full[..full.len() - 4]), None);
+        assert_eq!(original_path(&full[..20]), None);
+        assert_eq!(original_path(&record(3, r"C:\a.txt")), None);
+        assert_eq!(original_path(&record(2, "")), None);
     }
 
     #[test]

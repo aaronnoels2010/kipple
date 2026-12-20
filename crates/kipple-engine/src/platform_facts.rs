@@ -14,7 +14,7 @@ use kipple_core::location::{Location, TrashSupport};
 use kipple_core::names::looks_like_short_name;
 use kipple_core::paths::child;
 use kipple_platform::{
-    FileOps, Os, Placeholders, PortError, ProtectedPaths, SyncProvider, SyncRoot, Trash,
+    EntryKind, FileOps, Os, Placeholders, PortError, ProtectedPaths, SyncProvider, SyncRoot, Trash,
     VolumeInfo, Volumes, sync_root_of,
 };
 
@@ -112,6 +112,22 @@ impl PlatformFacts<'_> {
     /// `folder` made real: links followed, the part that doesn't exist yet kept as written.
     /// `None` if it can't be.
     fn resolve_folder(&self, folder: &Path) -> Option<PathBuf> {
+        // Windows takes `gone\..` off by the text before it looks at the disk, so that is found
+        // even where `gone` isn't; Unix needs `gone` to be there. Every folder a `..` leaves must
+        // exist, on every OS.
+        let leaves_real_folders = folder
+            .ancestors()
+            .filter(|at| at.ends_with(Component::ParentDir))
+            .all(|at| {
+                at.parent().is_some_and(|left| {
+                    self.ports.files.stat(left).is_ok_and(|entry| {
+                        matches!(entry.kind, EntryKind::Dir | EntryKind::Symlink)
+                    })
+                })
+            });
+        if !leaves_real_folders {
+            return None;
+        }
         let (existing, missing) = self.nearest_existing(folder)?;
         // A folder a plan creates has a plain name; `..` in it could lead anywhere.
         if missing
@@ -349,7 +365,10 @@ mod tests {
         let w = world(TrashSupport::Yes);
         let stub = Stub(true);
         let facts = facts(&w, &stub);
-        let resolved = facts.resolve_parent(&w.root.join("a:b")).unwrap();
+        // `child`: `Path::join` would make `a:b` the drive `a:` on Windows.
+        let resolved = facts
+            .resolve_parent(&child(&w.root, "a:b".as_ref()))
+            .unwrap();
         assert_eq!(resolved.parent(), Some(w.root.as_path()));
         assert_eq!(resolved.file_name().unwrap(), "a:b");
     }

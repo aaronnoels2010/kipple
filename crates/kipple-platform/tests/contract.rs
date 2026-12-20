@@ -692,14 +692,16 @@ fn windows_reads_the_target_of_a_recent_shortcut() {
     let found = last_used.last_used_under(&dir).unwrap();
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].1.source, LastUsedSource::RecentItems);
+    // Kipple's canonical form, as every port hands paths out: without `\\?\`.
+    let expected = kipple_platform::canonical(&file).unwrap();
     assert!(
         found[0]
             .0
             .to_string_lossy()
-            .eq_ignore_ascii_case(&file.to_string_lossy()),
+            .eq_ignore_ascii_case(&expected.to_string_lossy()),
         "{:?} is {}",
         found[0].0,
-        file.display()
+        expected.display()
     );
     assert!(
         last_used

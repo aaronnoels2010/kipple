@@ -53,8 +53,9 @@ fn protected(dir: &Path) -> ProtectedPaths {
 fn temp_dir() -> tempfile::TempDir {
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
     std::fs::create_dir_all(&target).unwrap();
-    // No `..` left in it: that alone makes a path protected.
-    tempfile::tempdir_in(target.canonicalize().unwrap()).unwrap()
+    // No `..` left in it: that alone makes a path protected. And in Kipple's canonical form
+    // (no `\\?\` on Windows), the form the previewer hands thumbnail generators.
+    tempfile::tempdir_in(kipple_platform::canonical(&target).unwrap()).unwrap()
 }
 
 fn world() -> World {

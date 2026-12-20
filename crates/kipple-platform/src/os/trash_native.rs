@@ -47,8 +47,8 @@ impl Trash for NativeTrash {
 
 #[derive(Debug)]
 struct NativeBackend {
-    /// Where the macOS Trash is (`~/.Trash`).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// Where the macOS Trash (`~/.Trash`) and the Linux home Trash are.
+    #[cfg_attr(windows, allow(dead_code))]
     home: PathBuf,
 }
 
@@ -138,7 +138,10 @@ mod crate_trash {
             .ok()?
             .into_iter()
             .filter(|item| !before.contains(&item.id))
-            .filter(|item| same_path(&item.original_path(), &wanted));
+            .filter(|item| {
+                crate::os::recycle_bin::original_path_of(Path::new(&item.id))
+                    .is_some_and(|original| same_path(&original, &wanted))
+            });
         let first = found.next();
         // Two candidates: can't tell which is ours, so say nothing rather than guess.
         if found.next().is_some() { None } else { first }
@@ -179,14 +182,16 @@ impl TrashBackend for NativeBackend {
     ) -> Result<Option<TrashLocation>, TrashError> {
         // Only the names of the entries are listed before, and only the new ones are read after:
         // the crate's own listing would parse every `.trashinfo` in the Trash, twice.
-        let before: std::collections::HashSet<PathBuf> =
-            info_files()?.into_iter().map(|(info, _)| info).collect();
+        let before: std::collections::HashSet<PathBuf> = info_files(&self.home)?
+            .into_iter()
+            .map(|(info, _)| info)
+            .collect();
         trash::delete(path).map_err(crate_trash::convert)?;
         // The file is in the Trash now: not finding the entry is "unknown", not a failure.
         let Some(wanted) = crate_trash::wanted(path) else {
             return Ok(None);
         };
-        let Ok(after) = info_files() else {
+        let Ok(after) = info_files(&self.home) else {
             return Ok(None);
         };
         let mut ours = after
@@ -222,7 +227,7 @@ impl TrashBackend for NativeBackend {
 
     fn usage(&self) -> PortResult<TrashUsage> {
         let (mut bytes, mut items) = (0, 0);
-        for folder in trash::os_limited::trash_folders()
+        for folder in trash_folders(&self.home)
             .map_err(|_| std::io::Error::other("the trash folders can't be listed"))?
         {
             let (b, i) = crate::trash::folder_usage(&folder.join("files"));
@@ -232,10 +237,32 @@ impl TrashBackend for NativeBackend {
     }
 }
 
+/// Every Trash folder. None on an account that has never trashed anything: the crate reports a
+/// missing home Trash as an error, and makes it on the first delete.
+#[cfg(target_os = "linux")]
+fn trash_folders(home: &Path) -> Result<std::collections::HashSet<PathBuf>, TrashError> {
+    // Looked at first: a Trash made meanwhile must not turn "none yet" into an error.
+    let had_home_trash = std::fs::symlink_metadata(home_trash(home)).is_ok();
+    match trash::os_limited::trash_folders() {
+        Ok(folders) => Ok(folders),
+        Err(_) if !had_home_trash => Ok(Default::default()),
+        Err(error) => Err(crate_trash::convert(error)),
+    }
+}
+
+/// The home Trash as the freedesktop spec (and the crate) finds it.
+#[cfg(target_os = "linux")]
+fn home_trash(home: &Path) -> PathBuf {
+    match std::env::var_os("XDG_DATA_HOME").filter(|data| !data.is_empty()) {
+        Some(data) => PathBuf::from(data).join("Trash"),
+        None => home.join(".local/share/Trash"),
+    }
+}
+
 /// Every `.trashinfo` in every Trash, with the top directory its relative paths are under.
 #[cfg(target_os = "linux")]
-fn info_files() -> Result<Vec<(PathBuf, PathBuf)>, TrashError> {
-    let folders = trash::os_limited::trash_folders().map_err(crate_trash::convert)?;
+fn info_files(home: &Path) -> Result<Vec<(PathBuf, PathBuf)>, TrashError> {
+    let folders = trash_folders(home)?;
     let mut files = Vec::new();
     for folder in folders {
         // `<topdir>/.Trash-<uid>` or `<topdir>/.Trash/<uid>`; the home Trash has absolute paths.
@@ -258,8 +285,11 @@ fn info_files() -> Result<Vec<(PathBuf, PathBuf)>, TrashError> {
 /// `<trash>/info/<name>.trashinfo` → `<trash>/files/<name>`, if that exists.
 #[cfg(target_os = "linux")]
 fn trashed_file(info: &Path) -> Option<PathBuf> {
-    let name = info.file_name()?.to_str()?.strip_suffix(".trashinfo")?;
-    let file = info.parent()?.parent()?.join("files").join(name);
+    use std::os::unix::ffi::OsStrExt;
+    // As bytes: a name that isn't Unicode is still a name.
+    let name = info.file_name()?.as_bytes().strip_suffix(b".trashinfo")?;
+    let files = info.parent()?.parent()?.join("files");
+    let file = kipple_core::paths::child(&files, std::ffi::OsStr::from_bytes(name));
     std::fs::symlink_metadata(&file).is_ok().then_some(file)
 }
 
