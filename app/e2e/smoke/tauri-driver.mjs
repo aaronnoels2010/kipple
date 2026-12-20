@@ -77,9 +77,20 @@ const POWERSHELL_PROCESSES = `
 Get-CimInstance Win32_Process |
   Where-Object { $_.Name -match '^(kipple|msedgewebview2|msedgedriver|tauri-driver)' } |
   ForEach-Object { "[$($_.ProcessId) <- $($_.ParentProcessId)] $($_.Name): $($_.CommandLine)" }`;
+// Where WebView2 may write it: the browser's own --user-data-dir (msedgedriver's scoped_dir, which
+// was under C:\Windows\SystemTemp in CI), SystemTemp itself, %TEMP% and %LOCALAPPDATA%.
 const POWERSHELL_DEVTOOLS = `
-Get-ChildItem -Path $env:TEMP, $env:LOCALAPPDATA -Filter DevToolsActivePort -Recurse -Depth 6 -Force -ErrorAction SilentlyContinue |
-  ForEach-Object { "$($_.FullName) ($($_.LastWriteTime)): $((Get-Content $_.FullName -ErrorAction SilentlyContinue) -join ' ')" }`;
+$dirs = @($env:TEMP, $env:LOCALAPPDATA, (Join-Path $env:SystemRoot 'SystemTemp'))
+Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | ForEach-Object {
+  if ($_.CommandLine -match '--user-data-dir=(?:"([^"]+)"|(\S+))') {
+    if ($Matches[1]) { $dirs += $Matches[1] } else { $dirs += $Matches[2] }
+  }
+}
+$dirs | Where-Object { $_ -and (Test-Path $_) } | Sort-Object -Unique | ForEach-Object {
+  "searched: $_"
+  Get-ChildItem -Path $_ -Filter DevToolsActivePort -Recurse -Depth 6 -Force -ErrorAction SilentlyContinue |
+    ForEach-Object { "  $($_.FullName) ($($_.LastWriteTime)): $((Get-Content $_.FullName -ErrorAction SilentlyContinue) -join ' ')" }
+}`;
 
 /** Where Tauri puts `app_log_dir()` for this identifier. */
 function appLogDir() {

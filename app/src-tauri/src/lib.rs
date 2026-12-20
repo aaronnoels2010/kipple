@@ -30,6 +30,9 @@ mod scans;
 mod settings;
 mod stats;
 mod tidy;
+// Debug builds on Windows: WebDriver's WebView2 arguments (K-8.7).
+#[cfg(any(test, all(windows, debug_assertions)))]
+mod webview_args;
 
 use appearance::AppearanceState;
 use navigation::{Decision, Platform};
@@ -156,7 +159,7 @@ fn create_main_window(app: &AppHandle, theme: ThemePreference) -> tauri::Result<
         .then(|| app.config().build.dev_url.clone())
         .flatten();
     let (nav_app, popup_app) = (app.clone(), app.clone());
-    WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
+    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::App("index.html".into()))
         .title("Kipple")
         .inner_size(1180.0, 740.0)
         .min_inner_size(960.0, 600.0)
@@ -184,8 +187,14 @@ fn create_main_window(app: &AppHandle, theme: ThemePreference) -> tauri::Result<
                 open_externally(&popup_app, &url);
             }
             NewWindowResponse::Deny
-        })
-        .build()
+        });
+    // tauri-driver (msedgedriver) needs its WebView2 arguments, which wry's own would override.
+    #[cfg(all(windows, debug_assertions))]
+    let builder = match webview_args::merged(std::env::var(webview_args::ENV).ok().as_deref()) {
+        Some(args) => builder.additional_browser_args(&args),
+        None => builder,
+    };
+    builder.build()
 }
 
 fn theme_bootstrap_script(theme: ThemePreference) -> String {
