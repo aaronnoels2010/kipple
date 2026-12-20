@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The two ways to look at Items: a list and a grid. Both are virtualised: only the rows on
 // screen (plus a few) exist, however many Items are loaded, so a 1M-Item index scrolls smoothly.
+// Only a window of pages is loaded (`useItems`' MAX_PAGES): rows are indexed in the whole list,
+// and the `offset` rows before the window are drawn empty until their page loads again.
 // Focus stays on the list; the selected row is announced with `aria-activedescendant`.
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CloudOff, HardDriveDownload } from "lucide-react";
@@ -23,7 +25,10 @@ const LOAD_AHEAD = 60;
 const OVERSCAN = 10;
 
 interface ViewProps {
+  /** The loaded Items: rows `offset` to `offset + items.length - 1` of the list. */
   items: ItemView[];
+  /** Rows before the loaded ones (pages dropped while scrolling on). */
+  offset?: number;
   selectedId: number | undefined;
   onSelect: (id: number) => void;
   onOpen: (id: number) => void;
@@ -33,6 +38,9 @@ interface ViewProps {
   /** Whether more Items can be loaded, and how. */
   hasMore: boolean;
   loadMore: () => void;
+  /** Whether rows before the loaded ones can be loaded again, and how. */
+  hasPrevious?: boolean;
+  loadPrevious?: () => void;
   label: string;
   /** Moves by drag & drop (K-7.1): rows drag, folder rows take drops. Off when not given. */
   drag?: DragProps;
@@ -102,11 +110,34 @@ function StatusMark({ item }: { item: ItemView }) {
   return null;
 }
 
+/** The Item at row `index` of the whole list, if its page is loaded. */
+export function itemAt(items: readonly ItemView[], offset: number, index: number): ItemView | undefined {
+  return index < offset ? undefined : items[index - offset];
+}
+
 /** The scrolling box with the keyboard handling both views share. */
-function useBrowseView({ items, selectedId, onSelect, onOpen, onReveal, onQuickLook, hasMore, loadMore, columns, rowHeight }: ViewProps & { columns: number; rowHeight: number }) {
+function useBrowseView({
+  items,
+  offset = 0,
+  selectedId,
+  onSelect,
+  onOpen,
+  onReveal,
+  onQuickLook,
+  hasMore,
+  loadMore,
+  hasPrevious = false,
+  loadPrevious,
+  columns,
+  rowHeight,
+}: ViewProps & { columns: number; rowHeight: number }) {
   const scrollRef = useRef<HTMLDivElement>(null);
-  const selected = useMemo(() => items.findIndex((i) => i.id === selectedId), [items, selectedId]);
-  const rows = Math.ceil(items.length / columns);
+  const selected = useMemo(() => {
+    const found = items.findIndex((i) => i.id === selectedId);
+    return found < 0 ? -1 : offset + found;
+  }, [items, offset, selectedId]);
+  const count = offset + items.length;
+  const rows = Math.ceil(count / columns);
   const virtualizer = useVirtualizer({
     count: rows,
     getScrollElement: () => scrollRef.current,
@@ -115,39 +146,46 @@ function useBrowseView({ items, selectedId, onSelect, onOpen, onReveal, onQuickL
   });
   const visible = virtualizer.getVirtualItems();
 
+  const firstVisibleRow = visible.at(0)?.index ?? 0;
   const lastVisibleRow = visible.at(-1)?.index ?? -1;
   useEffect(() => {
-    if (hasMore && (lastVisibleRow + 1) * columns >= items.length - LOAD_AHEAD) loadMore();
-  }, [hasMore, loadMore, lastVisibleRow, columns, items.length]);
+    if (hasMore && (lastVisibleRow + 1) * columns >= count - LOAD_AHEAD) loadMore();
+  }, [hasMore, loadMore, lastVisibleRow, columns, count]);
+  useEffect(() => {
+    if (hasPrevious && visible.length > 0 && firstVisibleRow * columns <= offset + LOAD_AHEAD) loadPrevious?.();
+  }, [hasPrevious, loadPrevious, firstVisibleRow, columns, offset, visible.length]);
 
   const { scrollToIndex } = virtualizer;
   useEffect(() => {
     if (selected >= 0) scrollToIndex(Math.floor(selected / columns));
   }, [selected, columns, scrollToIndex]);
 
+  const at = (index: number) => itemAt(items, offset, index);
   const onKeyDown = useListNavigation({
     selected,
-    count: items.length,
+    count,
     columns,
     getPageRows: () => Math.max(1, Math.floor((scrollRef.current?.clientHeight ?? 0) / rowHeight) - 1),
     select: (index) => {
-      const item = items[index];
+      const item = at(index);
+      // A row whose page isn't loaded (Home after scrolling far): go there, and it loads.
       if (item) onSelect(item.id);
+      else scrollToIndex(Math.floor(index / columns));
     },
     onOpen: (index) => {
-      const item = items[index];
+      const item = at(index);
       if (item) onOpen(item.id);
     },
     onReveal: (index) => {
-      const item = items[index];
+      const item = at(index);
       if (item) onReveal(item.id);
     },
     onQuickLook: (index) => {
-      const item = items[index];
+      const item = at(index);
       if (item) onQuickLook?.(item.id);
     },
   });
-  return { scrollRef, virtualizer, visible, rows, onKeyDown, selected };
+  return { scrollRef, virtualizer, visible, rows, onKeyDown, selected, at };
 }
 
 const SCROLLER = "min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-surface focus-visible:outline-offset-[-2px]";
@@ -209,8 +247,8 @@ function SortHeader({ field, label, sort, onSort, className = "" }: { field: Sor
 
 export function ItemList(props: ViewProps & { sort: SortSpec; onSort: (field: SortField) => void }) {
   const intl = useIntl();
-  const { scrollRef, virtualizer, visible, onKeyDown, selected } = useBrowseView({ ...props, columns: 1, rowHeight: ROW_HEIGHT });
-  const { items, selectedId, onSelect, onOpen, sort, onSort, label } = props;
+  const { scrollRef, virtualizer, visible, onKeyDown, selected, at } = useBrowseView({ ...props, columns: 1, rowHeight: ROW_HEIGHT });
+  const { selectedId, onSelect, onOpen, sort, onSort, label } = props;
   const drag = useDrag(props.drag);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1.5">
@@ -227,7 +265,7 @@ export function ItemList(props: ViewProps & { sort: SortSpec; onSort: (field: So
         onKeyDown={onKeyDown}
       >
         {visible.map((row) => {
-          const item = items[row.index];
+          const item = at(row.index);
           if (!item) return null;
           const active = item.id === selectedId;
           return (
@@ -266,8 +304,8 @@ export function ItemGrid(props: ViewProps) {
   const widthRef = useRef<HTMLDivElement>(null);
   const width = useElementWidth(widthRef);
   const columns = Math.max(1, Math.floor((width - 2) / TILE_WIDTH));
-  const { scrollRef, virtualizer, visible, onKeyDown, selected } = useBrowseView({ ...props, columns, rowHeight: TILE_HEIGHT });
-  const { items, selectedId, onSelect, onOpen, label } = props;
+  const { scrollRef, virtualizer, visible, onKeyDown, selected, at } = useBrowseView({ ...props, columns, rowHeight: TILE_HEIGHT });
+  const { selectedId, onSelect, onOpen, label } = props;
   const drag = useDrag(props.drag);
   return (
     <div ref={widthRef} className="flex min-h-0 flex-1 flex-col">
@@ -285,7 +323,9 @@ export function ItemGrid(props: ViewProps) {
             className="absolute inset-x-0 flex"
             style={{ height: TILE_HEIGHT, transform: `translateY(${row.start}px)` }}
           >
-            {items.slice(row.index * columns, (row.index + 1) * columns).map((item) => {
+            {Array.from({ length: columns }, (_, column) => at(row.index * columns + column)).map((item, column) => {
+              // Not loaded (yet, or again): an empty tile keeps the others in their columns.
+              if (!item) return <div key={`empty-${column}`} aria-hidden="true" className="m-1 w-[140px]" />;
               const active = item.id === selectedId;
               return (
                 <div

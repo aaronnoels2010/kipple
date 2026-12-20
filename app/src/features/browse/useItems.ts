@@ -8,6 +8,11 @@ import { type BrowseState, buildFilter, listKey } from "./model";
 
 /** Rows per request: a screen holds ~30, so a page is several screens of scrolling. */
 export const PAGE_SIZE = 300;
+/** Pages kept in memory at once (K-8.4). Scrolling on loads the next page and drops the first,
+ * scrolling back loads it again: a list holds at most 3,000 Items (about 1 MB) however far it
+ * is scrolled. Keeping every page would hold about 320 MB for a 1M-Item list (≈320 bytes per
+ * Item, measured), over the app's memory budget. */
+export const MAX_PAGES = 10;
 /** A scan reports ten times a second; the lists refetch at most this often. */
 const REFETCH_EVERY_MS = 1500;
 
@@ -29,7 +34,29 @@ function useDebounced(value: string): string {
   return settled;
 }
 
-/** The Items matching the choices, a page at a time (keyset cursors from the backend). */
+/** Where a page starts. The keyset cursors only lead forward, so each page also remembers the
+ * page before it: that is how a page dropped by `maxPages` is found again when scrolling back. */
+export interface PageParam {
+  /** The backend's cursor; `null` for the first page. */
+  cursor: string | null;
+  /** How many Items come before this page in the whole list. */
+  start: number;
+  /** The page before this one, `null` for the first page. */
+  prev: PageParam | null;
+}
+
+export const FIRST_PAGE: PageParam = { cursor: null, start: 0, prev: null };
+
+export function nextPageParam(last: ItemsPage, lastParam: PageParam): PageParam | undefined {
+  return last.next === null ? undefined : { cursor: last.next, start: lastParam.start + last.items.length, prev: lastParam };
+}
+
+export function previousPageParam(firstParam: PageParam): PageParam | undefined {
+  return firstParam.prev ?? undefined;
+}
+
+/** The Items matching the choices, a page at a time (keyset cursors from the backend), at most
+ * [`MAX_PAGES`] of them in memory. */
 export function useItems(state: BrowseState) {
   const client = useQueryClient();
   const search = useDebounced(state.search.trim());
@@ -39,9 +66,9 @@ export function useItems(state: BrowseState) {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const refetch = () => {
       timer = undefined;
-      // Only the first page again: refetching every page the user scrolled through would be
-      // hundreds of calls during a scan. The rest load again as they scroll.
-      client.setQueriesData<InfiniteData<ItemsPage, string | null>>({ queryKey: ["items"] }, (data) =>
+      // Only the first loaded page again: refetching every page the user scrolled through would
+      // be up to MAX_PAGES calls during a scan. The rest load again as they scroll.
+      client.setQueriesData<InfiniteData<ItemsPage, PageParam>>({ queryKey: ["items"] }, (data) =>
         data && { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) },
       );
       void client.invalidateQueries({ queryKey: ["items"] });
@@ -57,17 +84,19 @@ export function useItems(state: BrowseState) {
 
   return useInfiniteQuery({
     queryKey: listKey({ ...state, search }),
-    initialPageParam: null as string | null,
+    initialPageParam: FIRST_PAGE,
     queryFn: async ({ pageParam }): Promise<ItemsPage> => {
       const filter = buildFilter(state, Date.now());
-      const page = { cursor: pageParam, limit: PAGE_SIZE };
+      const page = { cursor: pageParam.cursor, limit: PAGE_SIZE };
       const result = search
         ? await commands.itemsSearch(search, filter, state.sort, page)
         : await commands.itemsQuery(filter, state.sort, page);
       if (result.status === "error") throw new BackendError(result.error.code);
       return result.data;
     },
-    getNextPageParam: (last) => last.next,
+    getNextPageParam: (last, _all, lastParam) => nextPageParam(last, lastParam),
+    getPreviousPageParam: (_first, _all, firstParam) => previousPageParam(firstParam),
+    maxPages: MAX_PAGES,
     // Keep showing the old list while a new sort or filter loads: no flash of "empty".
     placeholderData: (previous) => previous,
   });
