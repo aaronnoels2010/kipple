@@ -99,6 +99,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::rename_presets::rename_presets_save,
             crate::rename_presets::rename_presets_delete,
             crate::plans::plans_retry,
+            crate::plans::plans_move,
+            crate::plans::destinations_pick,
             crate::plans::batches_skipped,
             crate::tidy::plans_tidy,
             crate::permissions::permissions_status,

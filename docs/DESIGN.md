@@ -298,6 +298,7 @@ The mockups in `design.html` cover **Overview**, **Cleanup** and **Rename**. The
 | `⌘/Ctrl K` | Search |
 | `Space` | Quick look |
 | `Enter` / `F2` | Rename |
+| `⌘/Ctrl X`, then `⌘/Ctrl V` | Cut, then move into the selected folder (opens the dry-run dialog) |
 | `⌘/Ctrl A` | Select all |
 | `⌫ / Delete` | Move to Trash (opens the dry-run dialog) |
 | `K` | Keep |

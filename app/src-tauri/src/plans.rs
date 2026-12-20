@@ -11,14 +11,18 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
+use kipple_core::item::ItemKind;
 use kipple_core::journal::ErrorCode;
 use kipple_core::location::Location;
 use kipple_core::plan::{ConflictResolution, Issue, IssueParam, Operation, Plan, PlanId, PlanKind};
 use kipple_engine::executor::{ApplyEvent, BatchReport};
 use kipple_engine::plans::{
-    ApplyPorts, Consent, PlanError, PlanStore, Resolutions, retry_operations, skipped_report,
-    trash_operations,
+    ApplyPorts, Consent, PlanError, PlanStore, Resolutions, move_operations, retry_operations,
+    skipped_report, trash_operations,
 };
 use kipple_engine::platform_facts::{PlatformFacts, Ports};
 use kipple_index::{BatchId, StateDb};
@@ -327,6 +331,41 @@ pub struct PlansState {
     /// `state.db`. Each call opens its own connection: an apply must not hold up `plans_get`.
     state: PathBuf,
     machine: Machine,
+    /// Folders the user picked as a destination, by token (ADR-0007: the UI holds the token, only
+    /// Rust knows the path).
+    destinations: Mutex<Vec<Destination>>,
+    /// One folder dialog at a time.
+    dialog_open: AtomicBool,
+}
+
+struct Destination {
+    token: String,
+    folder: PathBuf,
+    issued: Instant,
+}
+
+/// How long a destination token stays good: longer than a plan lives, since apply needs it too.
+const DESTINATION_LIFETIME: Duration = Duration::from_secs(60 * 60);
+
+/// Destination tokens kept; a new one past this drops the oldest.
+const MAX_DESTINATIONS: usize = 16;
+
+/// Where a move goes: a folder Item in Browse, a Location's root (a drop on the sidebar), or a
+/// folder the user picked in the OS dialog.
+#[derive(Debug, Clone, PartialEq, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DestinationRef {
+    Item { id: u32 },
+    Location { id: u32 },
+    Token { token: String },
+}
+
+/// A folder the user picked: send the token back to `plans_move`.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct DestinationView {
+    pub token: String,
+    /// The folder's name, for display.
+    pub name: String,
 }
 
 impl std::fmt::Debug for PlansState {
@@ -359,7 +398,12 @@ impl PlansState {
     }
 
     pub fn new(state: PathBuf, machine: Machine) -> Self {
-        Self { state, machine }
+        Self {
+            state,
+            machine,
+            destinations: Mutex::new(Vec::new()),
+            dialog_open: AtomicBool::new(false),
+        }
     }
 
     fn db(&self) -> Result<StateDb, Coded> {
@@ -393,7 +437,133 @@ impl PlansState {
             },
             locations.to_vec(),
             sync_roots,
-        ))
+        )
+        .with_destination_roots(self.destination_roots()))
+    }
+
+    fn destinations(&self) -> std::sync::MutexGuard<'_, Vec<Destination>> {
+        self.destinations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The folders of the live destination tokens: where a plan may put things beyond the
+    /// Locations. Apply asks again, so a token that ran out makes the move a refusal, not a risk.
+    fn destination_roots(&self) -> Vec<PathBuf> {
+        let mut destinations = self.destinations();
+        destinations.retain(|d| d.issued.elapsed() < DESTINATION_LIFETIME);
+        destinations.iter().map(|d| d.folder.clone()).collect()
+    }
+
+    /// Gives a token for a folder the user picked. The folder is made real first (links
+    /// followed), and a protected one is refused.
+    pub fn issue_destination(&self, folder: &Path) -> Result<DestinationView, Coded> {
+        let folder = kipple_platform::canonical(folder)
+            .ok()
+            .filter(|f| f.is_dir())
+            .ok_or_else(|| Coded::new("destination_not_folder"))?;
+        if self.machine.protected.is_protected(&folder) {
+            return Err(Coded::new("destination_protected"));
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("the OS random source is available");
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let name = name_of(&folder);
+        let mut destinations = self.destinations();
+        destinations.retain(|d| d.issued.elapsed() < DESTINATION_LIFETIME);
+        if destinations.len() >= MAX_DESTINATIONS {
+            destinations.remove(0);
+        }
+        destinations.push(Destination {
+            token: token.clone(),
+            folder,
+            issued: Instant::now(),
+        });
+        Ok(DestinationView { token, name })
+    }
+
+    /// The folder a destination names, after the checks an Item gets (or the token is live).
+    fn destination_folder(
+        &self,
+        browse: &Browse,
+        locations: &[Location],
+        destination: &DestinationRef,
+    ) -> Result<PathBuf, Coded> {
+        match destination {
+            DestinationRef::Token { token } => self
+                .destinations()
+                .iter()
+                .find(|d| &d.token == token && d.issued.elapsed() < DESTINATION_LIFETIME)
+                .map(|d| d.folder.clone())
+                .ok_or_else(|| Coded::new("destination_unknown")),
+            DestinationRef::Location { id } => locations
+                .iter()
+                .find(|l| l.id.0 == i64::from(*id) && l.enabled && l.online)
+                .map(|l| l.path.clone())
+                .ok_or_else(|| Coded::new("destination_unknown")),
+            DestinationRef::Item { id } => {
+                let (_, checked) = checked_items(browse, locations, &[*id])?
+                    .pop()
+                    .ok_or_else(|| Coded::new("item_not_found"))?;
+                let item = checked?;
+                if item.kind != ItemKind::Dir {
+                    return Err(Coded::new("destination_not_folder"));
+                }
+                Ok(item.identity.path)
+            }
+        }
+    }
+
+    /// A move plan: the Items into one folder on the same volume. Items already there, or that
+    /// the folder is inside of, are left out and reported in `skipped`; an Item on another volume
+    /// refuses the move (`move_cross_volume`: cross-drive moves are not supported).
+    pub fn move_items(
+        &self,
+        browse: &Browse,
+        locations: &[Location],
+        item_ids: &[u32],
+        destination: &DestinationRef,
+    ) -> Result<PlanView, Coded> {
+        if item_ids.len() > MAX_ITEMS {
+            return Err(Coded::new("too_many_items"));
+        }
+        let dest = self.destination_folder(browse, locations, destination)?;
+        let dest_volume = self
+            .machine
+            .volumes
+            .volume_of(&dest)
+            .map_err(|_| Coded::new("destination_unknown"))?
+            .id;
+        let mut items = Vec::new();
+        let mut skipped = Vec::new();
+        for (id, checked) in checked_items(browse, locations, item_ids)? {
+            let skip = |code: &str| SkippedItem {
+                item_id: id,
+                code: code.to_string(),
+            };
+            match checked {
+                Err(e) => skipped.push(skip(&e.code)),
+                Ok(item) if item.identity.volume != dest_volume => {
+                    return Err(Coded::new("move_cross_volume"));
+                }
+                Ok(item) if item.identity.path.parent() == Some(dest.as_path()) => {
+                    skipped.push(skip("already_there"));
+                }
+                Ok(item) if item.kind == ItemKind::Dir && dest.starts_with(&item.identity.path) => {
+                    skipped.push(skip("move_into_itself"));
+                }
+                Ok(item) => items.push(item),
+            }
+        }
+        if items.is_empty() {
+            return Err(Coded::new("plan_empty"));
+        }
+        self.build(
+            PlanKind::Move,
+            move_operations(&items, &dest),
+            locations,
+            skipped,
+        )
     }
 
     /// What the volume under `path` demands of names (tidy builds folder names with it).
@@ -572,6 +742,57 @@ pub async fn plans_discard(app: AppHandle, plan_id: String) -> Result<(), Coded>
     blocking(move || app.state::<PlansState>().discard(&plan_id)).await
 }
 
+/// Lets the user pick a destination folder in the OS's own dialog and returns a token for it.
+/// `None` if they cancelled (or a dialog is already open).
+#[tauri::command]
+#[specta::specta]
+pub async fn destinations_pick(app: AppHandle) -> Result<Option<DestinationView>, Coded> {
+    use tauri_plugin_dialog::DialogExt;
+    let state = app.state::<PlansState>();
+    if state.dialog_open.swap(true, Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let window = app.get_webview_window(crate::MAIN_WINDOW);
+    let picker = app.clone();
+    // The dialog blocks until the user answers: off the async runtime's threads.
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = picker.dialog().file();
+        if let Some(window) = &window {
+            dialog = dialog.set_parent(window);
+        }
+        dialog.blocking_pick_folder()
+    })
+    .await;
+    state.dialog_open.store(false, Ordering::SeqCst);
+    let Some(folder) = picked.map_err(|_| Coded::new("destination_dialog_failed"))? else {
+        return Ok(None);
+    };
+    let path = folder
+        .into_path()
+        .map_err(|_| Coded::new("destination_not_folder"))?;
+    state.issue_destination(&path).map(Some)
+}
+
+/// Makes a plan that moves Items into a folder on the same drive.
+#[tauri::command]
+#[specta::specta]
+pub async fn plans_move(
+    app: AppHandle,
+    item_ids: Vec<u32>,
+    destination: DestinationRef,
+) -> Result<PlanView, Coded> {
+    blocking(move || {
+        let locations = app.state::<LocationsState>().locations();
+        app.state::<PlansState>().move_items(
+            &app.state::<Browse>(),
+            &locations,
+            &item_ids,
+            &destination,
+        )
+    })
+    .await
+}
+
 /// A plan to try again what a batch skipped or failed.
 #[tauri::command]
 #[specta::specta]
@@ -680,6 +901,8 @@ mod tests {
         locations: Vec<Location>,
         plans: PlansState,
         ids: Vec<u32>,
+        index: PathBuf,
+        base: PathBuf,
     }
 
     fn caps() -> VolumeCaps {
@@ -719,6 +942,7 @@ mod tests {
             .iter()
             .map(|name| {
                 let path = root.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
                 std::fs::write(&path, format!("content of {name}")).unwrap();
                 let stat = NativeFileOps.stat(&path).unwrap();
                 assert_eq!(stat.kind, EntryKind::File);
@@ -747,7 +971,7 @@ mod tests {
             })
             .collect();
         let stored = db.upsert_items(&items, Timestamp(1)).unwrap();
-        let volumes = Arc::new(FakeVolumes::single("v", root.clone(), caps()));
+        let volumes = Arc::new(FakeVolumes::single("v", base.clone(), caps()));
         let machine = Machine {
             os: Os::current(),
             protected: ProtectedPaths::for_os(Os::Linux, &base, Path::new("/"), &[]),
@@ -762,7 +986,9 @@ mod tests {
             )),
         };
         Fixture {
-            browse: Browse::new(index),
+            browse: Browse::new(index.clone()),
+            index,
+            base: base.clone(),
             locations: vec![loc],
             plans: PlansState::new(base.join("state.db"), machine),
             ids: stored
@@ -999,5 +1225,338 @@ mod tests {
 
     fn report_batch(report: &BatchReportView) -> u32 {
         report.batch_id as u32
+    }
+
+    /// A folder inside the Location that the index knows: returns its Item ID.
+    fn add_dir(f: &Fixture, name: &str) -> u32 {
+        let path = f.root.join(name);
+        std::fs::create_dir(&path).unwrap();
+        let stat = NativeFileOps.stat(&path).unwrap();
+        let item = Item {
+            id: None,
+            location: LocationId(1),
+            kind: ItemKind::Dir,
+            category: TypeCategory::of(ItemKind::Dir, name, false),
+            identity: Identity {
+                volume: VolumeId("v".into()),
+                file: stat.file_id,
+                path,
+            },
+            content: ContentStamp {
+                size: 0,
+                modified: stat.modified,
+                changed: stat.changed,
+                hash: None,
+            },
+            created: None,
+            is_hidden: false,
+            is_placeholder: false,
+            is_screenshot: false,
+            is_os_metadata: false,
+        };
+        let mut db = IndexDb::open(&f.index).unwrap();
+        let ids = db.upsert_items(&[item], Timestamp(2)).unwrap();
+        u32::try_from(ids[0].0).unwrap()
+    }
+
+    #[test]
+    fn a_move_into_a_folder_item_is_planned_and_applied() {
+        let f = fixture(&["a.txt", "b.txt"]);
+        let dir = add_dir(&f, "sub");
+        let view = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &f.ids,
+                &DestinationRef::Item { id: dir },
+            )
+            .unwrap();
+        assert_eq!(view.kind, "move");
+        assert_eq!(view.operations[0].new_name.as_deref(), Some("a.txt"));
+        assert!(
+            view.issues.iter().all(|i| i.severity != "blocking"),
+            "{:?}",
+            view.issues
+        );
+        let (report, _) = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(report.done, 2.0);
+        assert!(f.root.join("sub").join("a.txt").exists());
+        assert!(!f.root.join("a.txt").exists());
+    }
+
+    #[test]
+    fn a_move_onto_a_location_goes_into_its_root_and_an_unusable_location_is_refused() {
+        let mut f = fixture(&["sub/a.txt"]);
+        let location = f.locations[0].id.0;
+        let view = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &f.ids,
+                &DestinationRef::Location {
+                    id: u32::try_from(location).unwrap(),
+                },
+            )
+            .unwrap();
+        let (report, _) = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(report.done, 1.0);
+        assert!(f.root.join("a.txt").exists());
+
+        // A Location nobody added, and one that went offline.
+        f.locations[0].online = false;
+        for destination in [
+            DestinationRef::Location { id: 99 },
+            DestinationRef::Location {
+                id: u32::try_from(location).unwrap(),
+            },
+        ] {
+            let refused = f
+                .plans
+                .move_items(&f.browse, &f.locations, &f.ids, &destination)
+                .unwrap_err();
+            assert_eq!(refused.code, "destination_unknown");
+        }
+    }
+
+    #[test]
+    fn a_move_can_be_undone_and_every_file_goes_back() {
+        use kipple_engine::executor::{ApplyRequest, Executor, Select};
+        let f = fixture(&["a.txt", "b.txt"]);
+        let dir = add_dir(&f, "sub");
+        let view = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &f.ids,
+                &DestinationRef::Item { id: dir },
+            )
+            .unwrap();
+        let (report, _) = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(report.done, 2.0);
+        assert!(!f.root.join("a.txt").exists());
+
+        let mut db = f.plans.db().unwrap();
+        let facts = f.plans.facts(&f.locations).unwrap();
+        let m = &f.plans.machine;
+        let undone = Executor::new(&mut db, &facts, &*m.volumes, &*m.files, &*m.trash)
+            .undo(
+                BatchId(i64::from(report_batch(&report))),
+                Select::Batch,
+                &ApplyRequest::manual(),
+            )
+            .unwrap();
+        assert!(undone.skipped.is_empty(), "{:?}", undone.skipped);
+        assert_eq!(undone.batch.done, 2);
+        for name in ["a.txt", "b.txt"] {
+            assert!(f.root.join(name).exists(), "{name} is back");
+            assert!(!f.root.join("sub").join(name).exists());
+        }
+    }
+
+    #[test]
+    fn a_picked_folder_outside_the_locations_works_by_token_and_only_while_the_token_lives() {
+        let f = fixture(&["a.txt"]);
+        let elsewhere = f.base.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let token = f.plans.issue_destination(&elsewhere).unwrap();
+        assert_eq!(token.name, "elsewhere");
+        let view = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &f.ids,
+                &DestinationRef::Token {
+                    token: token.token.clone(),
+                },
+            )
+            .unwrap();
+        assert!(
+            view.issues.iter().all(|i| i.severity != "blocking"),
+            "{:?}",
+            view.issues
+        );
+        let (report, _) = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(report.done, 1.0);
+        assert!(elsewhere.join("a.txt").exists());
+
+        // A token nobody issued is nothing.
+        let unknown = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &f.ids,
+                &DestinationRef::Token { token: "x".into() },
+            )
+            .unwrap_err();
+        assert_eq!(unknown.code, "destination_unknown");
+    }
+
+    #[test]
+    fn without_its_token_a_folder_outside_the_locations_is_not_a_destination() {
+        // The same folder, but the plan is made while the token is live and applied after it is gone.
+        let f = fixture(&["a.txt"]);
+        let elsewhere = f.base.join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        let token = f.plans.issue_destination(&elsewhere).unwrap();
+        let view = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &f.ids,
+                &DestinationRef::Token { token: token.token },
+            )
+            .unwrap();
+        f.plans.destinations().clear();
+        let (report, _) = f
+            .plans
+            .apply(
+                &view.id,
+                &[],
+                &ConsentChoice::default(),
+                &f.locations,
+                |_| {},
+            )
+            .unwrap();
+        assert_eq!(report.skipped, 1.0);
+        assert!(f.root.join("a.txt").exists());
+    }
+
+    #[test]
+    fn a_move_to_another_drive_is_refused_with_its_own_code() {
+        let mut f = fixture(&["a.txt"]);
+        let other = f.base.join("other");
+        std::fs::create_dir(&other).unwrap();
+        let mut volumes = FakeVolumes::single("v", f.root.clone(), caps());
+        volumes
+            .volumes
+            .extend(FakeVolumes::single("w", other.clone(), caps()).volumes);
+        f.plans.machine.volumes = Box::new(volumes);
+        let token = f.plans.issue_destination(&other).unwrap();
+        let refused = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &f.ids,
+                &DestinationRef::Token { token: token.token },
+            )
+            .unwrap_err();
+        assert_eq!(refused.code, "move_cross_volume");
+    }
+
+    #[test]
+    fn items_already_there_or_that_hold_the_destination_are_left_out() {
+        let f = fixture(&["a.txt"]);
+        let dir = add_dir(&f, "sub");
+        let inner = add_dir(&f, "sub/inner");
+        // `a.txt` is already in the root; `sub` holds `sub/inner`.
+        let into_root = f.plans.issue_destination(&f.root).unwrap();
+        let none = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &f.ids,
+                &DestinationRef::Token {
+                    token: into_root.token,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(none.code, "plan_empty");
+        let none = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &[dir],
+                &DestinationRef::Item { id: inner },
+            )
+            .unwrap_err();
+        assert_eq!(none.code, "plan_empty");
+        let both = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &[f.ids[0], dir],
+                &DestinationRef::Item { id: inner },
+            )
+            .unwrap();
+        assert_eq!(both.skipped.len(), 1);
+        assert_eq!(both.skipped[0].code, "move_into_itself");
+    }
+
+    #[test]
+    fn a_file_or_a_protected_folder_is_no_destination() {
+        let f = fixture(&["a.txt"]);
+        let not_folder = f
+            .plans
+            .move_items(
+                &f.browse,
+                &f.locations,
+                &[],
+                &DestinationRef::Item { id: f.ids[0] },
+            )
+            .unwrap_err();
+        assert_eq!(not_folder.code, "destination_not_folder");
+        assert_eq!(
+            f.plans
+                .issue_destination(&f.root.join("a.txt"))
+                .unwrap_err()
+                .code,
+            "destination_not_folder"
+        );
+        assert_eq!(
+            f.plans
+                .issue_destination(Path::new("/usr"))
+                .map_or_else(|e| e.code, |_| String::new()),
+            if Path::new("/usr").is_dir() {
+                "destination_protected"
+            } else {
+                "destination_not_folder"
+            }
+        );
     }
 }

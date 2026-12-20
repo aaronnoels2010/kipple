@@ -20,6 +20,28 @@ const ERRORS: Record<string, string> = {
   item_offline: "plan.error.itemOffline",
   item_outside_location: "plan.error.itemOutsideLocation",
   item_missing: "plan.error.itemMissing",
+  already_there: "plan.error.alreadyThere",
+  move_into_itself: "plan.error.moveIntoItself",
+  move_cross_volume: "plan.error.moveCrossVolume",
+  destination_unknown: "plan.error.destinationUnknown",
+  destination_not_folder: "plan.error.destinationNotFolder",
+  destination_protected: "plan.error.destinationProtected",
+  destination_dialog_failed: "plan.error.destinationDialogFailed",
 };
 
 export const planErrorKey = (code: string) => ERRORS[code] ?? "plan.error.unknown";
+
+/** Locale key for each Validator issue code (`IssueView.code`), worded for a count of files. */
+const ISSUES: Record<string, string> = {
+  conflict: "plan.issue.conflict",
+  protected: "plan.issue.protected",
+  invalid_name: "plan.issue.invalidName",
+  locked: "plan.issue.locked",
+  placeholder: "plan.issue.placeholder",
+  outside_locations: "plan.issue.outsideLocations",
+  no_trash_on_volume: "plan.issue.noTrashOnVolume",
+  cross_volume_not_supported: "plan.issue.crossVolumeNotSupported",
+  sync_root_notice: "plan.issue.syncRootNotice",
+};
+
+export const planIssueKey = (code: string) => ISSUES[code] ?? "plan.issue.unknown";

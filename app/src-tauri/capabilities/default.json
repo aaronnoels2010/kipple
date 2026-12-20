@@ -45,6 +45,8 @@
     "allow-rename-presets-save",
     "allow-rename-presets-delete",
     "allow-plans-retry",
+    "allow-plans-move",
+    "allow-destinations-pick",
     "allow-batches-skipped",
     "allow-plans-tidy",
     "allow-permissions-status",

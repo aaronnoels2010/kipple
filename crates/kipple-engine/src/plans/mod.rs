@@ -16,6 +16,7 @@
 mod resolve;
 mod retry;
 
+use std::path::Path;
 use std::time::SystemTime;
 
 use kipple_core::item::Item;
@@ -151,9 +152,9 @@ pub fn source_of(item: &Item) -> Source {
     }
 }
 
-/// The operations of a cleanup: every item to the Trash. Items inside another selected folder are
-/// left out (the folder takes them along, and a second operation would fail), and so are repeats.
-pub fn trash_operations(items: &[Item]) -> Vec<Operation> {
+/// The Sources of `items` once each, leaving out what lies inside another selected folder (the
+/// folder takes it along, and a second operation on it would fail), in path order.
+fn independent_sources(items: &[Item]) -> Vec<Source> {
     let mut sources: Vec<Source> = items.iter().map(source_of).collect();
     sources.sort_by(|a, b| a.path().cmp(b.path()));
     sources.dedup_by(|b, a| a.path() == b.path());
@@ -168,8 +169,26 @@ pub fn trash_operations(items: &[Item]) -> Vec<Operation> {
             kept.push(source);
         }
     }
-    kept.into_iter()
+    kept
+}
+
+/// The operations of a cleanup: every item to the Trash.
+pub fn trash_operations(items: &[Item]) -> Vec<Operation> {
+    independent_sources(items)
+        .into_iter()
         .map(|target| Operation::Trash { target })
+        .collect()
+}
+
+/// The operations of a move: every item into the folder `dest`, keeping its name. The caller has
+/// checked that `dest` is on the items' volume; the Validator checks it again.
+pub fn move_operations(items: &[Item], dest: &Path) -> Vec<Operation> {
+    independent_sources(items)
+        .into_iter()
+        .filter_map(|from| {
+            let to = kipple_core::paths::child(dest, from.path().file_name()?);
+            Some(Operation::Move { from, to })
+        })
         .collect()
 }
 

@@ -42,6 +42,8 @@ const COMMAND_NAMES: &[&str] = &[
     "rename_presets_save",
     "rename_presets_delete",
     "plans_retry",
+    "plans_move",
+    "destinations_pick",
     "batches_skipped",
     "plans_tidy",
     "permissions_status",

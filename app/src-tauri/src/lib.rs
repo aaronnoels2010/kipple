@@ -155,6 +155,9 @@ fn create_main_window(app: &AppHandle, theme: ThemePreference) -> tauri::Result<
         // reports the window's real theme.
         .theme(appearance::forced_theme(theme))
         .initialization_script(theme_bootstrap_script(theme))
+        // Moves by drag & drop (K-7.1) use the page's own HTML5 drag events, which Windows only
+        // delivers with Tauri's file-drop handler off. Kipple takes no files dropped from outside.
+        .disable_drag_drop_handler()
         .on_navigation(move |url| {
             match navigation::decide(url, dev_url.as_ref(), Platform::current()) {
                 Decision::Allow => true,

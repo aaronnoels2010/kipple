@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useCallback, useMemo, useRef, useState } from "react";
-import { FolderSearch, ExternalLink, PencilLine } from "lucide-react";
+import { type DragEvent, useCallback, useMemo, useRef, useState } from "react";
+import { ExternalLink, FolderInput, FolderSearch, PencilLine, Scissors } from "lucide-react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { EmptyState } from "../../components/EmptyState";
 import { Kbd } from "../../components/Kbd";
+import type { ItemView } from "../../bindings";
 import { useBrowseState } from "./BrowseProvider";
 import { ConfirmOpenDialog } from "./ConfirmOpenDialog";
 import { QuickLook } from "./QuickLook";
@@ -16,6 +17,10 @@ import { BackendError, useItems } from "./useItems";
 import { useLocations } from "./useLocations";
 import { useOpenItem } from "./useOpenItem";
 import { InlineRename } from "../rename/InlineRename";
+import { MoveNoticeBar } from "../move/MoveNoticeBar";
+import { type MoveTarget, useMove } from "../move/MoveProvider";
+import { hasModifier, shortcutLabel } from "../../shell/platform";
+import { locationName } from "./format";
 import { useScans } from "./useScans";
 
 /** Browse (K-2.9): every Item in the index, filtered, sorted and searched, as a list or a grid. */
@@ -43,6 +48,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     if (from?.isConnected) from.focus();
     setRenaming(undefined);
   }, []);
+  const move = useMove();
 
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
@@ -60,6 +66,20 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     hasMore: Boolean(hasNextPage),
     loadMore,
     label: intl.formatMessage({ id: "browse.list" }),
+    drag: move && {
+      onDragStart: (e: DragEvent, item: ItemView) => move.startDrag(e, [item]),
+      onDrop: (e: DragEvent, item: ItemView) => move.drop(e, { destination: { kind: "item", id: item.id }, name: item.name }),
+      cutIds: new Set(move.clipboard.map((i) => i.id)),
+    },
+  };
+  const selected = items.find((i) => i.id === selectedId);
+  /** Where a paste goes: the selected folder, else the Location Browse shows. */
+  const pasteTarget = (): MoveTarget | null => {
+    if (selected?.kind === "dir" && !selected.offline && !move?.clipboard.some((i) => i.id === selected.id)) {
+      return { destination: { kind: "item", id: selected.id }, name: selected.name };
+    }
+    const location = locations.data?.find((l) => l.id === state.location && l.enabled && l.online);
+    return location ? { destination: { kind: "location", id: location.id }, name: locationName(location) } : null;
   };
   const noLocations = locations.data?.length === 0;
   const searching = state.search.trim() !== "";
@@ -110,10 +130,22 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
           e.preventDefault();
           startRename(selectedId);
         }
+        // Cut and paste move files (K-7.1). Not in a field: there they cut and paste text.
+        if (move && !field && hasModifier(e.nativeEvent) && !e.altKey && !e.shiftKey) {
+          const key = e.key.toLowerCase();
+          if (key === "x" && selected) {
+            e.preventDefault();
+            move.cut([selected]);
+          } else if (key === "v" && move.clipboard.length > 0) {
+            e.preventDefault();
+            move.paste(pasteTarget());
+          }
+        }
       }}
     >
       <Toolbar />
       <ScanStatus scans={scans} locations={locations.data ?? []} />
+      <MoveNoticeBar />
       {opener.error && (
         <p role="alert" className="flex items-center justify-between gap-3 rounded-md bg-comb-soft px-3 py-2 text-comb">
           <FormattedMessage id={opener.error} />
@@ -136,6 +168,12 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
           <ActionButton icon={ExternalLink} label="open.action.open" keys="Enter" onClick={() => void opener.open(selectedId)} />
           <ActionButton icon={FolderSearch} label="open.action.reveal" keys="R" onClick={() => void opener.reveal(selectedId)} />
           <ActionButton icon={PencilLine} label="rename.action.rename" keys="F2" onClick={() => startRename(selectedId)} />
+          {move && selected && (
+            <>
+              <ActionButton icon={Scissors} label="move.action.cut" keys={shortcutLabel("X")} onClick={() => move.cut([selected])} />
+              <ActionButton icon={FolderInput} label="move.action.moveTo" onClick={() => move.moveTo([selected])} />
+            </>
+          )}
         </div>
       )}
       {onRename && items.length > 0 && (
@@ -155,7 +193,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
   );
 }
 
-function ActionButton({ icon: Icon, label, keys, onClick }: { icon: typeof ExternalLink; label: string; keys: string; onClick: () => void }) {
+function ActionButton({ icon: Icon, label, keys, onClick }: { icon: typeof ExternalLink; label: string; keys?: string; onClick: () => void }) {
   return (
     <button
       type="button"
@@ -164,7 +202,7 @@ function ActionButton({ icon: Icon, label, keys, onClick }: { icon: typeof Exter
     >
       <Icon size={16} strokeWidth={1.9} aria-hidden="true" />
       <FormattedMessage id={label} />
-      <Kbd>{keys}</Kbd>
+      {keys && <Kbd>{keys}</Kbd>}
     </button>
   );
 }

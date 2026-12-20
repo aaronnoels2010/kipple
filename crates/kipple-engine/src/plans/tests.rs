@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kipple_core::category::TypeCategory;
 use kipple_core::identity::{ContentStamp, Identity, VolumeId};
@@ -88,5 +88,33 @@ fn every_error_has_a_code() {
     assert_eq!(
         PlanError::Resolution(ResolutionError::TooMany).code(),
         "resolution_invalid"
+    );
+}
+
+#[test]
+fn a_move_keeps_each_name_in_the_new_folder_and_takes_a_folders_contents_along() {
+    let items = [
+        item("/loc/dir/inner.txt", ItemKind::File),
+        item("/loc/dir", ItemKind::Dir),
+        item("/loc/b.txt", ItemKind::File),
+    ];
+    let operations = move_operations(&items, Path::new("/dest"));
+    let moves: Vec<_> = operations
+        .iter()
+        .map(|op| match op {
+            Operation::Move { from, to } => (
+                from.path().to_string_lossy().into_owned(),
+                to.to_string_lossy().into_owned(),
+            ),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    let sep = std::path::MAIN_SEPARATOR;
+    assert_eq!(
+        moves,
+        [
+            ("/loc/b.txt".to_string(), format!("/dest{sep}b.txt")),
+            ("/loc/dir".to_string(), format!("/dest{sep}dir")),
+        ]
     );
 }

@@ -20,6 +20,8 @@ export function CheatSheet({ open, onOpenChange }: { open: boolean; onOpenChange
     [["Enter"], t("shortcuts.open")],
     [["R"], t("shortcuts.reveal", { os })],
     [["F2"], t("shortcuts.rename")],
+    [[shortcutLabel("X")], t("shortcuts.cut")],
+    [[shortcutLabel("V")], t("shortcuts.paste")],
     [[shortcutLabel("A")], t("shortcuts.selectAll")],
     [[os === "macos" ? "⌫" : t("key.delete")], t("shortcuts.trash", { os })],
     [["K"], t("shortcuts.keep")],
