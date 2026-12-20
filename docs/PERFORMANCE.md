@@ -1,0 +1,79 @@
+# Performance
+
+How Kipple is held to its performance targets ([FUNCTIONAL_PLAN §0](FUNCTIONAL_PLAN.md#performance-targets-mvp)): what is measured, the numbers so far, and how the nightly benchmark catches regressions (K-8.4).
+
+## What runs
+
+| Piece | What it does |
+|---|---|
+| `kipple-cli bench --files N [--trash N]` | Generates a tree of N files and measures every target that runs without a window: first scan, `optimize`, rescans, enrich (with the OS's last-used signals), browse pages, search, thumbnails, building and validating a 10,000-operation plan, opening previews, hashing and the detectors. Prints `key=value` lines, the process's peak memory included. `--trash N` also moves N files to the **real Trash** and back with an Undo, so only use it on a machine whose Trash you don't mind (CI runners). Code: `crates/kipple-cli/src/bench*.rs`. |
+| `cargo xtask bench-compare` | Compares a saved run with `bench/baseline.json` for one OS and tree size, writes a JSON summary and a Markdown table (the job summary), and fails on a regression. Code and unit tests: `xtask/src/bench_compare.rs`. |
+| `.github/workflows/bench-nightly.yml` | Every night at 03:23 UTC: 100k files with 1,000 trashes, on `ubuntu-latest`, `windows-latest` and `macos-latest`. By hand (Run workflow): 100k or 1M files, the number of trashes, and optionally the idle-memory job. Artifacts: `bench-<os>-<files>` (`bench.txt`, `summary.json`) and `idle-memory-<os>`. |
+| `scripts/bench/idle-memory.sh` / `.ps1` | The real app's idle memory (the idle-memory job): a release build started in portable mode (fresh `KippleData` next to the binary, so no user data is touched), first launch, window open, 45 s to start plus 30 s idle, the whole process family summed as in [spike S8](../spikes/s8-idle-memory/README.md). Median of 3 runs. |
+
+A 100k run takes about 50 s on an M3 Max, plus the build; 1M takes about 6.5 minutes there. The macOS runner is much slower (spike S4: up to 14x on a 1M scan), so **1M runs on request only**.
+
+## Targets and numbers
+
+macOS: Apple M3 Max laptop (16 cores, 48 GB, macOS 27.2), release build, warm cache, 2026-12-20. Windows and Linux: **filled by the nightly run**: run the workflow, then copy each runner's numbers from its job summary into this table (and its entry into the baseline, see below).
+
+| §0 target | Benchmark key(s) | macOS 100k | macOS 1M | Windows | Linux |
+|---|---|---|---|---|---|
+| Up to 1M files | the whole 1M run | – | ✅ completes, peak memory 145 MB (K-2.6 budget 150 MB) | filled by the nightly run (1M by hand) | filled by the nightly run (1M by hand) |
+| First scan of 100k files < 60 s | `first_scan_ms` | ✅ 2.9 s | 29.1 s (no target) | filled by the nightly run | filled by the nightly run |
+| Rescan of 100k unchanged files < 5 s | `rescan_ms` | ✅ 0.30 s | 5.2 s (no target) | filled by the nightly run | filled by the nightly run |
+| (rescan after 1% changed) | `changed_rescan_ms` | 0.62 s | 7.1 s | filled by the nightly run | filled by the nightly run |
+| List scroll, filtering < 100 ms | `browse_first_ms`, `browse_walk_worst_ms` (30 pages deep) | ✅ < 1 ms, < 1 ms | ✅ < 1 ms, < 1 ms | filled by the nightly run | filled by the nightly run |
+| | `browse_worst_ms` (first page of 8 filters × 4 sorts × 2 directions) | ✅ 26 ms | ⚠️ 297 ms, see below | filled by the nightly run | filled by the nightly run |
+| | `search_common_ms`, `search_rare_ms` (a page of a name search) | ✅ 16 ms, < 1 ms | ⚠️ 168 ms, < 1 ms, see below | filled by the nightly run | filled by the nightly run |
+| | Browse memory in the webview | ✅ ≤ 3,000 rows (≈ 1 MB) kept, see below | ✅ same | same code | same code |
+| Selection < 100 ms | – | not measured (UI only; tests use a layout-less DOM) | | | |
+| Quick preview < 300 ms | `preview_worst_ms` (backend: checks, token, first response; text 200 KB, PNG 3 MB, PDF 8 MB, first 16 MB of a 64 MB video) | ✅ 2 ms | ✅ 2 ms | filled by the nightly run | filled by the nightly run |
+| | `thumbnail_each_ms` (128 px of a 512 px PNG, OS generator then Kipple's decoder, cache miss) | 16 ms | 16 ms | filled by the nightly run | filled by the nightly run |
+| Idle memory in the tray < 200 MB | idle-memory job: `idle_rss_mb`, `idle_private_mb` | ✅ 163 MB RSS with the window open (the tray is v1), see "Idle memory" | | filled by the nightly run (idle-memory job) | filled by the nightly run (idle-memory job) |
+| (Trash 1,000 files and Undo) | `trash_ms`, `trash_restore_ms` | 1.1 s, 6.8 s (5k tree), see "Trash" | | filled by the nightly run | filled by the nightly run |
+| (plans) | `plan_validate_ms`, `plan_build_ms` (10,000 Trash operations) | 0.24 s, 0.30 s | 0.31 s, 0.37 s | filled by the nightly run | filled by the nightly run |
+| (background work) | `enrich_ms`, `hash_ms`, `detect_ms` | 9.0 s, 0.2 s, 1.2 s | 117 s, 4.9 s, 15.3 s | filled by the nightly run | filled by the nightly run |
+
+What the headless numbers leave out: rendering in the webview (decoding a picture, pdf.js, a video player's start, laying out rows). The preview numbers are the backend half of opening one; the rest needs the real app (K-8.7 E2E).
+
+### Over target at 1M: browse with a rare filter, and common-word search
+
+At 1M Items the first page of a **type filter sorted by name** takes 140 to 200 ms (images 190 ms, documents 147 ms, installers 137 ms, archives 141 ms; every other filter and sort stays under 30 ms). The generated names cluster by prefix, as real ones often do (every camera picture is `IMG_…`): sorted by name, the first images come after hundreds of thousands of other Items, so the 8,000-row window of the sort index (ARCHITECTURE §6.1) holds none, and the query falls back to the type index and sorts every match. K-2.9's own index benchmark (`browse_benchmark`, names mixed) never hits that case (≤ 14 ms). Not fixed in K-8.4, because the fix is a schema choice: composite `(type_category, name, id)` indexes (and per sort key) make these pages instant but cost disk (K-2.9's three sort indexes added 80 MB at 1M) and scan write time. At 100k the same pages take ≤ 26 ms.
+
+Name search for a common word sorted by name has to sort every match (ARCHITECTURE §6.1): 90 to 170 ms at 1M, a known cost since K-2.2/K-2.9. Typing already waits 200 ms before it searches, so the result shows within about 0.4 s of the last key. Sorted by size, date or last used it stays under 35 ms. Not changed in K-8.4; a cache or a folded-name column are the options if it feels slow in use.
+
+### Browse memory in the webview (fixed in K-8.4)
+
+The Browse list used to keep every page it loaded (`useInfiniteQuery` without `maxPages`, K-2.9 note). One loaded row costs about 320 bytes of JavaScript heap (measured in V8 with realistic paths; JavaScriptCore is similar or larger), so scrolling through a 1M-Item list would have held about **320 MB**, over the 200 MB budget for the whole app. Now the list keeps at most 10 pages (3,000 rows, about 1 MB): scrolling on loads the next page and drops the first, scrolling back loads the dropped page again. The backend's keyset cursors only lead forward, so each page parameter remembers the one before it, and its row offset (`app/src/features/browse/useItems.ts`, test `useItems.test.tsx`). Rows before the loaded window are drawn empty until they load. Trade-offs: the details panel and keyboard selection lose an Item whose page was dropped (scroll back and it is found again), and "Rename listed" means the loaded rows.
+
+### Trash
+
+`kipple-cli bench --files 5000 --trash 1000` on the laptop: the Executor trashed 1,000 files in **1.1 s** (about 1.1 ms each, each Trash committed to the journal on its own, MVP_TASKS K-4.4) and the Undo put all 1,000 back in **6.8 s** (about 6.8 ms each). No §0 target covers it; the per-item commit is not the bottleneck at this size. The nightly runs the same 1,000 on each runner (`trash_*` keys, reported until a baseline has them).
+
+### Idle memory
+
+§0 means idle **in the tray**, with the webview destroyed. The tray is v1 (FUNCTIONAL_PLAN), so the MVP app can't be measured that way; spike S8 measured that state with a stand-in app loading the real UI: 27 MB (Windows), 124 MB (macOS runner), 213 MB RSS / 145 MB PSS (Linux runner, software rendering).
+
+What the idle-memory job measures instead is the real app **with its window open** on the first screen (onboarding), after a first launch: an upper bound for the tray state. Laptop, one run (`RUNS=1 WAIT=15 IDLE=20`): **163 MB RSS** over 4 processes, 126 MB physical footprint (without sudo, macOS hides the footprint of Apple's WebKit services, so that column only covers what it can see; CI has passwordless sudo). Windows and Linux: filled by the nightly run (idle-memory job) (Run workflow with "idle memory" ticked). An app with a 1M index open isn't measured here: the index lives in SQLite's page cache, bounded by `cache_size`, and the list by `maxPages` above.
+
+## The nightly comparison
+
+`cargo xtask bench-compare --run bench.txt --os <linux|windows|macos>` reads the entry `entries.<os>.<files>` of `bench/baseline.json` and, for every key in either:
+
+- **times** (`*_ms`): fails when the run is over `time_factor` × the baseline (default 3) **and** over the baseline + 50 ms. The factor covers runner noise (the same runner image varies up to 2x between days); the 50 ms keeps keys of a few milliseconds from flapping.
+- **peak memory** (`peak_*_mb`): fails over 1.5 × the baseline and over the baseline + 32 MB.
+- **targets**: fails when a key was within its §0 target in the baseline and is over it now (first scan 60 s and rescan 5 s at 100k; browse and search 100 ms; preview 300 ms; peak memory 150 MB at 1M). A key already over its target in the baseline is reported as "over target (known)".
+- counts (`items`, `hash_mb`, `trash_done`…) are shown, not compared. A key in the baseline but missing from the run is reported as "missing".
+
+**No entry for the OS and size: nothing fails.** The table is still written, and the comparer prints the entry to paste. That is the state of Windows, Linux and every 1M size today.
+
+The macOS 100k entry was seeded from the laptop above with `time_factor: 6`, because a `macos-latest` runner is several times slower than an M3 Max. Replace it with the runner's own numbers once the first nightly has run, and drop the `time_factor`.
+
+### Updating the baseline
+
+1. Run the workflow (or wait for the nightly). For an OS and size with no entry, the log of the "Compare" step prints `No baseline for <os> at <files> files … put this under entries.<os>."<files>"` and then the JSON. For one that has an entry already, download `bench.txt` from the run's artifact and print the JSON with an empty baseline: `echo '{"entries":{}}' > empty.json && cargo xtask bench-compare --run bench.txt --os <os> --baseline empty.json`.
+2. Paste the JSON into `bench/baseline.json` under `entries.<os>."<files>"`, set `source` to the runner and date.
+3. Update the table above, and commit both. A deliberate slowdown (a new feature that costs time) is handled the same way: commit the new baseline with the change and say why in the commit.
+
+Run it locally: `cargo run -p kipple-cli --release -- bench --files 100000 > bench.txt && cargo xtask bench-compare --run bench.txt --os macos`.
