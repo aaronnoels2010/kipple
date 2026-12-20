@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { type DragEvent, useState } from "react";
 import { useIntl } from "react-intl";
+
+import { carriesItems } from "../move/drag";
+import { useMove } from "../move/MoveProvider";
 
 import { useBrowseState } from "./BrowseProvider";
 import { locationName } from "./format";
@@ -11,6 +15,8 @@ export function SidebarLocations({ onBrowse }: { onBrowse: () => void }) {
   const intl = useIntl();
   const { state, update } = useBrowseState();
   const { data: locations } = useLocations();
+  const move = useMove();
+  const [over, setOver] = useState<number>();
   if (!locations || locations.length === 0) return null;
   const choose = (location: number | undefined) => {
     update({ location });
@@ -20,6 +26,26 @@ export function SidebarLocations({ onBrowse }: { onBrowse: () => void }) {
     `flex min-h-[30px] w-full items-center gap-2.5 rounded-md border px-2.5 text-start ${
       active ? "border-border bg-surface text-text shadow-1" : "border-transparent text-muted hover:bg-surface-2 hover:text-text"
     }`;
+  /** Items dragged from Browse onto a Location move into its root folder (K-7.1). */
+  const dropOn = (id: number, name: string) => {
+    const takes = (e: DragEvent) => {
+      if (!carriesItems(e.dataTransfer)) return false;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      return true;
+    };
+    return {
+      onDragEnter: (e: DragEvent) => takes(e) && setOver(id),
+      onDragOver: takes,
+      onDragLeave: (e: DragEvent) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((current) => (current === id ? undefined : current));
+      },
+      onDrop: (e: DragEvent) => {
+        setOver(undefined);
+        move?.drop(e, { destination: { kind: "location", id }, name });
+      },
+    };
+  };
   return (
     <section aria-label={intl.formatMessage({ id: "sidebar.locations" })} className="mt-3 grid min-h-0 gap-0.5 overflow-y-auto">
       <h2 className="px-2.5 pb-1 text-xs font-semibold tracking-wide text-faint uppercase">
@@ -38,7 +64,8 @@ export function SidebarLocations({ onBrowse }: { onBrowse: () => void }) {
             aria-pressed={state.location === location.id}
             title={location.path}
             onClick={() => choose(location.id)}
-            className={row(state.location === location.id)}
+            {...(move && location.enabled && location.online && dropOn(location.id, name))}
+            className={`${row(state.location === location.id)} ${over === location.id ? "outline-2 -outline-offset-2 outline-yolk outline-dashed" : ""}`}
           >
             <span
               role="img"

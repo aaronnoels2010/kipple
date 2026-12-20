@@ -6,6 +6,7 @@ import { FormattedMessage } from "react-intl";
 import { EmptyState } from "./components/EmptyState";
 import { BrowseProvider, useBrowseState } from "./features/browse/BrowseProvider";
 import { BrowseScreen } from "./features/browse/BrowseScreen";
+import { MoveProvider } from "./features/move/MoveProvider";
 import { Onboarding } from "./features/onboarding/Onboarding";
 import { useOnboardingStep } from "./features/onboarding/useOnboarding";
 import { RenameScreen } from "./features/rename/RenameScreen";
@@ -32,7 +33,9 @@ export default function App() {
   return (
     <QueryClientProvider client={client}>
       <BrowseProvider>
-        <Root />
+        <MoveProvider>
+          <Root />
+        </MoveProvider>
       </BrowseProvider>
     </QueryClientProvider>
   );

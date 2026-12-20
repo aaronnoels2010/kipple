@@ -4,11 +4,12 @@
 // Focus stays on the list; the selected row is announced with `aria-activedescendant`.
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CloudOff, HardDriveDownload } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type DragEvent, type KeyboardEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { FormattedMessage, type IntlShape, useIntl } from "react-intl";
 
 import type { ItemView, SortField, SortSpec } from "../../bindings";
 import { formatBytes } from "../../i18n/format";
+import { carriesItems } from "../move/drag";
 import { formatDate } from "./format";
 import { iconFor, SORT_FIELDS } from "./model";
 import { useElementWidth } from "./useElementWidth";
@@ -33,6 +34,46 @@ interface ViewProps {
   hasMore: boolean;
   loadMore: () => void;
   label: string;
+  /** Moves by drag & drop (K-7.1): rows drag, folder rows take drops. Off when not given. */
+  drag?: DragProps;
+}
+
+export interface DragProps {
+  onDragStart: (e: DragEvent, item: ItemView) => void;
+  onDrop: (e: DragEvent, item: ItemView) => void;
+  /** What Cut holds: shown faded until it is pasted. */
+  cutIds: ReadonlySet<number>;
+}
+
+/** The drag & drop handlers of one row or tile, and whether a drag hovers over it. */
+function useDrag(drag: DragProps | undefined) {
+  const [over, setOver] = useState<number>();
+  const handlers = (item: ItemView) => {
+    if (!drag || isDimmed(item)) return {};
+    const start = { draggable: true, onDragStart: (e: DragEvent) => drag.onDragStart(e, item) };
+    if (item.kind !== "dir") return start;
+    const takes = (e: DragEvent) => {
+      if (!carriesItems(e.dataTransfer)) return false;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      return true;
+    };
+    return {
+      ...start,
+      onDragEnter: (e: DragEvent) => takes(e) && setOver(item.id),
+      onDragOver: takes,
+      onDragLeave: (e: DragEvent) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((id) => (id === item.id ? undefined : id));
+      },
+      onDrop: (e: DragEvent) => {
+        setOver(undefined);
+        drag.onDrop(e, item);
+      },
+    };
+  };
+  const look = (item: ItemView) =>
+    `${over === item.id ? "outline-2 -outline-offset-2 outline-yolk outline-dashed" : ""} ${drag?.cutIds.has(item.id) ? "opacity-50" : ""}`;
+  return { handlers, look };
 }
 
 const rowId = (id: number) => `item-${id}`;
@@ -170,6 +211,7 @@ export function ItemList(props: ViewProps & { sort: SortSpec; onSort: (field: So
   const intl = useIntl();
   const { scrollRef, virtualizer, visible, onKeyDown, selected } = useBrowseView({ ...props, columns: 1, rowHeight: ROW_HEIGHT });
   const { items, selectedId, onSelect, onOpen, sort, onSort, label } = props;
+  const drag = useDrag(props.drag);
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1.5">
       <div className={`grid ${COLUMNS} items-center gap-3 px-3`} role="presentation">
@@ -196,10 +238,11 @@ export function ItemList(props: ViewProps & { sort: SortSpec; onSort: (field: So
               aria-selected={active}
               onClick={() => onSelect(item.id)}
               onDoubleClick={() => onOpen(item.id)}
+              {...drag.handlers(item)}
               title={item.path}
               className={`absolute inset-x-0 grid ${COLUMNS} items-center gap-3 border-b border-border px-3 ${
                 active ? "bg-yolk-soft" : "hover:bg-surface-2"
-              } ${isDimmed(item) ? "text-muted" : ""}`}
+              } ${isDimmed(item) ? "text-muted" : ""} ${drag.look(item)}`}
               style={{ height: ROW_HEIGHT, transform: `translateY(${row.start}px)` }}
             >
               <span className="flex min-w-0 items-center gap-2.5">
@@ -225,6 +268,7 @@ export function ItemGrid(props: ViewProps) {
   const columns = Math.max(1, Math.floor((width - 2) / TILE_WIDTH));
   const { scrollRef, virtualizer, visible, onKeyDown, selected } = useBrowseView({ ...props, columns, rowHeight: TILE_HEIGHT });
   const { items, selectedId, onSelect, onOpen, label } = props;
+  const drag = useDrag(props.drag);
   return (
     <div ref={widthRef} className="flex min-h-0 flex-1 flex-col">
       <Scroller
@@ -250,11 +294,12 @@ export function ItemGrid(props: ViewProps) {
                   role="option"
                   aria-selected={active}
                   onClick={() => onSelect(item.id)}
-              onDoubleClick={() => onOpen(item.id)}
+                  onDoubleClick={() => onOpen(item.id)}
+                  {...drag.handlers(item)}
                   title={item.path}
                   className={`m-1 flex w-[140px] flex-col items-center justify-center gap-1.5 rounded-md border px-2 py-2 text-center ${
                     active ? "border-yolk bg-yolk-soft" : "border-transparent hover:bg-surface-2"
-                  } ${isDimmed(item) ? "text-muted" : ""}`}
+                  } ${isDimmed(item) ? "text-muted" : ""} ${drag.look(item)}`}
                 >
                   <Icon item={item} size={36} />
                   <span className="line-clamp-2 w-full break-words">{item.name}</span>
