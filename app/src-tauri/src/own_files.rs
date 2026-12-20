@@ -39,6 +39,12 @@ pub fn write_atomic(path: &Path, bytes: &[u8], access: Access) -> io::Result<()>
     std::fs::rename(&tmp, path)
 }
 
+/// Creates a folder of Kipple's own (and its parents); one that already exists is fine.
+#[allow(clippy::disallowed_methods)]
+pub fn create_own_dir(path: &Path) -> io::Result<()> {
+    std::fs::create_dir_all(path)
+}
+
 /// Deletes a folder of Kipple's own data and everything in it (Settings → Remove all Kipple
 /// data). Callers check that it is one of Kipple's folders first ([`crate::own_data`]). A folder
 /// that is already gone is fine.

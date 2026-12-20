@@ -118,13 +118,16 @@ where
     Registry::default().with(file)
 }
 
-fn appender(log_dir: &Path) -> Result<RollingFileAppender, tracing_appender::rolling::InitError> {
-    RollingFileAppender::builder()
+fn appender(log_dir: &Path) -> Result<RollingFileAppender, Box<dyn std::error::Error>> {
+    // The appender prunes old files before it creates the folder: on a first run that printed
+    // "Error reading the log directory/files" to stderr.
+    crate::own_files::create_own_dir(log_dir)?;
+    Ok(RollingFileAppender::builder()
         .rotation(Rotation::DAILY)
         .filename_prefix("kipple")
         .filename_suffix("log")
         .max_log_files(KEEP_DAYS)
-        .build(log_dir)
+        .build(log_dir)?)
 }
 
 /// The log file, which can be let go: Windows can't delete a folder with an open file in it
@@ -405,6 +408,35 @@ mod tests {
         std::fs::File::create(&blocker).unwrap();
         // A path "inside" a regular file can never be created.
         assert_ne!(load_or_create_key(&blocker.join("redaction.key")), [0; 32]);
+    }
+
+    /// The first run has no log folder yet. tracing-appender reports problems with `eprintln!`,
+    /// which the test harness would swallow, so this runs itself again in a child process (with
+    /// `KIPPLE_TEST_FIRST_RUN_LOG_DIR` set) and checks the child's real stderr.
+    #[test]
+    fn the_first_run_creates_the_log_folder_without_complaining() {
+        const NAME: &str =
+            "logging::tests::the_first_run_creates_the_log_folder_without_complaining";
+        if let Some(dir) = std::env::var_os("KIPPLE_TEST_FIRST_RUN_LOG_DIR") {
+            let mut sink = Sink::new(appender(Path::new(&dir)).unwrap());
+            sink.write_all(b"first\n").unwrap();
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let logs = root.path().join("app.kipple.desktop").join("logs");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .env("KIPPLE_TEST_FIRST_RUN_LOG_DIR", &logs)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{stderr}");
+        assert!(
+            String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "the child didn't run the test"
+        );
+        assert!(!stderr.contains("log directory"), "{stderr}");
+        assert!(read_logs(&logs).contains("first"));
     }
 
     #[test]
