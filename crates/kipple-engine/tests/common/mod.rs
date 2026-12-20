@@ -260,13 +260,14 @@ impl Rig {
     }
 
     /// Startup after a crash: the `running` batches are marked `interrupted` and settled by
-    /// identity.
+    /// identity. At the real time, like the app: an entry recovered as done says the step was
+    /// done by then, and Undo skips what was born later (K-4.8).
     pub fn reconcile(&mut self) -> Vec<Reconciled> {
         reconcile_interrupted(
             &mut self.db,
             &*self.volumes,
             &NativeDirectories,
-            Timestamp(1),
+            Timestamp::from_system_time(std::time::SystemTime::now()),
         )
         .expect("reconciled")
     }
