@@ -8,7 +8,7 @@ import { PreferencesCard } from "./PreferencesCard";
 
 afterEach(() => clearMocks());
 
-const THRESHOLDS = { stale_months: 12, installer_age_days: 30, screenshot_age_days: 30, large_file_mb: 500, large_old_months: 24 };
+const THRESHOLDS = { installer_age_days: 30, screenshot_age_days: 30, large_file_mb: 500, large_old_months: 12 };
 
 function setup({ portable = false, setError }: { portable?: boolean; setError?: string } = {}) {
   const sets: unknown[] = [];
@@ -36,7 +36,7 @@ describe("Preferences", () => {
     const sets = setup();
     fireEvent.click(await screen.findByRole("switch", { name: "Start Kipple when I log in" }));
     await waitFor(() => expect(sets).toHaveLength(1));
-    expect(sets[0]).toEqual({ language: null, launch_at_login: true, update_check: null, thresholds: null, onboarding: null });
+    expect(sets[0]).toEqual({ language: null, launch_at_login: true, update_check: null, thresholds: null, onboarding: null, keep_rule: null });
   });
 
   it("sends a changed threshold on blur, with the others unchanged", async () => {
@@ -50,7 +50,7 @@ describe("Preferences", () => {
 
   it("restores a threshold that is not a number without asking the backend", async () => {
     const sets = setup();
-    const field = await screen.findByLabelText("Stale after (months)");
+    const field = await screen.findByLabelText("Large file unused for (months)");
     fireEvent.change(field, { target: { value: "" } });
     fireEvent.blur(field);
     expect(sets).toHaveLength(0);

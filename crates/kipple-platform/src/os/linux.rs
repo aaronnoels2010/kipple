@@ -112,14 +112,19 @@ fn fs_uuid(source: &str) -> Option<String> {
         })
 }
 
+/// `$XDG_DATA_HOME`, or `~/.local/share` where it is unset or not absolute (the XDG spec says
+/// to ignore a relative one).
+pub(super) fn xdg_data_home(home: &Path) -> PathBuf {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".local/share"))
+}
+
 /// The device of the user's Trash (`$XDG_DATA_HOME/Trash`, or its nearest existing parent):
 /// files on that device go to the home Trash (S9).
 fn home_trash_device(home: &Path) -> Option<u64> {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join(".local/share"));
-    data_home
+    xdg_data_home(home)
         .join("Trash")
         .ancestors()
         .find_map(|dir| std::fs::metadata(dir).ok())
@@ -280,11 +285,7 @@ pub struct NativeLastUsed {
 
 impl NativeLastUsed {
     pub fn new(home: PathBuf) -> Self {
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
-            .unwrap_or_else(|| home.join(".local/share"));
-        Self::in_data_dir(&data)
+        Self::in_data_dir(&xdg_data_home(&home))
     }
 
     /// Reads the lists in `data`, the XDG data folder (`~/.local/share`).
@@ -417,10 +418,7 @@ pub struct NativeInstalledApps {
 
 impl NativeInstalledApps {
     pub fn new(home: PathBuf) -> Self {
-        let data = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|dir| dir.is_absolute())
-            .unwrap_or_else(|| home.join(".local/share"));
+        let data = xdg_data_home(&home);
         Self {
             dpkg_status: "/var/lib/dpkg/status".into(),
             flatpak_dirs: vec!["/var/lib/flatpak/app".into(), data.join("flatpak/app")],
@@ -453,17 +451,54 @@ impl NativeInstalledApps {
     }
 }
 
-fn rpm_packages() -> Vec<InstalledApp> {
-    let output = std::process::Command::new("rpm")
+/// How long `rpm -qa` may take: it reads the whole package database, which is quick, but a
+/// locked or broken database can make it hang.
+const RPM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// The most of its output read: a few thousand packages take well under this.
+const RPM_OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// The packages `rpm -qa` lists, or none if it fails or takes longer than `timeout` (then it is
+/// killed). The detector checks for a cancel right after the port answers, so a cancel waits at
+/// most this long.
+fn rpm_packages(timeout: std::time::Duration) -> Vec<InstalledApp> {
+    use std::io::Read;
+    let Ok(mut child) = std::process::Command::new("rpm")
         .args(["-qa", "--qf", "%{NAME}\t%{VERSION}\n"])
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .output();
-    match output {
-        Ok(out) if out.status.success() => {
-            super::installed::parse_rpm_list(&String::from_utf8_lossy(&out.stdout))
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    // Read while it runs: a full pipe would make it wait for us forever.
+    let stdout = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(out) = stdout {
+            let _ = out.take(RPM_OUTPUT_LIMIT).read_to_end(&mut bytes);
         }
-        _ => Vec::new(),
+        bytes
+    });
+    let started = std::time::Instant::now();
+    let succeeded = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status.success(),
+            Ok(None) if started.elapsed() < timeout => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
+        }
+    };
+    let bytes = reader.join().unwrap_or_default();
+    if succeeded {
+        super::installed::parse_rpm_list(&String::from_utf8_lossy(&bytes))
+    } else {
+        Vec::new()
     }
 }
 
@@ -474,7 +509,7 @@ impl InstalledApps for NativeInstalledApps {
             apps.extend(super::installed::parse_dpkg_status(&status));
         }
         if self.rpm {
-            apps.extend(rpm_packages());
+            apps.extend(rpm_packages(RPM_TIMEOUT));
         }
         for dir in &self.flatpak_dirs {
             for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {

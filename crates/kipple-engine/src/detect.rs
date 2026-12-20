@@ -9,7 +9,16 @@
 //! - **Scope.** Only enabled Locations that are online (by the index's flag and a fresh check)
 //!   are read, and only theirs are replaced: an offline Location keeps its Items and its stored
 //!   candidates, which the index hides until it is back (`IndexDb::candidates`).
-//! - **Marks** are the last step: a candidate a mark hides is never stored (`MarkSet`).
+//! - **Incremental runs.** [`detect_in`] re-runs the detectors for some Locations only (the
+//!   ones a scan changed): each per-Location detector costs a SQL scan of those Locations' rows.
+//!   Duplicates span Locations, so that detector always runs over every online one (a SQL
+//!   `GROUP BY` over the full hashes, then one lookup per set of copies).
+//! - **Marks** are the last step: a candidate a mark hides is never stored (`MarkSet`). A
+//!   folder mark is found by its folder's file ID; where the index has no folder with that ID
+//!   (a volume without stable IDs, a folder not scanned yet), the path the mark was made with
+//!   still counts, so a mark errs on the side of hiding.
+//! - **Hard links** are one file: copies with the same volume and file ID count once among
+//!   duplicates, since trashing a link frees nothing.
 //! - **Placeholders** are never opened. They stay in the metadata-only detectors with 0
 //!   reclaimable bytes; the UI shows those rows disabled.
 //! - **Re-running** is the engine's job after the index changes (a scan, enrich or hash pass, a
@@ -22,19 +31,20 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use kipple_core::detect::{
-    Candidate, Confidence, DetectorId, DupCopy, GroupId, InstalledApp, KeepRule, Reason,
-    ReasonCode, Row, TargetOs, Thresholds, Verdict, archive_extracted, archive_stem,
+    AppKeys, Candidate, Confidence, DetectorId, DupCopy, ExtractedFolder, GroupId, KeepRule,
+    Reason, ReasonCode, Row, TargetOs, Thresholds, Verdict, archive_extracted, archive_stem,
     download_incomplete, empty_dir, empty_file, installer_old, large_old, screenshot_old,
     suggest_keep,
 };
 use kipple_core::identity::VolumeId;
-use kipple_core::item::ItemId;
-use kipple_core::location::{Location, LocationId, LocationKind, UserFolder};
+use kipple_core::item::{Item, ItemId};
+use kipple_core::location::{Location, LocationId};
 use kipple_core::marks::MarkSet;
 use kipple_core::time::Timestamp;
 use kipple_index::{DuplicateGroupWrite, IndexDb, RowScan, StateDb, StateError};
 use kipple_platform::{Directories, EntryKind, InstalledApps, Os, Volumes};
 
+use crate::archive_listing::{ArchiveEntry, zip_listing};
 use crate::jobs::JobError;
 use crate::locations::is_online;
 use crate::scan::{Control, is_os_metadata};
@@ -146,20 +156,47 @@ pub fn detect(
     control: &dyn Control,
     now: Timestamp,
 ) -> Result<DetectSummary, DetectError> {
+    detect_in(index, state, ports, config, detectors, None, control, now)
+}
+
+/// [`detect`] for the Locations in `only` (when given): what a scan of those Locations can have
+/// changed. The duplicate detector still looks at every online Location: a copy anywhere can
+/// make or break a group.
+#[allow(clippy::too_many_arguments)]
+pub fn detect_in(
+    index: &mut IndexDb,
+    state: &mut StateDb,
+    ports: &DetectPorts,
+    config: &DetectConfig,
+    detectors: &[DetectorId],
+    only: Option<&[LocationId]>,
+    control: &dyn Control,
+    now: Timestamp,
+) -> Result<DetectSummary, DetectError> {
     let locations = index.locations()?;
-    let scope: Vec<LocationId> = locations
+    let online: Vec<LocationId> = locations
         .iter()
         .filter(|l| l.enabled && l.online && is_online(l, ports.volumes))
         .map(|l| l.id)
         .collect();
+    let narrowed: Vec<LocationId> = online
+        .iter()
+        .copied()
+        .filter(|l| only.is_none_or(|only| only.contains(l)))
+        .collect();
     let marks = load_marks(index, state)?;
     let mut summary = DetectSummary::default();
     for (done, &detector) in detectors.iter().enumerate() {
-        control.checkpoint().map_err(|_| DetectError::Cancelled)?;
+        checkpoint(control)?;
         control.progress(done as u64, Some(detectors.len() as u64));
+        let scope = if detector == DetectorId::Duplicate {
+            &online
+        } else {
+            &narrowed
+        };
         let run = Run {
             index,
-            scope: &scope,
+            scope,
             locations: &locations,
             marks: &marks,
             ports,
@@ -177,10 +214,14 @@ pub fn detect(
                 return Err(e);
             }
         };
-        index.replace_candidates(detector, &scope)?;
+        index.replace_candidates(detector, scope)?;
         summary.candidates.push((detector, found));
     }
     Ok(summary)
+}
+
+fn checkpoint(control: &dyn Control) -> Result<(), DetectError> {
+    control.checkpoint().map_err(|_| DetectError::Cancelled)
 }
 
 /// The copy of a stored group of duplicates that `rule` would keep: what the duplicate resolver
@@ -191,25 +232,21 @@ pub fn keep_for_group(
     group: GroupId,
     rule: KeepRule,
 ) -> Result<Option<ItemId>, DetectError> {
-    let documents: HashSet<LocationId> = index
-        .locations()?
-        .iter()
-        .filter(|l| l.kind == LocationKind::UserFolder(UserFolder::Documents))
-        .map(|l| l.id)
-        .collect();
     let copies: Vec<DupCopy> = index
         .group_members(group)?
-        .into_iter()
-        .filter_map(|item| {
-            Some(DupCopy {
-                item: item.id?,
-                born: born(item.created, item.content.modified),
-                in_documents: documents.contains(&item.location),
-                path: item.identity.path,
-            })
-        })
+        .iter()
+        .filter_map(|(item, in_documents)| dup_copy(item, *in_documents))
         .collect();
     Ok(suggest_keep(&copies, rule))
+}
+
+fn dup_copy(item: &Item, in_documents: bool) -> Option<DupCopy> {
+    Some(DupCopy {
+        item: item.id?,
+        path: item.identity.path.clone(),
+        born: born(item.created, item.content.modified),
+        in_documents,
+    })
 }
 
 /// When a copy's content first existed: the earlier of its created and modified times. A copy
@@ -253,40 +290,52 @@ struct Run<'a> {
     control: &'a dyn Control,
     now: Timestamp,
     /// Asked at the first installer, so a run without one costs nothing.
-    installed: OnceCell<Vec<InstalledApp>>,
+    installed: OnceCell<Vec<AppKeys>>,
 }
 
-/// The candidates of a run, buffered for the staging table.
-struct Buffer<'a> {
-    run: &'a Run<'a>,
-    detector: DetectorId,
-    pending: Vec<Candidate>,
-    found: u64,
+/// Values collected until there are `limit`, then written in one go: candidates and groups go
+/// to the staging table in transactions of a batch each.
+struct Batch<'w, T> {
+    pending: Vec<T>,
+    limit: usize,
+    write: &'w dyn Fn(&[T]) -> Result<(), DetectError>,
 }
 
-impl Buffer<'_> {
-    fn offer(&mut self, row: &Row, verdict: Verdict) -> Result<(), DetectError> {
-        self.pending.push(Candidate {
-            item: row.id,
-            detector: self.detector,
-            confidence: verdict.confidence,
-            reason: verdict.reason,
-            reclaim_bytes: row.reclaim_bytes(),
-            group: None,
-        });
-        self.found += 1;
-        if self.pending.len() >= BATCH {
+impl<'w, T> Batch<'w, T> {
+    fn new(limit: usize, write: &'w dyn Fn(&[T]) -> Result<(), DetectError>) -> Self {
+        Self {
+            pending: Vec::new(),
+            limit,
+            write,
+        }
+    }
+
+    fn push(&mut self, value: T) -> Result<(), DetectError> {
+        self.pending.push(value);
+        if self.pending.len() >= self.limit {
             self.flush()?;
         }
         Ok(())
     }
 
     fn flush(&mut self) -> Result<(), DetectError> {
-        self.run
-            .index
-            .stage_candidates(&self.pending, self.run.now)?;
-        self.pending.clear();
+        if !self.pending.is_empty() {
+            (self.write)(&self.pending)?;
+            self.pending.clear();
+        }
         Ok(())
+    }
+}
+
+/// Runs one step of a streamed row inside an index callback, which can only say "go on" or
+/// "stop": a failure is kept in `failure` for after the stream, and stops it.
+fn step(failure: &mut Option<DetectError>, result: Result<(), DetectError>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(e) => {
+            *failure = Some(e);
+            false
+        }
     }
 }
 
@@ -306,12 +355,7 @@ impl Run<'_> {
                 })
             }
             DetectorId::ArchiveExtracted => self.stream(detector, &RowScan::Archives, &|row| {
-                let Some(stem) = archive_stem(&row.name) else {
-                    return Ok(None);
-                };
-                let parent = row.path.parent().unwrap_or(Path::new(""));
-                let has = self.index.has_nonempty_dir(row.location, parent, stem)?;
-                Ok(archive_extracted(row, has))
+                Ok(archive_extracted(row, self.extracted_folder(row)?))
             }),
             DetectorId::DownloadIncomplete => {
                 let scan = RowScan::PartialDownloads {
@@ -352,11 +396,84 @@ impl Run<'_> {
         }
     }
 
-    /// The installed apps. A port that can't answer (`Unsupported`, unreadable) gives none: only
-    /// the installers for another OS are found then.
-    fn installed_apps(&self) -> &[InstalledApp] {
-        self.installed
-            .get_or_init(|| self.ports.installed.installed_apps().unwrap_or_default())
+    /// The installed apps, with their names split into words once for the run. A port that
+    /// can't answer (`Unsupported`, unreadable) gives none: only the installers for another OS
+    /// are found then.
+    fn installed_apps(&self) -> &[AppKeys] {
+        self.installed.get_or_init(|| {
+            let apps = self.ports.installed.installed_apps().unwrap_or_default();
+            apps.iter().map(AppKeys::of).collect()
+        })
+    }
+
+    /// How the folder an archive would extract to compares with the archive. Only zip archives
+    /// are listed (read from their end, never extracted); a placeholder is never read.
+    fn extracted_folder(&self, row: &Row) -> Result<ExtractedFolder, DetectError> {
+        let Some(stem) = archive_stem(&row.name) else {
+            return Ok(ExtractedFolder::Missing);
+        };
+        let parent = row.path.parent().unwrap_or(Path::new(""));
+        let Some(folder) = self.index.nonempty_dir(row.location, parent, stem)? else {
+            return Ok(ExtractedFolder::Missing);
+        };
+        if row.is_placeholder || row.ext.as_deref() != Some("zip") {
+            return Ok(ExtractedFolder::Unchecked);
+        }
+        let listing = crate::enrich::open(&row.path)
+            .ok()
+            .and_then(|mut file| zip_listing(&mut file, row.size));
+        let Some(entries) = listing else {
+            return Ok(ExtractedFolder::Unchecked);
+        };
+        // Extracted as is (`foo/a.jpg` for `a.jpg`), or with the archive's own top folder as
+        // the folder (`foo/a.jpg` for `foo/a.jpg`).
+        for strip in [false, true] {
+            if self.all_extracted(row.location, &folder, &entries, strip)? {
+                return Ok(ExtractedFolder::Complete);
+            }
+        }
+        Ok(ExtractedFolder::Partial)
+    }
+
+    /// Whether every file of `entries` is in `folder` with its size. With `strip`, an entry's
+    /// first component must be the folder's own name, and is left out.
+    fn all_extracted(
+        &self,
+        location: LocationId,
+        folder: &Path,
+        entries: &[ArchiveEntry],
+        strip: bool,
+    ) -> Result<bool, DetectError> {
+        let folder_name = folder.file_name().map(|n| n.to_string_lossy());
+        for entry in entries {
+            // OS metadata a zip tool adds (`__MACOSX/`, `._name`, `.DS_Store`) isn't extracted.
+            if entry.components[0] == "__MACOSX"
+                || entry.components.last().is_some_and(|c| is_os_metadata(c))
+            {
+                continue;
+            }
+            let mut parts = entry.components.iter();
+            if strip
+                && parts.next().map(|first| first.to_lowercase())
+                    != folder_name.as_ref().map(|n| n.to_lowercase())
+            {
+                return Ok(false);
+            }
+            let rest: Vec<&String> = parts.collect();
+            if rest.is_empty() {
+                return Ok(false);
+            }
+            let path = rest.iter().fold(folder.to_path_buf(), |dir, part| {
+                kipple_core::paths::child(&dir, std::ffi::OsStr::new(part.as_str()))
+            });
+            match self.index.item_at(location, &path)? {
+                Some(item)
+                    if item.kind == kipple_core::item::ItemKind::File
+                        && item.content.size == entry.size => {}
+                _ => return Ok(false),
+            }
+        }
+        Ok(true)
     }
 
     /// Streams the rows of `scan`, hides what a mark hides, keeps what `decide` accepts.
@@ -366,44 +483,41 @@ impl Run<'_> {
         scan: &RowScan,
         decide: &dyn Fn(&Row) -> Result<Option<Verdict>, DetectError>,
     ) -> Result<u64, DetectError> {
-        let mut buffer = Buffer {
-            run: self,
-            detector,
-            pending: Vec::new(),
-            found: 0,
-        };
+        let write = |batch: &[Candidate]| Ok(self.index.stage_candidates(batch, self.now)?);
+        let mut batch = Batch::new(BATCH, &write);
+        let mut found = 0u64;
         let mut rows = 0u64;
         let mut failure = None;
         let result = self.index.for_each_row(scan, self.scope, &mut |row| {
             rows += 1;
-            let step = (|| {
+            let result = (|| {
                 if rows.is_multiple_of(CHECK_EVERY) {
-                    self.control
-                        .checkpoint()
-                        .map_err(|_| DetectError::Cancelled)?;
+                    checkpoint(self.control)?;
                 }
                 if self.marks.hides(&row.volume, row.file, &row.path, detector) {
                     return Ok(());
                 }
-                match decide(&row)? {
-                    Some(verdict) => buffer.offer(&row, verdict),
-                    None => Ok(()),
-                }
+                let Some(verdict) = decide(&row)? else {
+                    return Ok(());
+                };
+                found += 1;
+                batch.push(Candidate {
+                    item: row.id,
+                    detector,
+                    confidence: verdict.confidence,
+                    reason: verdict.reason,
+                    reclaim_bytes: row.reclaim_bytes(),
+                    group: None,
+                })
             })();
-            match step {
-                Ok(()) => true,
-                Err(e) => {
-                    failure = Some(e);
-                    false
-                }
-            }
+            step(&mut failure, result)
         });
         if let Some(e) = failure {
             return Err(e);
         }
         result?;
-        buffer.flush()?;
-        Ok(buffer.found)
+        batch.flush()?;
+        Ok(found)
     }
 
     /// Groups of files with the same size and full hash (the hash jobs, `crate::hash`, fill the
@@ -411,7 +525,10 @@ impl Run<'_> {
     /// candidate, and is the one kept if there is one: a pinned file is the original.
     fn duplicates(&self) -> Result<u64, DetectError> {
         let t = &self.config.thresholds;
-        let mut pending: Vec<DuplicateGroupWrite> = Vec::new();
+        let write = |groups: &[DuplicateGroupWrite]| {
+            Ok(self.index.stage_duplicate_groups(groups, self.now)?)
+        };
+        let mut batch = Batch::new(GROUP_BATCH, &write);
         let mut found = 0u64;
         let mut sets = 0u64;
         let mut failure = None;
@@ -420,37 +537,24 @@ impl Run<'_> {
             t.duplicate_min_bytes,
             &mut |size, hash| {
                 sets += 1;
-                let step = (|| -> Result<(), DetectError> {
+                let result = (|| {
                     if sets.is_multiple_of(CHECK_EVERY / 8) {
-                        self.control
-                            .checkpoint()
-                            .map_err(|_| DetectError::Cancelled)?;
+                        checkpoint(self.control)?;
                     }
                     let Some(group) = self.duplicate_group(size, hash)? else {
                         return Ok(());
                     };
                     found += group.candidates.len() as u64;
-                    pending.push(group);
-                    if pending.len() >= GROUP_BATCH {
-                        self.index.stage_duplicate_groups(&pending, self.now)?;
-                        pending.clear();
-                    }
-                    Ok(())
+                    batch.push(group)
                 })();
-                match step {
-                    Ok(()) => Ok(true),
-                    Err(e) => {
-                        failure = Some(e);
-                        Ok(false)
-                    }
-                }
+                Ok(step(&mut failure, result))
             },
         );
         if let Some(e) = failure {
             return Err(e);
         }
         result?;
-        self.index.stage_duplicate_groups(&pending, self.now)?;
+        batch.flush()?;
         Ok(found)
     }
 
@@ -463,7 +567,18 @@ impl Run<'_> {
         size: u64,
         hash: [u8; 32],
     ) -> Result<Option<DuplicateGroupWrite>, DetectError> {
-        let members = self.index.items_with_hash(self.scope, size, &hash)?;
+        let mut members = self.index.items_with_hash(self.scope, size, &hash)?;
+        // Hard links of one file are one copy: trashing a link frees nothing. The first (lowest
+        // ID) stands for them.
+        let mut seen = HashSet::new();
+        members.retain(|(item, _)| {
+            let id = &item.identity;
+            id.file
+                .is_none_or(|file| seen.insert((id.volume.clone(), file)))
+        });
+        if members.len() < 2 {
+            return Ok(None);
+        }
         // 2: pinned, 1: hidden by another mark, 0: free to suggest.
         let rank: Vec<u8> = members
             .iter()
@@ -484,12 +599,7 @@ impl Run<'_> {
             .iter()
             .zip(&rank)
             .filter(|(_, r)| best == 0 || **r == best)
-            .map(|((item, in_documents), _)| DupCopy {
-                item: item.id.expect("a stored Item has an ID"),
-                path: item.identity.path.clone(),
-                born: born(item.created, item.content.modified),
-                in_documents: *in_documents,
-            })
+            .filter_map(|((item, in_documents), _)| dup_copy(item, *in_documents))
             .collect();
         let Some(keep) = suggest_keep(&pool, self.config.keep_rule) else {
             return Ok(None);

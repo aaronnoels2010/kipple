@@ -15,7 +15,9 @@ use tauri_plugin_autostart::ManagerExt as _;
 use crate::ipc::Coded;
 use crate::own_data::OwnDirs;
 use crate::pick::{Pick, PickError, pick};
-use crate::settings::{self, LanguagePreference, OnboardingStep, Settings, Thresholds};
+use crate::settings::{
+    self, KeepRulePreference, LanguagePreference, OnboardingStep, Settings, Thresholds,
+};
 
 /// The marker and schema number of an exported config file.
 const CONFIG_KEY: &str = "kipple_config";
@@ -30,6 +32,7 @@ pub struct SettingsView {
     pub launch_at_login: bool,
     pub update_check: bool,
     pub thresholds: Thresholds,
+    pub keep_rule: KeepRulePreference,
     /// Portable mode: no login entry and no update check (the app has no fixed place).
     pub portable: bool,
     /// The onboarding step to show; `done` once finished or skipped.
@@ -44,6 +47,14 @@ pub struct SettingsPatch {
     pub update_check: Option<bool>,
     pub thresholds: Option<Thresholds>,
     pub onboarding: Option<OnboardingStep>,
+    pub keep_rule: Option<KeepRulePreference>,
+}
+
+impl SettingsPatch {
+    /// Changes what the detectors find: they run again.
+    fn changes_detectors(&self) -> bool {
+        self.thresholds.is_some() || self.keep_rule.is_some()
+    }
 }
 
 /// What an import did.
@@ -60,6 +71,7 @@ impl SettingsView {
             launch_at_login: settings.launch_at_login && !portable,
             update_check: settings.update_check && !portable,
             thresholds: settings.thresholds,
+            keep_rule: settings.keep_rule,
             portable,
             onboarding: settings.onboarding,
         }
@@ -86,6 +98,9 @@ fn apply(settings: &mut Settings, patch: &SettingsPatch, portable: bool) -> Resu
     if let Some(step) = patch.onboarding {
         settings.onboarding = step;
     }
+    if let Some(rule) = patch.keep_rule {
+        settings.keep_rule = rule;
+    }
     Ok(())
 }
 
@@ -98,6 +113,7 @@ fn export_config(settings: &Settings) -> String {
     out.insert("theme".into(), json(&settings.theme));
     out.insert("update_check".into(), settings.update_check.into());
     out.insert("thresholds".into(), json(&settings.thresholds));
+    out.insert("keep_rule".into(), json(&settings.keep_rule));
     if let Some(rules) = settings.other().get("rules") {
         out.insert("rules".into(), rules.clone());
     }
@@ -137,6 +153,9 @@ fn import_config(
     }
     if let Some(given) = file.get("thresholds") {
         settings.thresholds = settings.thresholds.merged(given);
+    }
+    if let Some(rule) = valid(&file, "keep_rule") {
+        settings.keep_rule = rule;
     }
     let mut rules = 0;
     if let Some(Value::Array(imported)) = file.get("rules") {
@@ -213,9 +232,20 @@ pub async fn settings_set(app: AppHandle, patch: SettingsPatch) -> Result<Settin
             };
             result.map_err(|e| e.to_string())
         })?;
+        if patch.changes_detectors() {
+            rerun_detectors(&app);
+        }
         Ok(SettingsView::of(&saved, dirs.portable))
     })
     .await
+}
+
+/// Runs the detectors again over every Location, with the saved settings.
+fn rerun_detectors(app: &AppHandle) {
+    use tauri::Manager as _;
+    if let Some(scans) = app.try_state::<crate::scans::Scans>() {
+        scans.analysis().request(None);
+    }
 }
 
 /// The language to show: the user's choice, or the OS's.
@@ -297,6 +327,9 @@ pub async fn config_import(app: AppHandle) -> Result<Option<ImportReport>, Coded
             }
         })
         .map_err(|_| Coded::new("settings_save_failed"))?;
+        if report.is_some() {
+            rerun_detectors(&app);
+        }
         failure.map_or(Ok(report), Err)
     })
     .await
@@ -328,13 +361,13 @@ mod tests {
     #[test]
     fn an_import_sets_what_the_file_has_and_keeps_the_rest() {
         let mut s = Settings::default();
-        s.thresholds.stale_months = 6;
+        s.thresholds.large_old_months = 6;
         import_config(&mut s, &rules_file(""), false).unwrap();
         assert_eq!(s.language, LanguagePreference::Nl);
         assert_eq!(s.theme, ThemePreference::Dark);
         assert_eq!(s.thresholds.installer_age_days, 90);
         assert_eq!(
-            s.thresholds.stale_months, 6,
+            s.thresholds.large_old_months, 6,
             "a threshold the file lacks keeps its value"
         );
         assert!(!s.launch_at_login, "the login entry never travels");
@@ -357,12 +390,14 @@ mod tests {
         let mut a = Settings::default();
         a.language = LanguagePreference::En;
         a.thresholds.large_file_mb = 250;
+        a.keep_rule = KeepRulePreference::ShortestPath;
         a.update_check = true;
         a.launch_at_login = true;
         let mut b = Settings::default();
         import_config(&mut b, &export_config(&a), false).unwrap();
         assert_eq!(b.language, a.language);
         assert_eq!(b.thresholds, a.thresholds);
+        assert_eq!(b.keep_rule, KeepRulePreference::ShortestPath);
         assert!(b.update_check);
         assert!(!b.launch_at_login);
     }
@@ -420,14 +455,14 @@ mod tests {
         let (_dir, path) = file();
         let patch = SettingsPatch {
             thresholds: Some(Thresholds {
-                stale_months: 0,
+                large_old_months: 0,
                 installer_age_days: u32::MAX,
                 ..Thresholds::default()
             }),
             ..Default::default()
         };
         let s = change_settings(&path, &patch, false, |_| Ok(())).unwrap();
-        assert_eq!(s.thresholds.stale_months, 1);
+        assert_eq!(s.thresholds.large_old_months, 1);
         assert_eq!(s.thresholds.installer_age_days, 100_000);
     }
 
@@ -436,16 +471,16 @@ mod tests {
         let mut s = Settings::default();
         s.language = LanguagePreference::Nl;
         s.theme = ThemePreference::Dark;
-        s.thresholds.stale_months = 6;
+        s.thresholds.large_old_months = 6;
         import_config(
             &mut s,
-            r#"{"kipple_config":1,"language":"klingon","theme":7,"thresholds":{"stale_months":"many","large_file_mb":9}}"#,
+            r#"{"kipple_config":1,"language":"klingon","theme":7,"thresholds":{"large_old_months":"many","large_file_mb":9}}"#,
             false,
         )
         .unwrap();
         assert_eq!(s.language, LanguagePreference::Nl);
         assert_eq!(s.theme, ThemePreference::Dark);
-        assert_eq!(s.thresholds.stale_months, 6);
+        assert_eq!(s.thresholds.large_old_months, 6);
         assert_eq!(s.thresholds.large_file_mb, 9);
     }
 

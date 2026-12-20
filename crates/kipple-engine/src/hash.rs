@@ -22,7 +22,7 @@ use kipple_core::item::Item;
 use kipple_core::location::LocationId;
 use kipple_core::time::Timestamp;
 use kipple_index::{HashUpdate, IndexDb};
-use kipple_platform::{Placeholders, Volumes};
+use kipple_platform::{Placeholders, PortError, Volumes};
 
 use crate::enrich::open;
 use crate::jobs::JobError;
@@ -51,7 +51,7 @@ impl std::fmt::Debug for HashPorts<'_> {
     }
 }
 
-/// What a slice did.
+/// What a slice (or a whole pass, added up) did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HashSummary {
     /// Size groups looked at.
@@ -64,6 +64,17 @@ pub struct HashSummary {
     pub bytes: u64,
     /// Where the next slice starts (the last size done); `None` when this one reached the end.
     pub next: Option<u64>,
+}
+
+impl std::ops::AddAssign for HashSummary {
+    /// Adds the counts; `next` is the later slice's.
+    fn add_assign(&mut self, slice: Self) {
+        self.sizes += slice.sizes;
+        self.quick += slice.quick;
+        self.full += slice.full;
+        self.bytes += slice.bytes;
+        self.next = slice.next;
+    }
 }
 
 /// Why a slice stopped. Each has a stable code for the UI (ADR-0004).
@@ -144,7 +155,8 @@ pub fn full_hash(
     between: &mut dyn FnMut() -> Result<(), JobError>,
 ) -> Result<[u8; 32], FullHashError> {
     let mut hasher = blake3::Hasher::new();
-    let mut buffer = vec![0u8; 1024 * 1024];
+    // A small file needs no MiB of buffer.
+    let mut buffer = vec![0u8; usize::try_from(size.clamp(1, 1024 * 1024)).unwrap_or(1)];
     let mut left = size;
     let mut since_check = 0;
     while left > 0 {
@@ -185,7 +197,13 @@ pub fn confirm_full_hash(
     expected: &[u8; 32],
     placeholders: &dyn Placeholders,
 ) -> bool {
-    if placeholders.is_placeholder(path).unwrap_or(false) {
+    // No placeholder service on this OS: nothing is one. Any other failure: unknown counts as one.
+    let placeholder = match placeholders.is_placeholder(path) {
+        Ok(p) => p,
+        Err(PortError::Unsupported) => false,
+        Err(PortError::Io(_)) => true,
+    };
+    if placeholder {
         return false;
     }
     let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -200,9 +218,104 @@ pub fn confirm_full_hash(
     full_hash(&mut file, size, &mut || Ok(())).is_ok_and(|h| &h == expected)
 }
 
+/// A whole pass: every slice, one after the other (tests, benchmarks and the CLI; the app runs
+/// slices as separate jobs so a scan can go between them).
+pub fn hash_all(
+    scope: &[LocationId],
+    min_size: u64,
+    index: &mut IndexDb,
+    ports: &HashPorts,
+    control: &dyn Control,
+    now: Timestamp,
+) -> Result<HashSummary, HashError> {
+    let mut total = HashSummary::default();
+    loop {
+        let slice = hash_slice(scope, min_size, total.next, index, ports, control, now)?;
+        total += slice;
+        if total.next.is_none() {
+            return Ok(total);
+        }
+    }
+}
+
+/// The apply-time re-hash of duplicates (K-5.2), as the Executor's last check before a file goes
+/// to the Trash: when the file is a stored duplicate candidate, the copy its group keeps must
+/// still be there with the group's full hash, and the file itself must still have it. Each is
+/// read whole ([`confirm_full_hash`]). A file that isn't a duplicate candidate passes: it is
+/// trashed as the user chose it, after the Executor's usual same-file, same-content check.
+pub struct ConfirmDuplicates<'a> {
+    index: &'a IndexDb,
+    locations: Vec<kipple_core::location::Location>,
+    placeholders: &'a dyn Placeholders,
+}
+
+impl std::fmt::Debug for ConfirmDuplicates<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfirmDuplicates").finish_non_exhaustive()
+    }
+}
+
+impl<'a> ConfirmDuplicates<'a> {
+    pub fn new(index: &'a IndexDb, placeholders: &'a dyn Placeholders) -> Result<Self, HashError> {
+        Ok(Self {
+            locations: index.locations()?,
+            index,
+            placeholders,
+        })
+    }
+
+    /// Why `path` may not be trashed as a duplicate, if it may not.
+    fn refusal(&self, path: &Path) -> Result<Option<&'static str>, kipple_index::Error> {
+        let Some(location) = self.locations.iter().find(|l| l.contains(path)) else {
+            return Ok(None);
+        };
+        let Some(id) = self.index.item_at(location.id, path)?.and_then(|i| i.id) else {
+            return Ok(None);
+        };
+        let Some(group) = self
+            .index
+            .candidate_of(id, kipple_core::detect::DetectorId::Duplicate)?
+            .and_then(|c| c.group)
+        else {
+            return Ok(None);
+        };
+        let Some(group) = self.index.duplicate_group(group)? else {
+            return Ok(Some("duplicate_keep_missing"));
+        };
+        let keep = match group.suggested_keep {
+            Some(keep) => self.index.item(keep)?,
+            None => None,
+        };
+        let Some(keep) = keep.filter(|k| k.identity.path != path) else {
+            return Ok(Some("duplicate_keep_missing"));
+        };
+        let confirmed =
+            |p: &Path| confirm_full_hash(p, group.size, &group.full_hash, self.placeholders);
+        Ok(if !confirmed(&keep.identity.path) {
+            Some("duplicate_keep_changed")
+        } else if !confirmed(path) {
+            Some("duplicate_changed")
+        } else {
+            None
+        })
+    }
+}
+
+impl crate::executor::TrashCheck for ConfirmDuplicates<'_> {
+    fn before_trash(&self, target: &kipple_core::plan::Source) -> Result<(), &'static str> {
+        match self.refusal(target.path()) {
+            Ok(None) => Ok(()),
+            Ok(Some(reason)) => Err(reason),
+            // The index can't say whether it is a duplicate: don't guess.
+            Err(_) => Err("duplicate_unconfirmed"),
+        }
+    }
+}
+
 /// Hashes one slice of the size groups of `scope` above `from`: quick hashes for the members of
 /// each group that lack one, then full hashes for the quick-hash collisions. A pass starts at
-/// `None` and goes on from each slice's [`HashSummary::next`] until that is `None`.
+/// `None` and goes on from each slice's [`HashSummary::next`] until that is `None`. The thread
+/// reads at background I/O priority meanwhile, so the user's own disk work goes first.
 pub fn hash_slice(
     scope: &[LocationId],
     min_size: u64,
@@ -212,6 +325,7 @@ pub fn hash_slice(
     control: &dyn Control,
     now: Timestamp,
 ) -> Result<HashSummary, HashError> {
+    let _background = kipple_platform::BackgroundIo::begin();
     let mut summary = HashSummary::default();
     let sizes = index.shared_sizes(scope, min_size, from, SLICE_SIZES)?;
     for &size in &sizes {

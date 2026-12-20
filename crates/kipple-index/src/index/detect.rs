@@ -17,7 +17,7 @@ use kipple_core::location::LocationId;
 use kipple_core::time::Timestamp;
 use rusqlite::{OptionalExtension, Result, Row as SqlRow, params};
 
-use super::{ITEM_COLUMNS, IndexDb, code, normal, read_item};
+use super::{ITEM_COLUMN_COUNT, ITEM_COLUMNS, IndexDb, code, normal, read_item};
 use crate::path_bytes;
 
 /// Which rows a detector run streams: each is a coarse SQL filter over an index, and the pure
@@ -233,22 +233,25 @@ impl IndexDb {
         Ok(())
     }
 
-    /// Whether `parent` of `location` holds a folder called `name` (case-insensitively) that has
-    /// at least one child that isn't OS metadata: what `archive_extracted` looks for.
-    pub fn has_nonempty_dir(
+    /// The folder called `name` (case-insensitively) in `parent` of `location` that has at least
+    /// one child that isn't OS metadata, if there is one: what `archive_extracted` looks for.
+    pub fn nonempty_dir(
         &self,
         location: LocationId,
         parent: &Path,
         name: &str,
-    ) -> Result<bool> {
-        self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM item d WHERE d.location_id = ?1 AND d.parent_path = ?2 \
-               AND d.name = ?3 AND d.kind = 'dir' AND EXISTS \
-               (SELECT 1 FROM item c WHERE c.location_id = ?1 AND c.parent_path = d.path \
-                  AND c.is_os_metadata = 0))",
-            params![location.0, path_bytes::encode(&normal(parent)), name],
-            |r| r.get(0),
-        )
+    ) -> Result<Option<PathBuf>> {
+        self.conn
+            .query_row(
+                "SELECT d.path FROM item d WHERE d.location_id = ?1 AND d.parent_path = ?2 \
+                   AND d.name = ?3 AND d.kind = 'dir' AND EXISTS \
+                   (SELECT 1 FROM item c WHERE c.location_id = ?1 AND c.parent_path = d.path \
+                      AND c.is_os_metadata = 0) LIMIT 1",
+                params![location.0, path_bytes::encode(&normal(parent)), name],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()
+            .map(|path| path.map(|p| path_bytes::decode(&p)))
     }
 
     /// The Item at exactly this path of `location`, if the index has it.
@@ -263,7 +266,7 @@ impl IndexDb {
     }
 
     /// Where the folder with this file ID is now, if the index knows it: a folder mark follows
-    /// its folder across moves. A scan of the whole table, so ask rarely.
+    /// its folder across moves (through the `item_dir_file_id` index).
     pub fn dir_path_by_file_id(&self, volume: &VolumeId, file: FileId) -> Result<Option<PathBuf>> {
         self.conn
             .query_row(
@@ -277,10 +280,9 @@ impl IndexDb {
 
     // ---- candidates ----
 
-    /// Adds candidates to the staging table (a plain table, not a temp one: the connection keeps
-    /// temp tables in memory, and a run can stage a million candidates). Nothing is visible until [`IndexDb::replace_candidates`].
+    /// Adds candidates to the staging table. Nothing is visible until
+    /// [`IndexDb::replace_candidates`].
     pub fn stage_candidates(&self, candidates: &[Candidate], at: Timestamp) -> Result<()> {
-        self.ensure_candidate_stage()?;
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut insert = tx.prepare_cached(STAGE_INSERT)?;
@@ -291,38 +293,36 @@ impl IndexDb {
         tx.commit()
     }
 
-    fn ensure_candidate_stage(&self) -> Result<()> {
-        self.conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS candidate_stage (
-               item_id INTEGER NOT NULL, detector TEXT NOT NULL, confidence TEXT NOT NULL,
-               reason_code TEXT NOT NULL, reason_params_json TEXT, reclaim_bytes INTEGER NOT NULL,
-               group_id INTEGER, computed_at INTEGER NOT NULL, PRIMARY KEY (item_id, detector))",
-        )
-    }
-
-    /// Stores groups of duplicates and stages their candidates, in one transaction.
+    /// Stages groups of duplicates and their candidates, in one transaction. Like the
+    /// candidates, the groups stay out of sight until [`IndexDb::replace_candidates`] publishes
+    /// them; their IDs are taken above every stored and staged one, so they keep them then.
     pub fn stage_duplicate_groups(
         &self,
         groups: &[DuplicateGroupWrite],
         at: Timestamp,
     ) -> Result<()> {
-        self.ensure_candidate_stage()?;
         let tx = self.conn.unchecked_transaction()?;
         {
+            let mut next: i64 = tx.query_row(
+                "SELECT max(coalesce((SELECT max(id) FROM duplicate_group), 0),                    coalesce((SELECT max(id) FROM duplicate_group_stage), 0))",
+                [],
+                |r| r.get(0),
+            )?;
             let mut insert_group = tx.prepare_cached(
-                "INSERT INTO duplicate_group (size, full_hash, suggested_keep_item_id) \
-                 VALUES (?1, ?2, ?3)",
+                "INSERT INTO duplicate_group_stage (id, size, full_hash, suggested_keep_item_id) \
+                 VALUES (?1, ?2, ?3, ?4)",
             )?;
             let mut insert = tx.prepare_cached(STAGE_INSERT)?;
             for g in groups {
+                next += 1;
                 insert_group.execute(params![
+                    next,
                     i64::try_from(g.size).unwrap_or(i64::MAX),
                     g.full_hash,
                     g.keep.0
                 ])?;
-                let group = tx.last_insert_rowid();
                 for c in &g.candidates {
-                    stage_one(&mut insert, c, Some(group), at)?;
+                    stage_one(&mut insert, c, Some(next), at)?;
                 }
             }
         }
@@ -331,21 +331,32 @@ impl IndexDb {
 
     /// Makes what was staged for `detector` the detector's candidates in `scope`: the old ones
     /// of those Locations go, in one transaction, so a reader never sees half of a run. The
-    /// candidates of Locations outside `scope` (offline ones) are left alone. Groups of
-    /// duplicates nothing refers to any more are dropped.
+    /// candidates of Locations outside `scope` (offline ones) are left alone. Staged rows of
+    /// Items a scan removed meanwhile are dropped. For duplicates, the staged groups are
+    /// published too, and groups nothing refers to any more are dropped.
     pub fn replace_candidates(&mut self, detector: DetectorId, scope: &[LocationId]) -> Result<()> {
-        self.ensure_candidate_stage()?;
         let tx = self.conn.transaction()?;
         tx.execute(
             &format!(
-                "DELETE FROM candidate WHERE detector = ?1 AND EXISTS \
-                   (SELECT 1 FROM item WHERE item.id = candidate.item_id AND item.{})",
+                "DELETE FROM candidate WHERE detector = ?1 AND item_id IN \
+                   (SELECT id FROM item WHERE {})",
                 in_scope(scope)
             ),
             [detector.code()],
         )?;
+        if detector == DetectorId::Duplicate {
+            tx.execute(
+                "INSERT INTO duplicate_group (id, size, full_hash, suggested_keep_item_id) \
+                 SELECT g.id, g.size, g.full_hash, \
+                   (SELECT id FROM item WHERE id = g.suggested_keep_item_id) \
+                 FROM duplicate_group_stage g",
+                [],
+            )?;
+            tx.execute("DELETE FROM duplicate_group_stage", [])?;
+        }
         tx.execute(
-            "INSERT OR REPLACE INTO candidate SELECT * FROM candidate_stage WHERE detector = ?1",
+            "INSERT OR REPLACE INTO candidate SELECT * FROM candidate_stage s \
+             WHERE s.detector = ?1 AND EXISTS (SELECT 1 FROM item WHERE id = s.item_id)",
             [detector.code()],
         )?;
         tx.execute(
@@ -354,8 +365,8 @@ impl IndexDb {
         )?;
         if detector == DetectorId::Duplicate {
             tx.execute(
-                "DELETE FROM duplicate_group WHERE id NOT IN \
-                   (SELECT group_id FROM candidate WHERE group_id IS NOT NULL)",
+                "DELETE FROM duplicate_group WHERE NOT EXISTS \
+                   (SELECT 1 FROM candidate WHERE group_id = duplicate_group.id)",
                 [],
             )?;
         }
@@ -364,12 +375,15 @@ impl IndexDb {
 
     /// Drops what a run staged but never published (it was cancelled or failed).
     pub fn discard_staged_candidates(&self, detector: DetectorId) -> Result<()> {
-        self.ensure_candidate_stage()?;
-        self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
             "DELETE FROM candidate_stage WHERE detector = ?1",
             [detector.code()],
         )?;
-        Ok(())
+        if detector == DetectorId::Duplicate {
+            tx.execute("DELETE FROM duplicate_group_stage", [])?;
+        }
+        tx.commit()
     }
 
     /// Deletes every stored candidate of this Item (a mark just hid it).
@@ -400,7 +414,8 @@ impl IndexDb {
     }
 
     /// One page of candidates, biggest first, of `detector` or of all. Candidates of offline or
-    /// disabled Locations are hidden.
+    /// disabled Locations are hidden. Each page seeks in an index (`candidate_rank`, or
+    /// `candidate_detector_rank` for one detector): no sort, whichever page it is.
     pub fn candidates(
         &self,
         detector: Option<DetectorId>,
@@ -411,18 +426,53 @@ impl IndexDb {
             i64::try_from(a.reclaim_bytes).unwrap_or(i64::MAX)
         });
         let after_item = after.map_or(i64::MIN, |a| a.item.0);
-        let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT c.item_id, c.detector, c.confidence, c.reason_code, c.reason_params_json, \
-               c.reclaim_bytes, c.group_id FROM candidate c \
-             JOIN item i ON i.id = c.item_id JOIN location l ON l.id = i.location_id \
-             WHERE l.enabled = 1 AND l.online = 1 AND (?1 IS NULL OR c.detector = ?1) \
-               AND (c.reclaim_bytes < ?2 OR (c.reclaim_bytes = ?2 AND c.item_id > ?3)) \
-             ORDER BY c.reclaim_bytes DESC, c.item_id LIMIT {}",
-            limit + 1
-        ))?;
-        let mut candidates = stmt
-            .query_map(
-                params![detector.map(DetectorId::code), after_bytes, after_item],
+        let mut stmt = self
+            .conn
+            .prepare_cached(&candidates_sql(detector.is_some(), limit))?;
+        let read = |r: &SqlRow| {
+            Ok(StoredCandidate {
+                item: ItemId(r.get(0)?),
+                detector: code(r, 1, DetectorId::from_code)?,
+                confidence: code(r, 2, Confidence::from_code)?,
+                reason_code: r.get(3)?,
+                reason_params_json: r.get(4)?,
+                reclaim_bytes: u64::try_from(r.get::<_, i64>(5)?).unwrap_or(0),
+                group: r.get::<_, Option<i64>>(6)?.map(GroupId),
+            })
+        };
+        let mut candidates = match detector {
+            Some(d) => stmt
+                .query_map(params![after_bytes, after_item, d.code()], read)?
+                .collect::<Result<Vec<_>>>()?,
+            None => stmt
+                .query_map(params![after_bytes, after_item], read)?
+                .collect::<Result<Vec<_>>>()?,
+        };
+        let next = (candidates.len() > limit).then(|| {
+            candidates.truncate(limit);
+            let last = candidates.last().expect("a page of limit > 0 candidates");
+            CandidateCursor {
+                reclaim_bytes: last.reclaim_bytes,
+                item: last.item,
+            }
+        });
+        Ok(CandidatePage { candidates, next })
+    }
+
+    /// The stored candidate of `detector` for this Item, if any (and if its Location is
+    /// enabled and online).
+    pub fn candidate_of(
+        &self,
+        item: ItemId,
+        detector: DetectorId,
+    ) -> Result<Option<StoredCandidate>> {
+        self.conn
+            .query_row(
+                "SELECT c.item_id, c.detector, c.confidence, c.reason_code, c.reason_params_json, \
+                   c.reclaim_bytes, c.group_id FROM candidate c \
+                 JOIN item i ON i.id = c.item_id JOIN location l ON l.id = i.location_id \
+                 WHERE c.item_id = ?1 AND c.detector = ?2 AND l.enabled = 1 AND l.online = 1",
+                params![item.0, detector.code()],
                 |r| {
                     Ok(StoredCandidate {
                         item: ItemId(r.get(0)?),
@@ -434,17 +484,8 @@ impl IndexDb {
                         group: r.get::<_, Option<i64>>(6)?.map(GroupId),
                     })
                 },
-            )?
-            .collect::<Result<Vec<_>>>()?;
-        let next = (candidates.len() > limit).then(|| {
-            candidates.truncate(limit);
-            let last = candidates.last().expect("a page of limit > 0 candidates");
-            CandidateCursor {
-                reclaim_bytes: last.reclaim_bytes,
-                item: last.item,
-            }
-        });
-        Ok(CandidatePage { candidates, next })
+            )
+            .optional()
     }
 
     /// Candidates and bytes per detector, over the enabled, online Locations.
@@ -500,14 +541,74 @@ impl IndexDb {
         .collect()
     }
 
-    /// The Items of a stored group: the copy to keep and the candidates, by ID.
-    pub fn group_members(&self, id: GroupId) -> Result<Vec<Item>> {
+    /// The Items of a stored group (the copy to keep and the candidates, by ID), each with
+    /// whether it lies in a Documents Location.
+    pub fn group_members(&self, id: GroupId) -> Result<Vec<(Item, bool)>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {ITEM_COLUMNS} FROM item WHERE id IN \
+            "SELECT {ITEM_COLUMNS}, {IN_DOCUMENTS} FROM item WHERE id IN \
                (SELECT item_id FROM candidate WHERE group_id = ?1 \
                 UNION SELECT suggested_keep_item_id FROM duplicate_group WHERE id = ?1) ORDER BY id"
         ))?;
-        stmt.query_map([id.0], read_item)?.collect()
+        stmt.query_map([id.0], read_item_in_documents)?.collect()
+    }
+
+    /// Makes `keep` the copy to keep of group `id`, which must be one of its members: the
+    /// copy kept so far becomes a candidate in its place, with the same reason. `false` when
+    /// `keep` isn't a candidate of that group (nothing changes).
+    pub fn set_group_keep(&mut self, id: GroupId, keep: ItemId, at: Timestamp) -> Result<bool> {
+        let tx = self.conn.transaction()?;
+        let Some(old) = tx
+            .query_row(
+                "SELECT suggested_keep_item_id FROM duplicate_group WHERE id = ?1",
+                [id.0],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+        else {
+            return Ok(false);
+        };
+        if old == Some(keep.0) {
+            return Ok(true);
+        }
+        let old_exists = match old {
+            Some(o) => tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM item WHERE id = ?1)",
+                [o],
+                |r| r.get::<_, bool>(0),
+            )?,
+            None => false,
+        };
+        // The copy kept so far takes the new keep's candidate row; gone, the row just goes.
+        let changed = if old_exists {
+            tx.execute(
+                "UPDATE candidate SET item_id = ?3, computed_at = ?4, \
+                   reclaim_bytes = (SELECT CASE WHEN is_placeholder THEN 0 ELSE size END \
+                                    FROM item WHERE id = ?3) \
+                 WHERE group_id = ?1 AND item_id = ?2 AND detector = 'duplicate'",
+                params![id.0, keep.0, old, at.0],
+            )?
+        } else {
+            tx.execute(
+                "DELETE FROM candidate WHERE group_id = ?1 AND item_id = ?2 AND detector = 'duplicate'",
+                params![id.0, keep.0],
+            )?
+        };
+        if changed != 1 {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE duplicate_group SET suggested_keep_item_id = ?2 WHERE id = ?1",
+            params![id.0, keep.0],
+        )?;
+        // The reason names the copy kept.
+        tx.execute(
+            "UPDATE candidate SET reason_params_json = \
+               json_set(coalesce(reason_params_json, '{}'), '$.keep', ?2) \
+             WHERE group_id = ?1 AND detector = 'duplicate'",
+            params![id.0, keep.0],
+        )?;
+        tx.commit()?;
+        Ok(true)
     }
 
     // ---- hashing ----
@@ -680,17 +781,42 @@ impl IndexDb {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {ITEM_COLUMNS}, (SELECT kind = 'documents' FROM location WHERE id = item.location_id) \
+            "SELECT {ITEM_COLUMNS}, {IN_DOCUMENTS} \
              FROM item WHERE {} AND is_placeholder = 0 AND kind = 'file' AND size = ?1 AND full_hash = ?2 \
              ORDER BY id",
             in_scope(scope)
         ))?;
         stmt.query_map(
             params![i64::try_from(size).unwrap_or(i64::MAX), full_hash],
-            |r| Ok((read_item(r)?, r.get::<_, bool>(18)?)),
+            read_item_in_documents,
         )?
         .collect()
     }
+}
+
+/// The page query of [`IndexDb::candidates`]: `?1`/`?2` the cursor, `?3` the detector. The
+/// keyset is written as a range on the index's first column (`reclaim_bytes <= ?1`) plus the
+/// tie-break, so SQLite seeks instead of scanning from the top.
+fn candidates_sql(one_detector: bool, limit: usize) -> String {
+    format!(
+        "SELECT c.item_id, c.detector, c.confidence, c.reason_code, c.reason_params_json, \
+           c.reclaim_bytes, c.group_id FROM candidate c INDEXED BY {} \
+         JOIN item i ON i.id = c.item_id JOIN location l ON l.id = i.location_id \
+         WHERE {} c.reclaim_bytes <= ?1 AND (c.reclaim_bytes < ?1 OR c.item_id > ?2) \
+           AND l.enabled = 1 AND l.online = 1 \
+         ORDER BY c.reclaim_bytes DESC, c.item_id LIMIT {}",
+        if one_detector {
+            "candidate_detector_rank"
+        } else {
+            "candidate_rank"
+        },
+        if one_detector {
+            "c.detector = ?3 AND"
+        } else {
+            ""
+        },
+        limit + 1
+    )
 }
 
 const STAGE_INSERT: &str = "INSERT OR REPLACE INTO candidate_stage (item_id, detector, confidence, \
@@ -714,6 +840,13 @@ fn stage_one(
         at.0,
     ])?;
     Ok(())
+}
+
+/// Whether the Item's Location is a Documents folder: a column after [`ITEM_COLUMNS`].
+const IN_DOCUMENTS: &str = "(SELECT kind = 'documents' FROM location WHERE id = item.location_id)";
+
+fn read_item_in_documents(r: &SqlRow) -> Result<(Item, bool)> {
+    Ok((read_item(r)?, r.get::<_, bool>(ITEM_COLUMN_COUNT)?))
 }
 
 fn read_group(r: &SqlRow) -> Result<DuplicateGroup> {

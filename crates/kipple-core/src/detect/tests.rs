@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-const DAY: i64 = 86_400 * 1_000_000_000;
+use crate::time::DAY_NS as DAY;
 const NOW: Timestamp = Timestamp(1_000 * DAY);
 
 fn row(name: &str) -> Row {
@@ -25,12 +25,12 @@ fn row(name: &str) -> Row {
     }
 }
 
-fn app(id: &str, name: &str) -> InstalledApp {
-    InstalledApp {
+fn app(id: &str, name: &str) -> AppKeys {
+    AppKeys::of(&InstalledApp {
         id: id.into(),
         name: name.into(),
         version: None,
-    }
+    })
 }
 
 const T: Thresholds = Thresholds {
@@ -85,20 +85,28 @@ fn age_uses_the_newer_of_last_used_and_modified() {
 }
 
 #[test]
-fn installer_names_match_apps_ignoring_versions_and_noise() {
+fn installer_names_match_apps_by_whole_words_ignoring_versions_and_noise() {
+    use InstallerMatch::{Full, None as No, Partial};
     #[rustfmt::skip]
     let cases = [
-        // (installer, app id, app name, matches)
-        ("Slack-4.36.140.dmg", "com.tinyspeck.slackmacgap", "Slack", true),
-        ("GoogleChrome.dmg", "com.google.Chrome", "Google Chrome", true),
-        ("firefox_120.0_amd64.deb", "firefox", "Firefox Web Browser", true),
-        ("Firefox Setup 120.0.exe", "Mozilla Firefox 120.0 (x64 en-US)", "Mozilla Firefox", true),
-        ("zoom.pkg", "us.zoom.xos", "zoom.us", true),
-        ("Docker.dmg", "com.docker.docker", "Docker", true),
-        ("setup.exe", "x", "Setup Thing", false),
-        ("go1.22.dmg", "org.golang.go", "Go", false),
-        ("Slack-4.36.dmg", "com.zoom", "Zoom", false),
-        ("vlc-3.0.20-arm64.dmg", "org.videolan.vlc", "VLC", false),
+        // (installer, app id, app name, match)
+        ("Slack-4.36.140.dmg", "com.tinyspeck.slackmacgap", "Slack", Full),
+        ("GoogleChrome.dmg", "com.google.Chrome", "Google Chrome", Full),
+        ("firefox_120.0_amd64.deb", "firefox", "Firefox Web Browser", Full),
+        ("Docker.dmg", "com.docker.docker", "Docker", Full),
+        ("Zoom.us-5.17.pkg", "us.zoom.xos", "zoom.us", Full),
+        // Only a word in common: maybe, not surely.
+        ("Firefox Setup 120.0.exe", "Mozilla Firefox 120.0 (x64 en-US)", "Mozilla Firefox", Partial),
+        ("zoom.pkg", "us.zoom.xos", "zoom.us", Partial),
+        ("Adobe.dmg", "com.adobe.Reader", "Adobe Acrobat Reader", Partial),
+        ("Slack Beta.dmg", "x", "Slack", Partial),
+        // Letters inside a word are no match.
+        ("Adobe.dmg", "com.adobe.Photoshop", "Adobeshop", No),
+        ("Chrome.dmg", "x", "Chromebook Tools", No),
+        ("setup.exe", "x", "Setup Thing", No),
+        ("go1.22.dmg", "org.golang.go", "Go", No),
+        ("Slack-4.36.dmg", "com.zoom", "Zoom", No),
+        ("vlc-3.0.20-arm64.dmg", "org.videolan.vlc", "VLC", No),
     ];
     for (installer, id, name, expected) in cases {
         assert_eq!(
@@ -107,6 +115,42 @@ fn installer_names_match_apps_ignoring_versions_and_noise() {
             "{installer} vs {name}"
         );
     }
+}
+
+#[test]
+fn installer_extensions_are_the_installers_category() {
+    for ext in [
+        "dmg",
+        "pkg",
+        "mpkg",
+        "exe",
+        "msi",
+        "msix",
+        "msixbundle",
+        "appx",
+        "deb",
+        "rpm",
+        "appimage",
+        "snap",
+        "flatpakref",
+        "apk",
+    ] {
+        assert_eq!(
+            TypeCategory::from_extension(ext),
+            TypeCategory::Installers,
+            "{ext}"
+        );
+        assert!(TargetOs::of_installer_extension(ext).is_some(), "{ext}");
+    }
+    assert_eq!(TargetOs::of_installer_extension("zip"), None);
+}
+
+#[test]
+fn a_partly_matching_installer_is_only_medium() {
+    let apps = [app("com.adobe.Reader", "Adobe Acrobat Reader")];
+    let v = installer_old(&row("Adobe.dmg"), &T, NOW, TargetOs::MacOs, &apps).unwrap();
+    assert_eq!(v.confidence, Confidence::Medium);
+    assert_eq!(v.reason.code, ReasonCode::InstallerAppInstalled);
 }
 
 #[test]
@@ -156,6 +200,8 @@ fn archive_stems() {
         ("foo.zip", Some("foo")), ("Foo.ZIP", Some("Foo")), ("foo.tar.gz", Some("foo")),
         ("foo.TAR.GZ", Some("foo")), ("a.b.zip", Some("a.b")), ("foo.tgz", Some("foo")),
         ("foo.txt", None), (".zip", None), ("zip", None), (".tar.gz", None),
+        // A disk image is mounted, not extracted beside itself.
+        ("disk.iso", None),
     ];
     for (name, stem) in cases {
         assert_eq!(archive_stem(name), stem, "{name}");
@@ -165,9 +211,19 @@ fn archive_stems() {
 #[test]
 fn an_archive_beside_its_extracted_folder() {
     let zip = row("foo.zip");
-    assert!(archive_extracted(&zip, true).is_some());
-    assert_eq!(archive_extracted(&zip, false), None);
-    assert_eq!(archive_extracted(&row("foo.pdf"), true), None);
+    let v = archive_extracted(&zip, ExtractedFolder::Complete).unwrap();
+    assert_eq!(v.confidence, Confidence::High);
+    assert_eq!(
+        archive_extracted(&zip, ExtractedFolder::Unchecked).map(|v| v.confidence),
+        Some(Confidence::Low)
+    );
+    // A partial extraction: the archive holds what the folder lacks.
+    assert_eq!(archive_extracted(&zip, ExtractedFolder::Partial), None);
+    assert_eq!(archive_extracted(&zip, ExtractedFolder::Missing), None);
+    assert_eq!(
+        archive_extracted(&row("foo.pdf"), ExtractedFolder::Complete),
+        None
+    );
 }
 
 #[test]

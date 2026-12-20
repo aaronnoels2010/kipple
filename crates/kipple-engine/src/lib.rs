@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod archive_listing;
 pub mod detect;
 pub mod enrich;
 pub mod executor;

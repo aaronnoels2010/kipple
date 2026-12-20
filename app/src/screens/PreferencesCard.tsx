@@ -24,7 +24,6 @@ const LANGUAGES = [
 ] as const satisfies readonly { value: LanguagePreference; label: string }[];
 
 const THRESHOLDS = [
-  { key: "stale_months", label: "settings.threshold.staleMonths" },
   { key: "installer_age_days", label: "settings.threshold.installerDays" },
   { key: "screenshot_age_days", label: "settings.threshold.screenshotDays" },
   { key: "large_file_mb", label: "settings.threshold.largeMb" },

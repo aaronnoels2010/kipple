@@ -471,6 +471,21 @@ impl IndexDb {
             .collect()
     }
 
+    /// The list rows of these Items, in the order asked; unknown IDs are left out. For lists the
+    /// index builds elsewhere (candidates, duplicate groups).
+    pub fn browse_items(&self, ids: &[ItemId]) -> Result<Vec<BrowseItem>> {
+        let sql = format!("SELECT {BROWSE_COLUMNS} FROM item WHERE id = ?1");
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let mut found = Vec::with_capacity(ids.len());
+        for id in ids {
+            use rusqlite::OptionalExtension;
+            if let Some(item) = stmt.query_row([id.0], read_browse).optional()? {
+                found.push(item);
+            }
+        }
+        Ok(found)
+    }
+
     /// Everything the index knows about one Item.
     pub fn item_detail(&self, id: ItemId) -> Result<Option<ItemDetail>> {
         use rusqlite::OptionalExtension;
@@ -927,5 +942,17 @@ mod tests {
             .items[0]
             .id;
         assert!(!db.item_detail(offline).unwrap().unwrap().item.online);
+    }
+
+    #[test]
+    fn browse_items_finds_list_rows_by_id_in_the_order_asked() {
+        let db = sample();
+        let all = db
+            .query_items(&ItemFilter::default(), Sort::default(), None, 3)
+            .unwrap()
+            .items;
+        let ids = [all[2].id, ItemId(9999), all[0].id];
+        let found = db.browse_items(&ids).unwrap();
+        assert_eq!(found, vec![all[2].clone(), all[0].clone()]);
     }
 }

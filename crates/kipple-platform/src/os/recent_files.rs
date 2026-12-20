@@ -157,22 +157,32 @@ fn percent_decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The `key=value` lines of the `[Desktop Entry]` group of a freedesktop `.desktop` file (KDE's
+/// recent documents, application launchers), trimmed, in file order. Other groups (`[Desktop
+/// Action …]`) and comments are skipped.
+pub(crate) fn desktop_entry(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    let mut in_entry = false;
+    text.lines().map(str::trim).filter_map(move |line| {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            return None;
+        }
+        if !in_entry || line.starts_with('#') {
+            return None;
+        }
+        line.split_once('=')
+            .map(|(key, value)| (key.trim(), value.trim()))
+    })
+}
+
 /// The file a KDE `RecentDocuments/*.desktop` entry points at: its `URL=` line, in the
 /// `[Desktop Entry]` group. KDE writes a `file://` URI; a plain absolute path is accepted too.
 pub(crate) fn kde_recent_target(text: &str) -> Option<PathBuf> {
-    let mut in_entry = false;
-    for line in text.lines().map(str::trim) {
-        if line.starts_with('[') {
-            in_entry = line == "[Desktop Entry]";
-        } else if in_entry && let Some(value) = line.strip_prefix("URL=") {
-            let value = value.trim();
-            return file_uri_path(value).or_else(|| {
-                let path = PathBuf::from(value);
-                path.is_absolute().then_some(path)
-            });
-        }
-    }
-    None
+    let (_, value) = desktop_entry(text).find(|(key, _)| *key == "URL")?;
+    file_uri_path(value).or_else(|| {
+        let path = PathBuf::from(value);
+        path.is_absolute().then_some(path)
+    })
 }
 
 /// The target of a Windows shortcut (MS-SHLLINK): the local path in its LinkInfo block. `None`

@@ -24,6 +24,7 @@ mod thumbnailers;
 
 mod handles;
 mod installed;
+mod io_priority;
 mod permissions;
 mod recent_files;
 mod recycle_bin;
@@ -36,6 +37,7 @@ mod trash_native;
 mod trashinfo;
 
 pub use handles::{open_for_read, path_of_open_file};
+pub use io_priority::BackgroundIo;
 #[cfg(target_os = "linux")]
 pub use linux::{
     NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed, NativePlaceholders,

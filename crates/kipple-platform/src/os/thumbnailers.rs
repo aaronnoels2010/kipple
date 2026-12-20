@@ -26,9 +26,8 @@ pub struct NativeThumbnails {
 
 impl Default for NativeThumbnails {
     fn default() -> Self {
-        let data_home = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+        let data_home =
+            std::env::var_os("HOME").map(|home| super::linux::xdg_data_home(Path::new(&home)));
         let data_dirs = std::env::var("XDG_DATA_DIRS")
             .ok()
             .filter(|d| !d.is_empty())

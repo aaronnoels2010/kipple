@@ -3,7 +3,8 @@
 //! scheduler (kipple-engine::jobs) with its own index.db connection, so browsing and location
 //! changes go on while it runs. A scan that's done is followed by an enrich run of its Location
 //! (K-2.7): low-priority jobs the UI doesn't see, one slice of the backlog each, so a scan
-//! queued meanwhile goes first. The scan controls act on them too.
+//! queued meanwhile goes first. A Location whose enrich pass is done is analysed: the hash pass
+//! and the detectors run after it (`analysis.rs`). The scan controls act on all of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use std::time::Duration;
 
 use kipple_core::item::ItemId;
 use kipple_core::location::{Location, LocationId};
+use kipple_engine::detect::DetectConfig;
 use kipple_engine::enrich::{EnrichError, EnrichPorts, PassSignals, enrich_in_pass};
 use kipple_engine::jobs::{
     JobContext, JobError, JobEvent, JobId, JobSpec, JobState, Outcome, Priority, Scheduler,
@@ -19,15 +21,16 @@ use kipple_engine::jobs::{
 use kipple_engine::scan::{ScanError, ScanOptions, ScanPorts, ScanSummary, scan, walker_threads};
 use kipple_index::IndexDb;
 use kipple_platform::{
-    Directories, DownloadOrigins, LastUsed, NativeDirectories, NativeDownloadOrigins,
-    NativeLastUsed, NativePlaceholders, NativeScreenshots, NativeVolumes, Placeholders,
-    ProtectedPaths, Screenshots, Volumes,
+    Directories, DownloadOrigins, InstalledApps, LastUsed, NativeDirectories,
+    NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed, NativePlaceholders,
+    NativeScreenshots, NativeVolumes, Placeholders, ProtectedPaths, Screenshots, Volumes,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager};
 use tauri_specta::Event;
 
+use crate::analysis::{Analysis, AnalysisDriver, AnalysisEvent, AnalysisSetup, DEBOUNCE};
 use crate::ipc::Coded;
 use crate::locations::{LocationsState, now};
 
@@ -123,12 +126,22 @@ struct Enriching {
     next: Option<ItemId>,
 }
 
+/// What comes after a job.
+#[derive(Debug, PartialEq)]
+enum Next {
+    /// Enrich this Location, from there.
+    Enrich(Location, Option<ItemId>),
+    /// Its enrich pass is done: hash and detect.
+    Analyse(LocationId),
+}
+
 impl Book {
-    /// The Location to enrich after `event`, and from where, if any: a scan's, once it's done
+    /// What follows `event`, if anything: enriching a scan's Location once the scan is done
     /// (unless a first slice for it is still queued: that one sees the changes too); the next
-    /// slice after one that's done; or a new pass after a run that's done or failed, when a scan
-    /// asked. Call before [`Book::apply`], which forgets finished jobs.
-    fn enrich_after(&mut self, event: &JobEvent) -> Option<(Location, Option<ItemId>)> {
+    /// slice after one that's done; a new pass after a run that's done or failed, when a scan
+    /// asked; or the analysis once a pass reached its end. Call before [`Book::apply`], which
+    /// forgets finished jobs.
+    fn after(&mut self, event: &JobEvent) -> Option<Next> {
         match event {
             JobEvent::State(job, JobState::Running) => {
                 if let Some(run) = self.enriching.get_mut(job) {
@@ -144,12 +157,15 @@ impl Book {
                     let follow_up = match outcome {
                         _ if stopped => None,
                         Outcome::Cancelled => None,
-                        _ if run.again => Some((run.location, None)),
-                        Outcome::Done => run.next.map(|next| (run.location, Some(next))),
+                        _ if run.again => Some(Next::Enrich(run.location, None)),
+                        Outcome::Done => Some(match run.next {
+                            Some(next) => Next::Enrich(run.location, Some(next)),
+                            None => Next::Analyse(location),
+                        }),
                         Outcome::Failed(_) => None,
                     };
                     // Only another slice of this pass keeps its signals.
-                    if !matches!(follow_up, Some((_, Some(_)))) {
+                    if !matches!(follow_up, Some(Next::Enrich(_, Some(_)))) {
                         self.passes.remove(&location);
                     }
                     return follow_up;
@@ -167,7 +183,7 @@ impl Book {
                         run.again |= run.started || run.from.is_some();
                         None
                     }
-                    None => Some((location.clone(), None)),
+                    None => Some(Next::Enrich(location.clone(), None)),
                 }
             }
             _ => None,
@@ -240,6 +256,8 @@ struct Shared {
     origins: Arc<dyn DownloadOrigins>,
     screenshots: Arc<dyn Screenshots>,
     last_used: Arc<dyn LastUsed>,
+    /// Hashing and the detectors, after an enrich pass.
+    analysis: OnceLock<Analysis>,
     book: Mutex<Book>,
     /// For the event sink, which queues enrich runs: a `Weak`, since the scheduler owns the
     /// jobs, which hold this. Set once the scheduler exists.
@@ -362,6 +380,9 @@ impl Shared {
 
 pub struct Scans {
     shared: Arc<Shared>,
+    analysis: Analysis,
+    /// Dropped before `scheduler`: stops the analysis thread and cancels its job.
+    _driver: AnalysisDriver,
     scheduler: Arc<Scheduler>,
 }
 
@@ -375,8 +396,17 @@ pub struct Setup {
     pub origins: Arc<dyn DownloadOrigins>,
     pub screenshots: Arc<dyn Screenshots>,
     pub last_used: Arc<dyn LastUsed>,
+    pub installed: Arc<dyn InstalledApps>,
+    /// `state.db`, for the marks the detectors apply.
+    pub state: PathBuf,
+    /// The detectors' settings, read at the start of each analysis.
+    pub detect_config: Box<dyn Fn() -> DetectConfig + Send + Sync>,
+    /// How long analysis requests are gathered before a run.
+    pub debounce: Duration,
     /// Called with the scans that changed, on the scheduler's event thread.
     pub emit: Box<dyn Fn(Vec<ScanView>) + Send>,
+    /// Called with the analysis' progress, on its own thread.
+    pub emit_analysis: Box<dyn Fn(AnalysisEvent) + Send + Sync>,
 }
 
 impl Scans {
@@ -386,16 +416,28 @@ impl Scans {
         locations: &LocationsState,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let home = app.path().home_dir()?;
+        let index = locations.index_path();
+        let state = index.with_file_name("state.db");
+        let settings = crate::own_data::OwnDirs::from_app(app)
+            .ok_or("no config folder")?
+            .settings_file();
         Ok(Self::new(Setup {
-            index: locations.index_path(),
+            index,
             protected: locations.protected().clone(),
             volumes: Arc::new(NativeVolumes::new(home.clone())),
             directories: Arc::new(NativeDirectories),
             placeholders: Arc::new(NativePlaceholders),
             origins: Arc::new(NativeDownloadOrigins),
             screenshots: Arc::new(NativeScreenshots::new(home.clone())),
-            last_used: Arc::new(NativeLastUsed::new(home)),
+            last_used: Arc::new(NativeLastUsed::new(home.clone())),
+            installed: Arc::new(NativeInstalledApps::new(home)),
+            state,
+            detect_config: Box::new(move || {
+                crate::settings::load(&settings).detect_config(kipple_platform::Os::current())
+            }),
+            debounce: DEBOUNCE,
             emit: emitter(app),
+            emit_analysis: analysis_emitter(app),
         })?)
     }
 
@@ -409,6 +451,7 @@ impl Scans {
             origins: setup.origins,
             screenshots: setup.screenshots,
             last_used: setup.last_used,
+            analysis: OnceLock::new(),
             book: Mutex::default(),
             scheduler: OnceLock::new(),
         });
@@ -419,10 +462,18 @@ impl Scans {
                 return;
             };
             let mut book = shared.book();
-            let enrich = book.enrich_after(&event);
+            let next = book.after(&event);
             let changed = book.apply(event);
-            if let Some((location, from)) = enrich {
-                shared.queue_enrich(&mut book, location, from);
+            match next {
+                Some(Next::Enrich(location, from)) => {
+                    shared.queue_enrich(&mut book, location, from);
+                }
+                Some(Next::Analyse(location)) => {
+                    if let Some(analysis) = shared.analysis.get() {
+                        analysis.request(Some(location));
+                    }
+                }
+                None => {}
             }
             drop(book);
             if !changed.is_empty() {
@@ -430,7 +481,32 @@ impl Scans {
             }
         })?);
         let _ = shared.scheduler.set(Arc::downgrade(&scheduler));
-        Ok(Self { shared, scheduler })
+        let (analysis, driver) = Analysis::start(
+            AnalysisSetup {
+                index: shared.index.clone(),
+                state: setup.state,
+                volumes: Arc::clone(&shared.volumes),
+                directories: Arc::clone(&shared.directories),
+                placeholders: Arc::clone(&shared.placeholders),
+                installed: setup.installed,
+                config: setup.detect_config,
+                debounce: setup.debounce,
+                emit: setup.emit_analysis,
+            },
+            &scheduler,
+        )?;
+        let _ = shared.analysis.set(analysis.clone());
+        Ok(Self {
+            shared,
+            analysis,
+            _driver: driver,
+            scheduler,
+        })
+    }
+
+    /// The hash pass and the detectors that follow the scans.
+    pub fn analysis(&self) -> &Analysis {
+        &self.analysis
     }
 
     /// The scheduler scans and other background work (thumbnails) run on.
@@ -472,6 +548,7 @@ impl Scans {
         for job in book.job_ids(None) {
             self.scheduler.pause(job);
         }
+        self.analysis.pause();
     }
 
     pub fn resume(&self) {
@@ -480,16 +557,21 @@ impl Scans {
         for job in book.job_ids(None) {
             self.scheduler.resume(job);
         }
+        self.analysis.resume();
     }
 
-    /// Cancels every scan and enrich run, or only `location`'s. Under the book's lock, so a scan
-    /// finishing meanwhile can't queue an enrich run this misses.
+    /// Cancels every scan and enrich run, or only `location`'s; every one also cancels the
+    /// analysis. Under the book's lock, so a scan finishing meanwhile can't queue an enrich run
+    /// this misses.
     pub fn cancel(&self, location: Option<LocationId>) {
         let mut book = self.shared.book();
         for job in book.job_ids(location) {
             // Every job here still gets its `Finished` event, which takes it out again.
             book.stopping.insert(job);
             self.scheduler.cancel(job);
+        }
+        if location.is_none() {
+            self.analysis.cancel();
         }
     }
 
@@ -560,6 +642,17 @@ pub fn scan_status(scans: tauri::State<'_, Scans>) -> Vec<ScanView> {
     scans.status()
 }
 
+/// Emits [`crate::analysis::DetectorsProgress`] and [`crate::analysis::DetectorsFinished`].
+fn analysis_emitter(app: &AppHandle) -> Box<dyn Fn(AnalysisEvent) + Send + Sync> {
+    let app = app.clone();
+    Box::new(move |event| {
+        let _ = match event {
+            AnalysisEvent::Progress(progress) => progress.emit(&app),
+            AnalysisEvent::Finished(finished) => finished.emit(&app),
+        };
+    })
+}
+
 /// Emits [`ScanProgress`] to the UI.
 fn emitter(app: &AppHandle) -> Box<dyn Fn(Vec<ScanView>) + Send> {
     let app = app.clone();
@@ -581,7 +674,8 @@ mod tests {
     use kipple_core::location::{LocationKind, StorageKind, TrashSupport, VolumeCaps};
     use kipple_engine::enrich::{BATCH, SLICE};
     use kipple_platform::fake::{
-        FakeDownloadOrigins, FakeLastUsed, FakePlaceholders, FakeScreenshots, FakeVolumes,
+        FakeDownloadOrigins, FakeInstalledApps, FakeLastUsed, FakePlaceholders, FakeScreenshots,
+        FakeVolumes,
     };
     use kipple_platform::{Os, PortResult};
 
@@ -601,6 +695,7 @@ mod tests {
         location: Location,
         index: PathBuf,
         emitted: Arc<Mutex<Vec<ScanView>>>,
+        analysed: Arc<Mutex<Vec<AnalysisEvent>>>,
         scans: Scans,
     }
 
@@ -647,6 +742,8 @@ mod tests {
             .unwrap();
         let emitted = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&emitted);
+        let analysed = Arc::new(Mutex::new(Vec::new()));
+        let analysis_sink = Arc::clone(&analysed);
         let scans = Scans::new(Setup {
             index: index.clone(),
             protected: ProtectedPaths::for_os(Os::Linux, &base, std::path::Path::new("/"), &[]),
@@ -656,7 +753,12 @@ mod tests {
             origins,
             screenshots: Arc::new(FakeScreenshots::default()),
             last_used: Arc::new(FakeLastUsed::default()),
+            installed: Arc::new(FakeInstalledApps::default()),
+            state: base.join("state.db"),
+            detect_config: Box::new(|| DetectConfig::new(Os::Linux)),
+            debounce: Duration::from_millis(20),
             emit: Box::new(move |views| sink.lock().unwrap().extend(views)),
+            emit_analysis: Box::new(move |e| analysis_sink.lock().unwrap().push(e)),
         })
         .unwrap();
         World {
@@ -665,6 +767,7 @@ mod tests {
             location,
             index,
             emitted,
+            analysed,
             scans,
         }
     }
@@ -805,6 +908,155 @@ mod tests {
 
     fn wait_for_phase(w: &World, phase: ScanPhase) {
         wait_for("the scan's end", || w.scans.status()[0].phase == phase);
+    }
+
+    /// The analysis runs that ended, by outcome.
+    fn finished(w: &World) -> Vec<crate::analysis::AnalysisOutcome> {
+        w.analysed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                AnalysisEvent::Finished(f) => Some(f.outcome),
+                AnalysisEvent::Progress(_) => None,
+            })
+            .collect()
+    }
+
+    fn phases(w: &World) -> Vec<crate::analysis::AnalysisPhase> {
+        let mut phases: Vec<_> = w
+            .analysed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                AnalysisEvent::Progress(p) => Some(p.phase),
+                AnalysisEvent::Finished(_) => None,
+            })
+            .collect();
+        phases.dedup();
+        phases
+    }
+
+    #[allow(clippy::disallowed_methods)] // test fixture
+    fn copies(w: &World) {
+        let content = vec![7u8; 3000];
+        std::fs::write(w.root.join("copy-1.bin"), &content).unwrap();
+        std::fs::write(w.root.join("Sub/copy-2.bin"), &content).unwrap();
+    }
+
+    #[test]
+    fn an_enrich_pass_that_is_done_is_followed_by_hashing_and_the_detectors() {
+        use crate::analysis::{AnalysisOutcome, AnalysisPhase};
+        let w = world();
+        copies(&w);
+        w.scans.start(std::slice::from_ref(&w.location));
+        wait_for("the analysis", || !finished(&w).is_empty());
+        assert_eq!(finished(&w), [AnalysisOutcome::Done]);
+        assert_eq!(
+            phases(&w),
+            [
+                AnalysisPhase::Waiting,
+                AnalysisPhase::Hashing,
+                AnalysisPhase::Detecting
+            ]
+        );
+        assert_eq!(w.scans.analysis().status().phase, AnalysisPhase::Idle);
+
+        // What the cleanup commands read.
+        let browse = crate::items::Browse::new(w.index.clone());
+        let summary = browse.candidates_summary().unwrap();
+        let dup = summary
+            .detectors
+            .iter()
+            .find(|d| d.detector == "duplicate")
+            .unwrap();
+        assert_eq!((dup.count, dup.reclaim_bytes), (1.0, 3000.0));
+        assert_eq!(summary.detectors.len(), 8, "every detector, 0 or not");
+        let page = browse
+            .candidates_page(Some("duplicate"), None, None)
+            .unwrap();
+        assert_eq!(page.candidates.len(), 1);
+        assert_eq!(page.next, None);
+        let candidate = &page.candidates[0];
+        assert_eq!(candidate.reason, "duplicate_of");
+        assert_eq!(candidate.params["copies"], crate::ipc::Param::Number(2.0));
+        let group_id = candidate.group_id.unwrap();
+        assert!(browse.candidates_page(Some("nope"), None, None).is_err());
+
+        let groups = browse.duplicate_groups(None, None).unwrap();
+        assert_eq!(groups.groups.len(), 1);
+        let group = &groups.groups[0];
+        assert_eq!((group.id, group.reclaim_bytes), (group_id, 3000.0));
+        let kept: Vec<_> = group.copies.iter().filter(|c| c.keep).collect();
+        assert_eq!(kept.len(), 1);
+        assert_ne!(kept[0].item.id, candidate.item.id);
+
+        // Keep the other copy: it is pinned, and the first becomes the candidate.
+        let stores = crate::cleanup::Stores {
+            index: w.index.clone(),
+            state: w.index.with_file_name("state.db"),
+        };
+        stores.keep(group_id, candidate.item.id).unwrap();
+        let group = browse.duplicate_group(group_id).unwrap();
+        assert!(
+            group
+                .copies
+                .iter()
+                .any(|c| c.keep && c.item.id == candidate.item.id)
+        );
+        assert_eq!(stores.marks().unwrap().len(), 1);
+        assert!(stores.keep(group_id, 9999).is_err());
+
+        // Never suggest the new candidate: gone at once; clearing the mark is allowed.
+        let other = browse.candidates_page(None, None, None).unwrap().candidates[0]
+            .item
+            .id;
+        let mark = stores
+            .set_mark(
+                crate::cleanup::MarkKindView::NeverSuggest,
+                &crate::cleanup::MarkScope::File { item_id: other },
+            )
+            .unwrap();
+        assert_eq!(browse.candidates_summary().unwrap().count, 0.0);
+        assert!(stores.clear_mark(mark).unwrap());
+        assert!(!stores.clear_mark(mark).unwrap());
+    }
+
+    #[test]
+    fn analysis_requests_close_together_make_one_run_and_cancel_drops_them() {
+        use crate::analysis::{AnalysisOutcome, AnalysisPhase};
+        let w = world();
+        let analysis = w.scans.analysis();
+        analysis.request(Some(LocationId(3)));
+        analysis.request(None);
+        analysis.request(Some(LocationId(4)));
+        wait_for("the run", || !finished(&w).is_empty());
+        assert!(w.scans.wait(WAIT));
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(finished(&w), [AnalysisOutcome::Done]);
+
+        analysis.request(None);
+        analysis.cancel();
+        assert_eq!(analysis.status().phase, AnalysisPhase::Idle);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(finished(&w).len(), 1, "nothing ran");
+    }
+
+    #[test]
+    fn a_paused_analysis_waits_for_resume() {
+        use crate::analysis::{AnalysisOutcome, AnalysisPhase};
+        let w = world();
+        w.scans.pause();
+        w.scans.analysis().request(None);
+        wait_for("the first job", || {
+            w.scans.analysis().status().phase == AnalysisPhase::Hashing
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(finished(&w).is_empty());
+        w.scans.resume();
+        wait_for("the run", || !finished(&w).is_empty());
+        assert_eq!(finished(&w), [AnalysisOutcome::Done]);
     }
 
     #[test]
@@ -1032,7 +1284,7 @@ mod tests {
             let mut asked = run(&w.location, None, true);
             asked.again = true;
             book.enriching.insert(JobId(1), asked);
-            let follow = book.enrich_after(&JobEvent::Finished(JobId(1), outcome));
+            let follow = book.after(&JobEvent::Finished(JobId(1), outcome));
             assert_eq!(follow.is_some(), again, "{outcome:?}");
         }
     }
@@ -1046,7 +1298,7 @@ mod tests {
             book.enriching
                 .insert(JobId(2), run(&w.location, from, false));
             assert!(
-                book.enrich_after(&JobEvent::Finished(JobId(1), Outcome::Done))
+                book.after(&JobEvent::Finished(JobId(1), Outcome::Done))
                     .is_none()
             );
             // A first slice sees what the scan changed; one that starts further on may not.

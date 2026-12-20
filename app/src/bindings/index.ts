@@ -150,18 +150,53 @@ export const commands = {
 	recoveryList: () => typedError<HistoryBatch[], Coded>(__TAURI_INVOKE("recovery_list")),
 	recoveryResume: (batchId: number) => typedError<BatchReportView, Coded>(__TAURI_INVOKE("recovery_resume", { batchId })),
 	recoveryRollback: (batchId: number) => typedError<UndoReportView, Coded>(__TAURI_INVOKE("recovery_rollback", { batchId })),
+	/**  Count and bytes per detector, for the Overview. */
+	candidatesSummary: () => typedError<CandidatesSummary, Coded>(__TAURI_INVOKE("candidates_summary")),
+	/**  One page of candidates, biggest first, of one detector or all. */
+	candidatesQuery: (detector: string | null, cursor: {
+	reclaim_bytes: number | null,
+	item_id: number,
+} | null, limit: number | null) => typedError<CandidatesPage, Coded>(__TAURI_INVOKE("candidates_query", { detector, cursor, limit })),
+	/**  One page of duplicate groups, with their copies, after group `after`. */
+	duplicatesGroups: (after: number | null, limit: number | null) => typedError<DuplicateGroupsPage, Coded>(__TAURI_INVOKE("duplicates_groups", { after, limit })),
+	duplicatesGroup: (id: number) => typedError<DuplicateGroupView, Coded>(__TAURI_INVOKE("duplicates_group", { id })),
+	/**  Keeps this copy of the group (and pins it, so the next run keeps it too); returns the group. */
+	duplicatesKeep: (groupId: number, itemId: number) => typedError<DuplicateGroupView, Coded>(__TAURI_INVOKE("duplicates_keep", { groupId, itemId })),
+	/**  Pins or never-suggests what `target` names; its candidates go at once. */
+	marksSet: (kind: MarkKindView, target: MarkScope) => typedError<number, Coded>(__TAURI_INVOKE("marks_set", { kind, target })),
+	/**  Removes a mark; the detectors run again to bring back what it hid. */
+	marksClear: (id: number) => typedError<boolean, Coded>(__TAURI_INVOKE("marks_clear", { id })),
+	marksList: () => typedError<MarkView[], Coded>(__TAURI_INVOKE("marks_list")),
+	/**  Where the hash pass and the detectors are. */
+	detectorsStatus: () => __TAURI_INVOKE<DetectorsProgress>("detectors_status"),
+	/**  Runs the hash pass and every detector over every Location again. */
+	detectorsRun: () => __TAURI_INVOKE<void>("detectors_run"),
 };
 
 /** Events */
 export const events = {
 	appearanceChanged: makeEvent<AppearanceChanged>("appearance-changed"),
 	batchProgress: makeEvent<BatchProgress>("batch-progress"),
+	detectorsFinished: makeEvent<DetectorsFinished>("detectors-finished"),
+	detectorsProgress: makeEvent<DetectorsProgress>("detectors-progress"),
 	indexChanged: makeEvent<IndexChanged>("index-changed"),
 	locationOnlineChanged: makeEvent<LocationOnlineChanged>("location-online-changed"),
 	scanProgress: makeEvent<ScanProgress>("scan-progress"),
 };
 
 /* Types */
+export type AnalysisOutcome = "done" | "cancelled" | "failed";
+
+export type AnalysisPhase = 
+/**  Nothing to do. */
+"idle" | 
+/**  A run is asked for and starts soon. */
+"waiting" | 
+/**  Reading files that may be duplicates. */
+"hashing" | 
+/**  Running the detectors. */
+"detecting";
+
 export type AppInfo = {
 	version: string,
 	/**  `macos`, `windows` or `linux`. */
@@ -203,6 +238,38 @@ export type BatchReportView = {
 	unknown: number | null,
 	bytes_done: number | null,
 	errors: ErrorCount[],
+};
+
+/**  One candidate: the Item, why, how sure, what trashing it frees. */
+export type CandidateView = {
+	item: ItemView,
+	detector: string,
+	/**  `high`, `medium` or `low`. */
+	confidence: string,
+	/**  The reason code; the locale strings take `params` as ICU parameters. */
+	reason: string,
+	params: { [key in string]: Param },
+	reclaim_bytes: number | null,
+	group_id: number | null,
+};
+
+/**  Where the next page starts; pass back what the last page gave. */
+export type CandidatesCursor = {
+	reclaim_bytes: number | null,
+	item_id: number,
+};
+
+export type CandidatesPage = {
+	candidates: CandidateView[],
+	next: CandidatesCursor | null,
+};
+
+/**  What the Overview meter and the detector cards show; offline Locations are left out. */
+export type CandidatesSummary = {
+	/**  Every detector, in a fixed order, with 0 where nothing was found. */
+	detectors: DetectorCount[],
+	count: number | null,
+	reclaim_bytes: number | null,
 };
 
 export type CaseStyleView = "lower" | "upper" | "title" | "kebab" | "snake";
@@ -258,6 +325,54 @@ export type DestinationView = {
 	token: string,
 	/**  The folder's name, for display. */
 	name: string,
+};
+
+/**  Count and bytes of one detector's candidates. Bytes are `f64`: no 64-bit integers over IPC. */
+export type DetectorCount = {
+	/**  The detector code (`duplicate`, `installer_old`…). */
+	detector: string,
+	count: number | null,
+	reclaim_bytes: number | null,
+};
+
+/**  Sent when a run ends: on `done` the candidates changed and the cleanup lists refetch. */
+export type DetectorsFinished = {
+	outcome: AnalysisOutcome,
+	/**  Why it failed, as a code (`detect_index_failed`, `hash_index_failed`…). */
+	failure: string | null,
+};
+
+/**
+ *  Sent when the hash pass or the detectors move on. `done`/`total`: size groups hashed (no
+ *  total), or detectors done of all.
+ */
+export type DetectorsProgress = {
+	phase: AnalysisPhase,
+	done: number | null,
+	total: number | null,
+};
+
+/**  A copy in a group of duplicates. */
+export type DuplicateCopy = {
+	item: ItemView,
+	/**  The copy the group keeps; the others are candidates. */
+	keep: boolean,
+	in_documents: boolean,
+};
+
+export type DuplicateGroupView = {
+	id: number,
+	/**  Bytes of one copy. */
+	size: number | null,
+	/**  What trashing every copy but the kept one frees. */
+	reclaim_bytes: number | null,
+	copies: DuplicateCopy[],
+};
+
+export type DuplicateGroupsPage = {
+	groups: DuplicateGroupView[],
+	/**  Pass it back as `after` for the next page. */
+	next: number | null,
 };
 
 export type ErrorCount = {
@@ -396,6 +511,12 @@ export type ItemsPage = {
 	next: string | null,
 };
 
+/**
+ *  Which copy of a set of duplicates is suggested to keep (K-5.8); the codes are
+ *  `kipple_core::detect::KeepRule`'s.
+ */
+export type KeepRulePreference = "in_documents" | "oldest" | "shortest_path";
+
 /**  The UI language: follow the OS, or a language Kipple ships. */
 export type LanguagePreference = "system" | "en" | "nl";
 
@@ -417,6 +538,27 @@ export type LocationView = {
 	online: boolean,
 	in_sync_root: boolean,
 	can_trash: boolean,
+};
+
+export type MarkKindView = 
+/**  "Keep this". */
+"pinned" | 
+/**  "Never suggest this again". */
+"never_suggest";
+
+/**  What a mark covers: one Item, the folder of one Item, or a whole detector. */
+export type MarkScope = { scope: "file"; item_id: number } | { scope: "folder"; item_id: number } | { scope: "detector"; detector: string };
+
+/**  A stored mark. `path` is for display only. */
+export type MarkView = {
+	id: number,
+	kind: MarkKindView,
+	/**  `file`, `folder` or `detector`. */
+	scope: string,
+	path: string | null,
+	detector: string | null,
+	/**  Milliseconds since the epoch. */
+	created: number | null,
 };
 
 export type NormaliseModeView = "nfc" | "strip_accents";
@@ -589,6 +731,7 @@ export type SettingsPatch = {
 	update_check: boolean | null,
 	thresholds: Thresholds | null,
 	onboarding: OnboardingStep | null,
+	keep_rule: KeepRulePreference | null,
 };
 
 /**  What the Settings screen shows. */
@@ -597,6 +740,7 @@ export type SettingsView = {
 	launch_at_login: boolean,
 	update_check: boolean,
 	thresholds: Thresholds,
+	keep_rule: KeepRulePreference,
 	/**  Portable mode: no login entry and no update check (the app has no fixed place). */
 	portable: boolean,
 	/**  The onboarding step to show; `done` once finished or skipped. */
@@ -658,17 +802,17 @@ export type Theme = "light" | "dark";
 export type ThemePreference = "light" | "dark" | "system";
 
 /**
- *  What counts as stale, old or large for the cleanup detectors (FUNCTIONAL_PLAN §2, §3). The
- *  detectors read these; each value is kept within [`Thresholds::LIMITS`].
+ *  What counts as old or large for the cleanup detectors (FUNCTIONAL_PLAN §3). The detectors
+ *  read these ([`Thresholds::for_detectors`]); each value is kept within [`Thresholds::LIMITS`].
+ *  (A "stale" threshold comes back with the Stale status facet, which nothing computes yet; an
+ *  old `stale_months` key is ignored.)
  */
 export type Thresholds = {
-	/**  Not used for this many months: stale. */
-	stale_months?: number,
 	/**  An installer this many days old can go. */
 	installer_age_days?: number,
 	/**  A screenshot this many days old can go. */
 	screenshot_age_days?: number,
-	/**  "Large" starts at this many megabytes (decimal). */
+	/**  "Large" starts at this many megabytes (decimal, like the sizes the UI shows). */
 	large_file_mb?: number,
 	/**  A large file not used for this many months is suggested. */
 	large_old_months?: number,

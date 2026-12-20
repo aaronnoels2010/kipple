@@ -4,6 +4,7 @@ import { OctagonAlert } from "lucide-react";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
+import type { PlanView } from "../../bindings";
 import { Modal } from "../../components/Modal";
 import { formatBytes, trashName } from "../../i18n/format";
 import { currentOs } from "../../shell/platform";
@@ -35,6 +36,7 @@ export function PlanDialog({
   title,
   applyLabel,
   itemName,
+  details,
   onApply,
   onCancel,
 }: {
@@ -44,6 +46,8 @@ export function PlanDialog({
   applyLabel: (count: number) => ReactNode;
   /** The names of the Items the plan was asked for, for the left-out list. */
   itemName?: (id: number) => string | undefined;
+  /** More about the plan, under the summary (cleanup: a line per detector). */
+  details?: (plan: PlanView) => ReactNode;
   /** `deletePermanently` is the N of a typed `delete N`: those files are deleted for good. */
   onApply: (resolution: Resolution | null, deletePermanently: number | null) => void;
   onCancel: () => void;
@@ -122,6 +126,7 @@ export function PlanDialog({
             <p>
               <FormattedMessage id="plan.dialog.summary" values={{ count: summary.files, size: formatBytes(intl, summary.bytes) }} />
             </p>
+            {details?.(plan)}
             <ul aria-label={intl.formatMessage({ id: "plan.dialog.files" })} className="grid max-h-40 gap-0.5 overflow-auto rounded-md border border-border bg-surface-2 px-3 py-2">
               {plan.operations
                 .filter((op) => op.op !== "create_dir")

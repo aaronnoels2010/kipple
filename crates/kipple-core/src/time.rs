@@ -8,7 +8,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Timestamp(pub i64);
 
+/// An hour and a day in [`Timestamp`] units (nanoseconds).
+pub const HOUR_NS: i64 = 3_600 * 1_000_000_000;
+pub const DAY_NS: i64 = 24 * HOUR_NS;
+
 impl Timestamp {
+    /// Whole days from `self` to `now` (0 when `self` is later).
+    pub fn days_until(self, now: Timestamp) -> i64 {
+        (now.0.saturating_sub(self.0) / DAY_NS).max(0)
+    }
+
     /// A time from the OS, clamped like [`Timestamp::from_secs`]. Converting isn't reading the
     /// clock: callers still pass `now` in.
     pub fn from_system_time(time: std::time::SystemTime) -> Self {

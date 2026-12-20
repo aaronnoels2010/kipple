@@ -20,12 +20,13 @@ use kipple_core::journal::ErrorCode;
 use kipple_core::location::Location;
 use kipple_core::plan::{ConflictResolution, Issue, IssueParam, Operation, Plan, PlanId, PlanKind};
 use kipple_engine::executor::{ApplyEvent, BatchReport};
+use kipple_engine::hash::ConfirmDuplicates;
 use kipple_engine::plans::{
     ApplyPorts, Consent, PlanError, PlanStore, Resolutions, move_operations, retry_operations,
     skipped_report, trash_operations,
 };
 use kipple_engine::platform_facts::{PlatformFacts, Ports};
-use kipple_index::{BatchId, StateDb};
+use kipple_index::{BatchId, IndexDb, StateDb};
 use kipple_platform::{
     FileOps, NativeFileOps, NativePlaceholders, NativeSyncRoots, NativeTrash, NativeVolumes, Os,
     Placeholders, PortError, ProtectedPaths, SyncRoots, Trash, Volumes,
@@ -330,6 +331,8 @@ pub struct Machine {
 pub struct PlansState {
     /// `state.db`. Each call opens its own connection: an apply must not hold up `plans_get`.
     state: PathBuf,
+    /// `index.db`, beside it: apply re-hashes duplicates against their stored groups.
+    index: PathBuf,
     pub(crate) machine: Machine,
     /// Folders the user picked as a destination, by token (ADR-0007: the UI holds the token, only
     /// Rust knows the path).
@@ -399,6 +402,7 @@ impl PlansState {
 
     pub fn new(state: PathBuf, machine: Machine) -> Self {
         Self {
+            index: state.with_file_name("index.db"),
             state,
             machine,
             destinations: Mutex::new(Vec::new()),
@@ -703,7 +707,14 @@ impl PlansState {
             // No Permissions port yet (K-4.5 note): a refused write is reported as `io`.
             controlled_folder_access: false,
         };
-        let mut store = PlanStore::new(&mut db);
+        // A duplicate goes to the Trash only while it and the copy kept still match (K-5.2).
+        let index = IndexDb::open_for_browse(&self.index).map_err(|e| {
+            tracing::error!(error = %e, "can't open index.db to confirm duplicates");
+            Coded::new("index_unavailable")
+        })?;
+        let duplicates = ConfirmDuplicates::new(&index, &*m.placeholders)
+            .map_err(|_| Coded::new("index_unavailable"))?;
+        let mut store = PlanStore::new(&mut db).with_trash_check(&duplicates);
         let report = store
             .apply(&PlanId(id.to_string()), &resolutions, consent, ports, |e| {
                 on_progress(progress_event(&e));
@@ -897,7 +908,6 @@ pub(crate) mod tests {
         LocationId, LocationKind, StorageKind, TrashSupport, UserFolder, VolumeCaps,
     };
     use kipple_core::time::Timestamp;
-    use kipple_index::IndexDb;
     use kipple_platform::fake::{FakePlaceholders, FakeSyncRoots, FakeVolumes};
     use kipple_platform::{EntryKind, FakeTrash};
 

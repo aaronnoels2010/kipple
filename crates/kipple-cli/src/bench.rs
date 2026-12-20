@@ -16,7 +16,7 @@ use kipple_core::location::{
 use kipple_core::time::Timestamp;
 use kipple_engine::detect::{DetectConfig, DetectPorts, detect};
 use kipple_engine::enrich::{EnrichPorts, EnrichSummary, PassSignals, enrich_in_pass};
-use kipple_engine::hash::{HashPorts, HashSummary, hash_slice, readable_scope};
+use kipple_engine::hash::{HashPorts, HashSummary, hash_all, readable_scope};
 use kipple_engine::scan::ScanSummary;
 use kipple_index::{IndexDb, StateDb};
 use kipple_platform::{
@@ -267,28 +267,8 @@ impl Setup {
         };
         let scope = readable_scope(&self.index, &self.volumes)?;
         let started = Instant::now();
-        let mut total = HashSummary::default();
-        let mut from = None;
-        loop {
-            let slice = hash_slice(
-                &scope,
-                1024,
-                from,
-                &mut self.index,
-                &ports,
-                &(),
-                Timestamp(3),
-            )
+        let total = hash_all(&scope, 1024, &mut self.index, &ports, &(), Timestamp(3))
             .map_err(|_| CliError::NoHome)?;
-            total.sizes += slice.sizes;
-            total.quick += slice.quick;
-            total.full += slice.full;
-            total.bytes += slice.bytes;
-            from = slice.next;
-            if from.is_none() {
-                break;
-            }
-        }
         let hash = Timed {
             summary: total,
             took: started.elapsed(),

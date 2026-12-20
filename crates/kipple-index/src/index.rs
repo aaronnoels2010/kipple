@@ -49,6 +49,8 @@ const ITEM_COLUMNS: &str = "id, location_id, path, kind, size, created_at, modif
      full_hash, is_os_metadata, name";
 /// The position of `name` in [`ITEM_COLUMNS`].
 const NAME_COLUMN: usize = 17;
+/// How many columns [`ITEM_COLUMNS`] has: the position of a column a query adds after them.
+const ITEM_COLUMN_COUNT: usize = NAME_COLUMN + 1;
 
 /// The columns written by a scan, in the order of the staging table and the upsert.
 const SCAN_COLUMNS: &str = "location_id, path, parent_path, name, ext, kind, size, created_at, \
