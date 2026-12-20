@@ -2,7 +2,9 @@
 //! Kipple's Tauri shell: windows, plugins and wiring. Holds no business logic (ARCHITECTURE §2).
 #![forbid(unsafe_code)]
 
+mod analysis;
 mod appearance;
+mod cleanup;
 mod diagnostics;
 mod history;
 mod ipc;

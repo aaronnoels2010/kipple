@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use kipple_core::detect::DetectorId;
+use kipple_core::detect::{DetectorId, GroupId};
 use kipple_core::item::{ItemId, ItemKind};
 use kipple_core::marks::{Mark, MarkId, MarkKind, MarkTarget};
 use kipple_core::time::Timestamp;
@@ -100,6 +100,37 @@ pub fn set_mark(
             Ok(mark)
         }
     }
+}
+
+/// "Keep this copy" in the duplicate resolver (K-5.8): `item` becomes the copy group `group`
+/// keeps, at once, and is pinned so the next detector run keeps it too (a pinned copy is the
+/// original). A file pin on another member (the copy kept before, by an earlier choice) is
+/// cleared. `false` when `item` isn't a member of the group: nothing changes then.
+pub fn keep_copy(
+    index: &mut IndexDb,
+    state: &mut StateDb,
+    group: GroupId,
+    item: ItemId,
+    now: Timestamp,
+) -> Result<bool, MarkError> {
+    let members = index.group_members(group)?;
+    let Some((chosen, _)) = members.iter().find(|(m, _)| m.id == Some(item)) else {
+        return Ok(false);
+    };
+    if !index.set_group_keep(group, item, now)? {
+        return Ok(false);
+    }
+    for (member, _) in members.iter().filter(|(m, _)| m.id != Some(item)) {
+        state.clear_target(MarkKind::Pinned, &MarkTarget::File(member.identity.clone()))?;
+    }
+    state.set_mark(
+        MarkKind::Pinned,
+        &MarkTarget::File(chosen.identity.clone()),
+        now,
+    )?;
+    // Pinned: no detector suggests it any more.
+    index.delete_candidates_of_item(item)?;
+    Ok(true)
 }
 
 /// Removes a mark. Returns whether it was there.

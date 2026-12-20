@@ -36,7 +36,7 @@ describe("Preferences", () => {
     const sets = setup();
     fireEvent.click(await screen.findByRole("switch", { name: "Start Kipple when I log in" }));
     await waitFor(() => expect(sets).toHaveLength(1));
-    expect(sets[0]).toEqual({ language: null, launch_at_login: true, update_check: null, thresholds: null, onboarding: null });
+    expect(sets[0]).toEqual({ language: null, launch_at_login: true, update_check: null, thresholds: null, onboarding: null, keep_rule: null });
   });
 
   it("sends a changed threshold on blur, with the others unchanged", async () => {

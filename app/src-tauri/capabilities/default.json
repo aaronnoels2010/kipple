@@ -57,6 +57,16 @@
     "allow-recovery-list",
     "allow-recovery-resume",
     "allow-recovery-rollback",
+    "allow-candidates-summary",
+    "allow-candidates-query",
+    "allow-duplicates-groups",
+    "allow-duplicates-group",
+    "allow-duplicates-keep",
+    "allow-marks-set",
+    "allow-marks-clear",
+    "allow-marks-list",
+    "allow-detectors-status",
+    "allow-detectors-run",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

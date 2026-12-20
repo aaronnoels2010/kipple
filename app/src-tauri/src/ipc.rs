@@ -111,13 +111,25 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::history::recovery_list,
             crate::history::recovery_resume,
             crate::history::recovery_rollback,
+            crate::cleanup::candidates_summary,
+            crate::cleanup::candidates_query,
+            crate::cleanup::duplicates_groups,
+            crate::cleanup::duplicates_group,
+            crate::cleanup::duplicates_keep,
+            crate::cleanup::marks_set,
+            crate::cleanup::marks_clear,
+            crate::cleanup::marks_list,
+            crate::cleanup::detectors_status,
+            crate::cleanup::detectors_run,
         ])
         .events(tauri_specta::collect_events![
             crate::appearance::AppearanceChanged,
             crate::scans::ScanProgress,
             crate::items::IndexChanged,
             crate::locations::LocationOnlineChanged,
-            crate::plans::BatchProgress
+            crate::plans::BatchProgress,
+            crate::analysis::DetectorsProgress,
+            crate::analysis::DetectorsFinished
         ])
         .typ::<Coded>()
 }

@@ -16,7 +16,7 @@ use kipple_engine::detect::{DetectConfig, DetectPorts, detect, keep_for_group};
 use kipple_engine::hash::{
     HashPorts, HashSummary, QUICK_BLOCK, confirm_full_hash, hash_slice, readable_scope,
 };
-use kipple_engine::marks::{MarkRequest, set_mark};
+use kipple_engine::marks::{MarkRequest, keep_copy, set_mark};
 use kipple_platform::fake::{FakeInstalledApps, FakePlaceholders};
 use kipple_platform::{NativeDirectories, Os};
 
@@ -208,6 +208,60 @@ fn the_resolver_can_ask_which_copy_each_rule_would_keep() {
         keep_for_group(&w.index, group, KeepRule::ShortestPath).unwrap(),
         id("Downloads/new.txt")
     );
+}
+
+#[test]
+fn the_copy_the_user_keeps_stays_kept_after_another_run() {
+    let mut w = world();
+    let d = w.downloads();
+    file(&d.join("a.txt"), block(1, 2000));
+    file(&d.join("b.txt"), block(1, 2000));
+    file(&d.join("c.txt"), block(1, 2000));
+    age(&d.join("a.txt"), 400);
+    w.scan();
+    hash_all(&mut w);
+    find_duplicates(&mut w, KeepRule::Oldest);
+    let group = w.index.duplicate_groups(None, 10).unwrap()[0].id;
+    let id = |w: &World, name: &str| w.item(&d.join(name)).id.unwrap();
+    let keep = |w: &World| {
+        w.index
+            .duplicate_group(group)
+            .unwrap()
+            .unwrap()
+            .suggested_keep
+    };
+    assert_eq!(keep(&w), Some(id(&w, "a.txt")));
+
+    // Keep b: at once, and after the next run.
+    let b = id(&w, "b.txt");
+    assert!(keep_copy(&mut w.index, &mut w.state, group, b, now()).unwrap());
+    assert_eq!(keep(&w), Some(b));
+    assert_eq!(w.found(None), ["Downloads/a.txt", "Downloads/c.txt"]);
+    find_duplicates(&mut w, KeepRule::Oldest);
+    assert_eq!(w.found(None), ["Downloads/a.txt", "Downloads/c.txt"]);
+
+    // Changing one's mind: c is kept, b is a copy again.
+    let group = w.index.duplicate_groups(None, 10).unwrap()[0].id;
+    let c = id(&w, "c.txt");
+    assert!(keep_copy(&mut w.index, &mut w.state, group, c, now()).unwrap());
+    find_duplicates(&mut w, KeepRule::Oldest);
+    assert_eq!(w.found(None), ["Downloads/a.txt", "Downloads/b.txt"]);
+    let pins: Vec<_> = w
+        .state
+        .marks()
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.kind == MarkKind::Pinned)
+        .collect();
+    assert_eq!(pins.len(), 1, "only the copy kept is pinned");
+
+    // Not a member of the group: nothing changes.
+    let group = w.index.duplicate_groups(None, 10).unwrap()[0].id;
+    file(&d.join("other.txt"), block(2, 10));
+    w.scan();
+    let other = id(&w, "other.txt");
+    assert!(!keep_copy(&mut w.index, &mut w.state, group, other, now()).unwrap());
+    assert_eq!(w.found(None), ["Downloads/a.txt", "Downloads/b.txt"]);
 }
 
 #[test]
