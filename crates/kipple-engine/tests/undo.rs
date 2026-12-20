@@ -165,13 +165,14 @@ fn a_folder_the_batch_made_goes_only_if_it_is_still_empty() {
     // The user put a file in `new` next to a.txt, and took a.txt out.
     fs::rename(rig.path("new/a.txt"), rig.path("a.txt")).unwrap();
     rig.file("new/theirs.txt", "theirs");
+    // Removing a folder isn't one of the user's files: not counted, but the Undo is partial.
     let report = rig.undo(batch, Select::Operations(&[0])).unwrap();
-    assert_eq!(report.batch.failed, 1);
+    assert_eq!(report.batch.status, BatchStatus::Partial);
     assert_eq!(rig.text("new/theirs.txt"), "theirs");
     // Empty, it goes.
     fs::remove_file(rig.path("new/theirs.txt")).unwrap();
     let report = rig.undo(batch, Select::Operations(&[0])).unwrap();
-    assert_eq!(report.batch.done, 1);
+    assert_eq!(report.batch.status, BatchStatus::Completed);
     assert!(!rig.path("new").exists());
 }
 

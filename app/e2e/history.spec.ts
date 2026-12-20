@@ -6,7 +6,7 @@ import { checkA11y } from "./support/axe";
 test("History: filter by source, then undo one file of a batch", async ({ page }) => {
   await openApp(page, "history");
   await goTo(page, "History");
-  const tidied = page.getByRole("listitem").filter({ hasText: /^Tidied 3 files/ });
+  const tidied = page.getByRole("listitem").filter({ hasText: /^Tidied 2 files/ });
   const trashed = page.getByRole("listitem").filter({ hasText: /^Moved 1 file to the/ });
   await expect(tidied).toBeVisible();
   await expect(trashed).toBeVisible();

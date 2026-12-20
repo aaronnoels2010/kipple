@@ -236,20 +236,22 @@ fn a_failure_at_every_point_is_recorded_and_the_batch_still_ends() {
         assert_nothing_lost(&rig, &context);
         if point.phase == Phase::Before && point.seq < 6 {
             // Failing the folder's creation also fails the move into it; nothing else cascades.
-            let failed = if point.seq == 0 { 2 } else { 1 };
+            // The report counts the 4 files: the folders made and removed (seq 0 and 5) aren't.
+            let failed = usize::from(point.seq != 5);
             assert_eq!(report.failed, failed, "{context}");
             assert_eq!(
                 report.done,
-                6 - failed,
+                4 - failed,
                 "{context}: the rest of the batch goes on"
             );
+            assert_eq!(report.status, BatchStatus::Partial, "{context}");
             assert!(
                 entries.iter().any(|e| e.status == EntryStatus::Failed),
                 "{context}"
             );
         } else {
             // After the file system was touched, or at the end: nothing to fail any more.
-            assert_eq!(report.done, 6, "{context}");
+            assert_eq!(report.done, 4, "{context}");
         }
     }
 }
@@ -260,7 +262,8 @@ fn without_faults_the_whole_scenario_completes() {
     let report = rig
         .try_apply(&plan, &ApplyRequest::manual(), &NoFaults)
         .unwrap();
-    assert_eq!((report.status, report.done), (BatchStatus::Completed, 6));
+    // 4 files; the folders made and removed on the way aren't counted.
+    assert_eq!((report.status, report.done), (BatchStatus::Completed, 4));
     assert_nothing_lost(&rig, "complete");
     assert!(
         rig.path("new/a.txt").exists() && rig.path("c2.txt").exists() && !rig.path("old").exists()

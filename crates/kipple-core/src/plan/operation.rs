@@ -90,6 +90,13 @@ impl OpKind {
     pub fn from_code(code: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|v| v.code() == code)
     }
+
+    /// A folder made for other operations (a tidy's "Screenshots") or removed again by their
+    /// Undo: a step on the way, not one of the user's files. Reports and History count files, so
+    /// "Tidied 5 files" for 5 files moved into 4 new folders.
+    pub const fn is_folder_step(self) -> bool {
+        matches!(self, Self::CreateDir | Self::RemoveEmptyDir)
+    }
 }
 
 impl Operation {

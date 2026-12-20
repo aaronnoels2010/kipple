@@ -448,17 +448,19 @@ export class World {
     return { id: this.ids.entry++, operation: op.index, op: op.op, name: op.name, new_name: op.newName, status: "pending", error_code: null };
   }
 
-  /** Counts the outcomes and sets the status. */
+  /** Counts the outcomes and sets the status. Like the backend, it counts files: a folder made on
+   * the way (or removed by its Undo) isn't counted, but leaves the batch partial if not done. */
   private count(batch: Batch, status?: string) {
-    const by = (s: string) => batch.entries.filter((e) => e.view.status === s).length;
+    const files = batch.entries.filter((e) => e.op.op !== "create_dir");
+    const by = (s: string) => files.filter((e) => e.view.status === s).length;
     const v = batch.view;
-    v.op_count = batch.entries.length;
+    v.op_count = files.length;
     v.bytes = batch.entries.reduce((sum, e) => sum + e.op.size, 0);
     v.done = by("done");
     v.failed = by("failed");
     v.skipped = by("skipped");
     v.pending = by("pending");
-    v.status = status ?? (v.done === v.op_count ? "completed" : "partial");
+    v.status = status ?? (batch.entries.every((e) => e.view.status === "done") ? "completed" : "partial");
   }
 
   report(batch: Batch): BatchReportView {

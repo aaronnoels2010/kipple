@@ -405,6 +405,7 @@ export type HistoryBatch = {
 	status: string,
 	/**  Milliseconds since the epoch. */
 	created_at: number | null,
+	/**  Its files: the folders made or removed on the way aren't counted. */
 	op_count: number | null,
 	bytes: number | null,
 	/**  Operations by outcome. */
