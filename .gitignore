@@ -12,6 +12,9 @@ coverage/
 app/e2e/.dist/
 app/test-results/
 app/playwright-report/
+# The tauri-driver smoke's screenshot and failure diagnostics (app/e2e/smoke).
+tauri-driver-smoke.png
+tauri-driver-diagnostics/
 
 # Tauri
 app/src-tauri/target/
