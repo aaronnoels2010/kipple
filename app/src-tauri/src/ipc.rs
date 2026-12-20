@@ -71,6 +71,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::appearance::get_appearance,
             crate::appearance::set_theme_preference,
             crate::locations::locations_list,
+            crate::locations::locations_defaults,
             crate::locations::locations_add_default,
             crate::locations::locations_add_via_dialog,
             crate::locations::locations_remove,
@@ -100,6 +101,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::plans::plans_retry,
             crate::plans::batches_skipped,
             crate::tidy::plans_tidy,
+            crate::permissions::permissions_status,
+            crate::permissions::permissions_open_settings,
         ])
         .events(tauri_specta::collect_events![
             crate::appearance::AppearanceChanged,

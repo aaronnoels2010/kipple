@@ -45,6 +45,20 @@ impl LanguagePreference {
     }
 }
 
+/// Where onboarding is (K-8.1): saved at every step, so a restart resumes there. Skipping
+/// jumps to `done`; a file without the key starts at `welcome` (a first launch).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingStep {
+    #[default]
+    Welcome,
+    Locations,
+    Permissions,
+    Scan,
+    QuickWins,
+    Done,
+}
+
 /// What counts as stale, old or large for the cleanup detectors (FUNCTIONAL_PLAN §2, §3). The
 /// detectors read these; each value is kept within [`Thresholds::LIMITS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -129,6 +143,9 @@ pub struct Settings {
     pub update_check: bool,
     #[serde(default, deserialize_with = "lenient_thresholds")]
     pub thresholds: Thresholds,
+    /// This computer's onboarding progress (not part of an exported config).
+    #[serde(default, deserialize_with = "lenient")]
+    pub onboarding: OnboardingStep,
     /// Keys this version doesn't know (e.g. written by a newer Kipple); preserved on save.
     #[serde(flatten)]
     other: Map<String, Value>,
@@ -370,6 +387,22 @@ mod tests {
         assert_eq!(s.thresholds.installer_age_days, 90);
         assert_eq!(s.thresholds.large_file_mb, 1, "clamped up from 0");
         assert_eq!(s.language, LanguagePreference::System);
+    }
+
+    #[test]
+    fn onboarding_starts_at_welcome_and_its_step_is_kept() {
+        let d = dir();
+        let path = d.path().join("settings.json");
+        assert_eq!(load(&path).onboarding, OnboardingStep::Welcome);
+        update(&path, |s| s.onboarding = OnboardingStep::QuickWins).unwrap();
+        assert_eq!(read_json(&path)["onboarding"], "quick_wins");
+        assert_eq!(load(&path).onboarding, OnboardingStep::QuickWins);
+        write(&path, r#"{ "onboarding": "somewhere", "theme": "dark" }"#);
+        let s = load(&path);
+        assert_eq!(
+            (s.onboarding, s.theme),
+            (OnboardingStep::Welcome, ThemePreference::Dark)
+        );
     }
 
     #[test]

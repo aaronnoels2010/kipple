@@ -14,6 +14,7 @@ mod navigation;
 mod open;
 mod own_data;
 mod own_files;
+mod permissions;
 mod plans;
 mod portable;
 mod prefs;

@@ -24,6 +24,7 @@ mod thumbnailers;
 
 mod handles;
 mod installed;
+mod permissions;
 mod recent_files;
 mod recycle_bin;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -45,6 +46,7 @@ pub use macos::{
     NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed, NativePlaceholders,
     NativeScreenshots, NativeSyncRoots, NativeVolumes,
 };
+pub use permissions::NativePermissions;
 #[cfg(target_os = "macos")]
 pub use quicklook::NativeThumbnails;
 #[cfg(windows)]

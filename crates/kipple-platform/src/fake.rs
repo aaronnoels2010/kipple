@@ -8,8 +8,8 @@ use kipple_core::detect::InstalledApp;
 use kipple_core::enrichment::LastUsedSignal;
 
 use crate::{
-    DownloadOrigins, InstalledApps, LastUsed, Placeholders, PortError, PortResult, Screenshots,
-    SyncRoot, SyncRoots, Thumbnails, VolumeInfo, Volumes,
+    DownloadOrigins, InstalledApps, LastUsed, PermissionStatus, Permissions, Placeholders,
+    PortError, PortResult, Screenshots, SyncRoot, SyncRoots, Thumbnails, VolumeInfo, Volumes,
 };
 
 /// Volumes by mount point: a path belongs to the longest mount point it lies within.
@@ -66,6 +66,18 @@ pub struct FakeSyncRoots {
 impl SyncRoots for FakeSyncRoots {
     fn sync_roots(&self) -> PortResult<Vec<SyncRoot>> {
         self.roots.clone().ok_or(PortError::Unsupported)
+    }
+}
+
+/// A fixed permission status; `None` makes the port `Unsupported` (like Linux).
+#[derive(Debug, Default, Clone)]
+pub struct FakePermissions {
+    pub status: Option<PermissionStatus>,
+}
+
+impl Permissions for FakePermissions {
+    fn status(&self) -> PortResult<PermissionStatus> {
+        self.status.ok_or(PortError::Unsupported)
     }
 }
 

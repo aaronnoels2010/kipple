@@ -6,6 +6,7 @@ import { FormattedMessage } from "react-intl";
 
 import { commands, type ThemePreference } from "../bindings";
 import { Card } from "../components/Card";
+import { useSetOnboardingStep } from "../features/onboarding/useOnboarding";
 import { useAppearance } from "../theme/useAppearance";
 import { DataCard } from "./DataCard";
 import { LocationsCard } from "./LocationsCard";
@@ -66,6 +67,7 @@ function useVersion() {
 
 export function SettingsScreen() {
   const version = useVersion();
+  const setOnboarding = useSetOnboardingStep();
   return (
     <div className="grid max-w-[640px] gap-4">
       <LocationsCard />
@@ -80,6 +82,13 @@ export function SettingsScreen() {
             <FormattedMessage id="settings.version" values={{ version }} />
           </p>
         )}
+        <button
+          type="button"
+          onClick={() => setOnboarding("welcome")}
+          className="mt-3 inline-flex h-[34px] items-center rounded-md border border-border bg-surface px-3.5 font-semibold shadow-1 hover:bg-surface-2"
+        >
+          <FormattedMessage id="settings.runSetup" />
+        </button>
       </Card>
     </div>
   );

@@ -11,6 +11,7 @@
     "allow-get-appearance",
     "allow-set-theme-preference",
     "allow-locations-list",
+    "allow-locations-defaults",
     "allow-locations-add-default",
     "allow-locations-add-via-dialog",
     "allow-locations-remove",
@@ -46,6 +47,8 @@
     "allow-plans-retry",
     "allow-batches-skipped",
     "allow-plans-tidy",
+    "allow-permissions-status",
+    "allow-permissions-open-settings",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

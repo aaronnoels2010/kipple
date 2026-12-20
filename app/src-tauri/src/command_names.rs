@@ -8,6 +8,7 @@ const COMMAND_NAMES: &[&str] = &[
     "get_appearance",
     "set_theme_preference",
     "locations_list",
+    "locations_defaults",
     "locations_add_default",
     "locations_add_via_dialog",
     "locations_remove",
@@ -43,4 +44,6 @@ const COMMAND_NAMES: &[&str] = &[
     "plans_retry",
     "batches_skipped",
     "plans_tidy",
+    "permissions_status",
+    "permissions_open_settings",
 ];

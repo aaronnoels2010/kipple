@@ -41,6 +41,16 @@ pub enum DefaultFolder {
 }
 
 impl DefaultFolder {
+    /// In the order onboarding and Settings list them.
+    pub const ALL: [Self; 6] = [
+        Self::Desktop,
+        Self::Downloads,
+        Self::Documents,
+        Self::Pictures,
+        Self::Music,
+        Self::Videos,
+    ];
+
     fn user_folder(self) -> UserFolder {
         match self {
             Self::Desktop => UserFolder::Desktop,
@@ -92,6 +102,16 @@ impl From<&Location> for LocationView {
             can_trash: l.caps.can_trash(),
         }
     }
+}
+
+/// A default user folder as onboarding offers it, before it is added.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct DefaultFolderView {
+    pub folder: DefaultFolder,
+    /// The OS has this folder for the user, inside the home folder: it can be added.
+    pub available: bool,
+    /// It lies in a cloud sync root (OneDrive Known Folder Move, iCloud Desktop & Documents…).
+    pub in_sync_root: bool,
 }
 
 /// Sent when a Location's volume was connected or disconnected (found by an online check):
@@ -316,19 +336,49 @@ impl LocationsState {
         Ok(LocationView::from(&location))
     }
 
-    /// Adds a default user folder, if it exists and lies inside the home folder. On Linux, an
-    /// unused XDG user folder (e.g. Music) points at the home folder itself: never that.
+    /// The OS's path for a default folder, if it exists and lies inside the home folder. On
+    /// Linux, an unused XDG user folder (e.g. Music) points at the home folder itself: never that.
+    fn usable_default(&self, path: Option<PathBuf>) -> Option<PathBuf> {
+        path.filter(|p| {
+            p.is_dir() && is_within(&self.home, p, true) && !is_within(p, &self.home, true)
+        })
+    }
+
+    /// Adds a default user folder, if it is usable ([`Self::usable_default`]).
     pub fn add_default(
         &self,
         folder: DefaultFolder,
         path: Option<PathBuf>,
     ) -> Result<LocationView, Coded> {
-        let path = path
-            .filter(|p| {
-                p.is_dir() && is_within(&self.home, p, true) && !is_within(p, &self.home, true)
-            })
+        let path = self
+            .usable_default(path)
             .ok_or_else(|| Coded::new("location_default_missing"))?;
         self.add(&path, LocationKind::UserFolder(folder.user_folder()))
+    }
+
+    /// Whether a default folder can be added and whether it syncs to the cloud.
+    pub fn default_folder(
+        &self,
+        folder: DefaultFolder,
+        path: Option<PathBuf>,
+    ) -> DefaultFolderView {
+        let Some(path) = self.usable_default(path) else {
+            return DefaultFolderView {
+                folder,
+                available: false,
+                in_sync_root: false,
+            };
+        };
+        let roots = self.sync_roots.sync_roots().unwrap_or_default();
+        let case_sensitive = self
+            .volumes
+            .volume_of(&path)
+            .is_ok_and(|v| v.caps.case_sensitive);
+        DefaultFolderView {
+            folder,
+            available: true,
+            in_sync_root: kipple_platform::sync_root_of(&path, &roots, case_sensitive).is_some(),
+        }
     }
 
     /// Stops managing a Location and forgets its Items (the files themselves are untouched).
@@ -412,6 +462,20 @@ pub async fn locations_list(app: AppHandle) -> Result<Vec<LocationView>, Coded> 
         off_main_thread(app.clone(), |state| Ok(state.refresh_reporting_changes())).await?;
     notify_online_changed(&app, changed);
     Ok(views)
+}
+
+/// The default user folders onboarding offers: which exist, and which sync to the cloud.
+#[tauri::command]
+#[specta::specta]
+pub async fn locations_defaults(app: AppHandle) -> Result<Vec<DefaultFolderView>, Coded> {
+    let folders = DefaultFolder::ALL.map(|folder| (folder, folder.path(&app)));
+    off_main_thread(app, move |state| {
+        Ok(folders
+            .into_iter()
+            .map(|(folder, path)| state.default_folder(folder, path))
+            .collect())
+    })
+    .await
 }
 
 /// Adds one of the default user folders.
@@ -523,6 +587,10 @@ mod tests {
 
     impl World {
         fn state(&self) -> LocationsState {
+            self.state_with(FakeSyncRoots::default())
+        }
+
+        fn state_with(&self, sync_roots: FakeSyncRoots) -> LocationsState {
             let caps = VolumeCaps {
                 trash: TrashSupport::Yes,
                 case_sensitive: true,
@@ -548,7 +616,7 @@ mod tests {
                         caps,
                     }],
                 }),
-                sync_roots: Box::new(FakeSyncRoots::default()),
+                sync_roots: Box::new(sync_roots),
             })
         }
 
@@ -669,5 +737,33 @@ mod tests {
                 "location_default_missing"
             );
         }
+    }
+
+    #[test]
+    fn onboarding_sees_which_default_folders_exist_and_which_sync() {
+        let w = world();
+        let state = w.state_with(FakeSyncRoots {
+            roots: Some(vec![kipple_platform::SyncRoot {
+                path: w.home.join("Documents"),
+                provider: kipple_platform::SyncProvider::OneDrive,
+            }]),
+        });
+        let view = |folder, name: &str| state.default_folder(folder, Some(w.home.join(name)));
+        let documents = view(DefaultFolder::Documents, "Documents");
+        assert!(documents.available && documents.in_sync_root);
+        let downloads = view(DefaultFolder::Downloads, "Downloads");
+        assert!(downloads.available && !downloads.in_sync_root);
+        assert!(!view(DefaultFolder::Music, "Music").available, "missing");
+        assert!(
+            !state
+                .default_folder(DefaultFolder::Videos, Some(w.home.clone()))
+                .available
+        );
+        assert!(
+            w.state()
+                .default_folder(DefaultFolder::Documents, Some(w.home.join("Documents")))
+                .available,
+            "no sync roots known: still offered"
+        );
     }
 }

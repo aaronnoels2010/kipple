@@ -15,7 +15,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::ipc::Coded;
 use crate::own_data::OwnDirs;
-use crate::settings::{self, LanguagePreference, Settings, Thresholds};
+use crate::settings::{self, LanguagePreference, OnboardingStep, Settings, Thresholds};
 
 /// The marker and schema number of an exported config file.
 const CONFIG_KEY: &str = "kipple_config";
@@ -32,6 +32,8 @@ pub struct SettingsView {
     pub thresholds: Thresholds,
     /// Portable mode: no login entry and no update check (the app has no fixed place).
     pub portable: bool,
+    /// The onboarding step to show; `done` once finished or skipped.
+    pub onboarding: OnboardingStep,
 }
 
 /// What to change; missing fields stay as they are.
@@ -41,6 +43,7 @@ pub struct SettingsPatch {
     pub launch_at_login: Option<bool>,
     pub update_check: Option<bool>,
     pub thresholds: Option<Thresholds>,
+    pub onboarding: Option<OnboardingStep>,
 }
 
 /// What an import did.
@@ -58,6 +61,7 @@ impl SettingsView {
             update_check: settings.update_check && !portable,
             thresholds: settings.thresholds,
             portable,
+            onboarding: settings.onboarding,
         }
     }
 }
@@ -78,6 +82,9 @@ fn apply(settings: &mut Settings, patch: &SettingsPatch, portable: bool) -> Resu
     }
     if let Some(thresholds) = patch.thresholds {
         settings.thresholds = thresholds.clamped();
+    }
+    if let Some(step) = patch.onboarding {
+        settings.onboarding = step;
     }
     Ok(())
 }
@@ -359,6 +366,30 @@ mod tests {
         assert!(s.update_check);
         // A stored "on" is shown as off in portable mode.
         assert!(!SettingsView::of(&s, true).update_check);
+    }
+
+    #[test]
+    fn a_patch_moves_onboarding_and_a_config_never_carries_it() {
+        let mut s = Settings::default();
+        let patch = SettingsPatch {
+            onboarding: Some(OnboardingStep::Permissions),
+            ..Default::default()
+        };
+        apply(&mut s, &patch, true).unwrap();
+        assert_eq!(
+            SettingsView::of(&s, true).onboarding,
+            OnboardingStep::Permissions
+        );
+        let exported = export_config(&s);
+        assert!(!exported.contains("onboarding"), "{exported}");
+        let mut other = Settings::default();
+        import_config(
+            &mut other,
+            r#"{"kipple_config":1,"onboarding":"done"}"#,
+            false,
+        )
+        .unwrap();
+        assert_eq!(other.onboarding, OnboardingStep::Welcome);
     }
 
     #[test]
