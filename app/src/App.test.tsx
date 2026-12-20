@@ -91,6 +91,24 @@ describe("App shell", () => {
     expect(screen.getByRole("main").querySelector('svg[data-state="happy"]')).not.toBeNull();
   });
 
+  it("opens Cleanup on a detector's chip from its Overview card", async () => {
+    mockBackend((cmd) =>
+      cmd === "candidates_summary"
+        ? { detectors: [{ detector: "screenshot_old", count: 3, reclaim_bytes: 9_000_000 }], count: 3, reclaim_bytes: 9_000_000 }
+        : cmd === "scanned_totals"
+          ? { files: 100, bytes: 90_000_000 }
+          : cmd === "candidates_query"
+            ? { candidates: [], next: null }
+            : BACKEND[cmd],
+    );
+    await renderApp();
+    const cards = await screen.findByRole("region", { name: "What Kipple found" });
+    fireEvent.click(within(cards).getByRole("button", { name: /Old screenshots/ }));
+    expect(pageTitle()).toHaveTextContent("Cleanup");
+    const chips = await screen.findByRole("group", { name: "Kinds of clutter" });
+    expect(within(chips).getByRole("button", { name: /Old screenshots/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("gives every screen except Settings a hen empty state", async () => {
     mockBackend();
     await renderApp();
@@ -229,7 +247,21 @@ describe("App shell", () => {
     expect(await screen.findByText("Version 1.2.3")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "About Kipple" })).toBeInTheDocument();
     await waitFor(() =>
-      expect([...new Set(calls)].sort()).toEqual(["app_info", "get_appearance", "get_locale", "locations_list", "recovery_list", "settings_get"]),
+      expect([...new Set(calls)].sort()).toEqual([
+        "app_info",
+        // Overview, where the app starts.
+        "candidates_summary",
+        "detectors_status",
+        "get_appearance",
+        "get_locale",
+        "history_list",
+        "locations_list",
+        "recovery_list",
+        "scanned_totals",
+        "settings_get",
+        "stats_summary",
+        "trash_usage",
+      ]),
     );
   });
 

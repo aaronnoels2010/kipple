@@ -4,7 +4,7 @@
 import { Archive, Copy, Download, FileX, FolderX, HardDrive, type LucideIcon, Monitor, Package } from "lucide-react";
 import type { IntlShape } from "react-intl";
 
-import type { CandidateView, Param, PlanView } from "../../bindings";
+import type { CandidatesSummary, CandidateView, Param, PlanView } from "../../bindings";
 import { formatBytes } from "../../i18n/format";
 
 export interface DetectorInfo {
@@ -25,6 +25,14 @@ export const DETECTORS: readonly DetectorInfo[] = [
   { code: "empty_file", icon: FileX, label: "cleanup.detector.emptyFile" },
   { code: "empty_dir", icon: FolderX, label: "cleanup.detector.emptyDir" },
 ];
+
+/** The detectors that found something, in chip order, with their count and bytes. */
+export function foundDetectors(summary: CandidatesSummary): (DetectorInfo & { count: number; bytes: number })[] {
+  return DETECTORS.flatMap((info) => {
+    const found = summary.detectors.find((d) => d.detector === info.code);
+    return found && (found.count ?? 0) > 0 ? [{ ...info, count: found.count ?? 0, bytes: found.reclaim_bytes ?? 0 }] : [];
+  });
+}
 
 export function detectorInfo(code: string): DetectorInfo | undefined {
   return DETECTORS.find((d) => d.code === code);

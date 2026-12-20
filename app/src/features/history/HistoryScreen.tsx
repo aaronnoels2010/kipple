@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import {
-  ChevronRight,
-  FolderInput,
-  FolderTree,
-  type LucideIcon,
-  PencilLine,
-  RotateCcw,
-  Trash2,
-  Undo2,
-  Workflow,
-} from "lucide-react";
+import { ChevronRight, Undo2 } from "lucide-react";
 import { type ReactNode, useId, useMemo, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
@@ -23,20 +13,10 @@ import { currentOs } from "../../shell/platform";
 import { useRecovery } from "../feedback/Banners";
 import { useFeedback } from "../feedback/FeedbackProvider";
 import { applyErrorKey } from "../plans/codes";
+import { batchIcon } from "./icons";
 import { canUndo, groupByDay, leftOut, relativeDay, SOURCES, type Source } from "./model";
 
 const PAGE = 50;
-
-const ICONS: Record<string, { icon: LucideIcon; color: string }> = {
-  cleanup: { icon: Trash2, color: "text-comb bg-comb-soft" },
-  manual: { icon: Trash2, color: "text-comb bg-comb-soft" },
-  rename: { icon: PencilLine, color: "text-sky bg-sky-soft" },
-  tidy: { icon: FolderTree, color: "text-sage bg-sage-soft" },
-  move: { icon: FolderInput, color: "text-yolk-ink bg-yolk-soft" },
-  rule: { icon: Workflow, color: "text-yolk-ink bg-yolk-soft" },
-  undo: { icon: Undo2, color: "text-muted bg-surface-2" },
-  retry: { icon: RotateCcw, color: "text-muted bg-surface-2" },
-};
 
 class HistoryError extends Error {}
 
@@ -156,7 +136,7 @@ function BatchRow({ batch }: { batch: HistoryBatch }) {
   const recovery = useRecovery();
   const [open, setOpen] = useState(false);
   const detailsId = useId();
-  const { icon: Icon, color } = ICONS[batch.source] ?? ICONS.undo!;
+  const { icon: Icon, color } = batchIcon(batch.source);
   const left = leftOut(batch);
   const interrupted = batch.status === "interrupted";
   const id = batch.id ?? 0;

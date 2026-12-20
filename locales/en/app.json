@@ -669,5 +669,21 @@
   "cleanup.duplicates.keepThis": "Keep this one",
   "cleanup.duplicates.keepThis.name": "Keep this one: {name}",
   "cleanup.list.hint": "Arrow keys move through the suggestions. Enter ticks one, {selectAll} ticks all. K keeps, P never suggests, Delete moves to the {trash}: what is ticked, or else the current one. Space shows the details in a narrow window.",
-  "cleanup.duplicates.hint": "Arrow keys move between the groups and their copies. Space ticks a group. On a copy, K keeps it and P never suggests it."
+  "cleanup.duplicates.hint": "Arrow keys move between the groups and their copies. Space ticks a group. On a copy, K keeps it and P never suggests it.",
+  "overview.greeting": "{part, select, morning {Good morning} afternoon {Good afternoon} other {Good evening}}. Here's your kipple.",
+  "overview.meter.label": "{size} of kipple, of {scanned} scanned",
+  "overview.meter.of": "of {scanned} scanned",
+  "overview.found": "Kipple found in {count, plural, one {# file} other {# files}}",
+  "overview.found.body": "Everything goes to the {trash}, so you can undo it. Nothing moves until you've looked.",
+  "overview.clean.body": "Kipple looked through {count, plural, one {# file} other {# files}} and found nothing that can go.",
+  "overview.analysing": "Still looking for more…",
+  "overview.review": "Review cleanup",
+  "overview.detectors": "What Kipple found",
+  "overview.saved": "Space saved",
+  "overview.saved.since": "Space saved since {date}",
+  "overview.tidied": "{count, plural, one {# file} other {# files}} tidied",
+  "overview.trash.title": "{size} is now in your {trash}",
+  "overview.trash.unknown": "What Kipple cleaned up is in your {trash}",
+  "overview.trash.body": "Space is freed once you empty the {trash}.",
+  "overview.history.all": "See all"
 }
