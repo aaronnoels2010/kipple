@@ -88,7 +88,9 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     <div
       className="flex min-h-0 flex-1 flex-col gap-3"
       onKeyDown={(e) => {
-        if (e.key === "Escape" && quickLook) setQuickLook(false);
+        // Not when a player, the text view or a field is using Escape itself.
+        const inner = (e.target as HTMLElement).closest("video, audio, input, textarea, .cm-editor");
+        if (e.key === "Escape" && quickLook && !e.defaultPrevented && !inner) setQuickLook(false);
         // F2 renames the selected Item in place (K-6.5), wherever the focus is in the list.
         if (e.key === "F2" && selectedId !== undefined && !(e.target instanceof HTMLInputElement)) {
           e.preventDefault();

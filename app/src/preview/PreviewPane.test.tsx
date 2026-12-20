@@ -105,7 +105,7 @@ describe("PreviewPane", () => {
     const audio = container.querySelector("audio")!;
     Object.defineProperty(audio, "duration", { value: 61.4 });
     fireEvent.loadedMetadata(audio);
-    expect(onMeta).toHaveBeenCalledWith({ durationSeconds: 61 });
+    expect(onMeta).toHaveBeenCalledWith({ durationSeconds: 61 }, URL);
   });
 
   it("shows the start of a text file as read-only code, asking for the first KB only", async () => {

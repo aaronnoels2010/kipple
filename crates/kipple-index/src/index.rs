@@ -581,17 +581,21 @@ impl IndexDb {
         pages: Option<u32>,
         duration_seconds: Option<u32>,
     ) -> Result<bool> {
-        let mut found = false;
+        let found = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM item WHERE id = ?1)",
+            [id.0],
+            |r| r.get::<_, bool>(0),
+        )?;
         // One statement per key: a key not given is left out, not written as null. `json_set`
         // makes a missing object; a stored value that isn't JSON is replaced.
         for (value, path) in [(pages, "$.pages"), (duration_seconds, "$.duration_seconds")] {
             if let Some(value) = value {
-                found |= self.conn.execute(
+                self.conn.execute(
                     "UPDATE item SET meta_json = json_set( \
                          CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END, ?3, ?2) \
                      WHERE id = ?1",
                     params![id.0, value, path],
-                )? > 0;
+                )?;
             }
         }
         Ok(found)
@@ -879,6 +883,8 @@ mod tests {
         db.merge_preview_meta(id, Some(8), None).unwrap();
         assert!(meta(&db).unwrap().contains(r#""pages":8"#));
         assert!(!db.merge_preview_meta(ItemId(9999), Some(1), None).unwrap());
+        // An existing Item with nothing to store is still found.
+        assert!(db.merge_preview_meta(id, None, None).unwrap());
     }
 
     #[test]

@@ -542,6 +542,32 @@ describe("Browse", () => {
       expect(screen.queryByRole("complementary", { name: "Quick look" })).toBeNull();
     });
 
+    it("caches the duration the player reports, proving the Item by its preview URL, and Escape in the player doesn't close the panel", async () => {
+      const calls = backend({
+        ...two,
+        preview: () => ({ url: "kipple-preview://localhost/0123456789abcdef0123456789abcdef", kind: "video", mime: "video/mp4", size: 10 }),
+      });
+      renderBrowse();
+      const box = await list();
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      fireEvent.keyDown(box, { key: " " });
+      const panel = await screen.findByRole("complementary", { name: "Quick look" });
+      const video = await waitFor(() => {
+        const v = panel.querySelector("video");
+        if (!v) throw new Error("no video yet");
+        return v;
+      });
+      Object.defineProperty(video, "duration", { value: 3725.2 });
+      fireEvent.loadedMetadata(video);
+      await waitFor(() =>
+        expect(called(calls, "items_cache_meta")).toEqual([
+          { url: "kipple-preview://localhost/0123456789abcdef0123456789abcdef", pages: null, durationSeconds: 3725 },
+        ]),
+      );
+      fireEvent.keyDown(video, { key: "Escape" });
+      expect(screen.getByRole("complementary", { name: "Quick look" })).toBeInTheDocument();
+    });
+
     it("follows the arrow keys from Item to Item", async () => {
       const calls = backend(two);
       renderBrowse();

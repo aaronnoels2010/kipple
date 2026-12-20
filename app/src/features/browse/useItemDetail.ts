@@ -21,13 +21,13 @@ export function useItemDetail(id: number) {
 }
 
 /** What a renderer learned (pages, duration) goes into the index, next to the other metadata,
- * and the panel shows it from there. A failure to cache is only a missed cache: nothing to say. */
+ * proved by the preview URL it came from, and the panel shows it from there. A failure to cache is only a missed cache: nothing to say. */
 export function useCacheMeta(id: number) {
   const client = useQueryClient();
   return useCallback(
-    (meta: PreviewMeta) => {
+    (meta: PreviewMeta, url: string) => {
       void commands
-        .itemsCacheMeta(id, meta.pages ?? null, meta.durationSeconds ?? null)
+        .itemsCacheMeta(url, meta.pages ?? null, meta.durationSeconds ?? null)
         .then((result) => {
           if (result.status === "ok") void client.invalidateQueries({ queryKey: detailKey(id) });
         })
