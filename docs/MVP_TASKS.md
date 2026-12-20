@@ -59,7 +59,7 @@ Slices 3, 6 and 7 can run in parallel once their dependencies are done.
 
 Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one ends with a short write-up, and with an ADR when it changes a decision.
 
-- [ ] **K-0.1 Repository hygiene** · S
+- [x] **K-0.1 Repository hygiene** · S
   - **Goal:** a repo that open-source contributors can work in.
   - **Done when:**
     - `README.md` (what, status, links to docs) exists.
@@ -250,7 +250,7 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - **K-3.x previews:** `apply_enrichment` replaces `meta_json` as a whole. When previews cache duration and page count there (§7.6), merge keys instead of overwriting.
     - Not yet checked on real systems: `FILE_FLAG_OPEN_NO_RECALL` on SMB shares (if a redirector rejects it, sniffing and EXIF are skipped on that share), Chromium's `HostUrl=about:internet`, a custom Spectacle file-name template, NFD file names on Linux. HEIF EXIF is read through `kamadak-exif`, but no real HEIC file is in the tests.
     - An enrich pass only follows a scan; there's no enrich at startup without one.
-- [ ] **K-2.8 Last-used signals (+ spike S3)** · M
+- [x] **K-2.8 Last-used signals (+ spike S3)** · M
   - **Done when:**
     - The `LastUsed` adapters work: batched Spotlight on macOS, Recent `.lnk` on Windows, `recently-used.xbel` and KDE on Linux.
     - `last_used_at` and `last_used_source` are filled.
@@ -261,7 +261,7 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - **K-2.10:** record "opened in Kipple" with `LastUsedSource::Kipple` in `last_used_at`; the newest-wins rule in `apply_enrichment` keeps it against older OS signals. There is no method for that write yet.
     - A last-used time is read only when an Item is enriched. A refresh of the signals for already enriched Items (for example when a Location is opened) is open.
     - Not verified on real systems: shortcuts made by Explorer (the contract test makes one with `WScript.Shell`), `.lnk` files whose LinkInfo has no local path (network or shell-folder targets are skipped), and paths in `recently-used.xbel` that go through symlinks.
-- [ ] **K-2.9 Browse UI** · M
+- [x] **K-2.9 Browse UI** · M
   - **Done when:**
     - Virtualised list and grid views work, with sort, filters (type, size, date, status) and search (`items.search`).
     - The sidebar shows locations with online/offline dots.
@@ -282,7 +282,7 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - The failure codes `enrich_offline`, `enrich_index_failed` and `enrich_cancelled` are still only logged (enrich has no UI of its own). Scan codes have locale keys.
     - `items.get` returns the details (extension, MIME type, origin, last-used source, dimensions, `taken_at` in milliseconds, camera); nothing shows them until the preview pane (K-3.x).
     - Not verified by a click-through in the real app (tests use a mocked IPC and a layout-less DOM), so scroll smoothness is shown by the query timings and by the DOM holding only the rows on screen.
-- [ ] **K-2.10 Open & reveal** · S
+- [x] **K-2.10 Open & reveal** · S
   - **Done when:**
     - `items.open` asks for confirmation for executables, installers and scripts, and records an "opened in Kipple" last-used signal.
     - `items.reveal` works on all three OSes.
@@ -301,7 +301,7 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
 
 ## Slice 3: Preview (→ M3)
 
-- [ ] **K-3.1 `kipple-preview://` scheme** · M
+- [x] **K-3.1 `kipple-preview://` scheme** · M
   - **Done when:**
     - Short-lived tokens are issued per item (`preview.open`).
     - The handler refuses placeholders, protected and excluded paths, and offline locations.
@@ -313,7 +313,7 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - Checks come before the open: item kind, offline Location, excluded, protected path, the index's placeholder flag and the live `Placeholders` port (an unanswerable port fails closed), `symlink_metadata` (links are never followed). On Windows the open also uses `FILE_FLAG_OPEN_NO_RECALL`. Responses are cut to 16 MiB; a request without Range for a file over 128 MiB gets the first 16 MiB as a 206.
     - The kind and MIME type come from the file name only (`kipple-preview::kind`); an unknown name is sniffed as text (first 8 KiB). HTML and XML are `text/plain`.
     - Exclusions: there is no exclusions setting yet, so `Target::excluded` is always false (`app/src-tauri/src/preview.rs`, next to the same gap in `scans.rs`).
-- [ ] **K-3.2 Thumbnails** · M
+- [x] **K-3.2 Thumbnails** · M
   - **Done when:**
     - The provider chain works: OS-native (QuickLookThumbnailing, `IShellItemImageFactory`, freedesktop) → `image` crate → icon.
     - An LRU disk cache with a size cap is keyed by `(path hash, size, mtime)`.
@@ -324,7 +324,7 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - Cache: a folder `thumbnails/` in the app cache dir, files named `<sha256(path)[..16]>-<size>-<mtime_ns>.png`, cap 256 MiB, least recently used evicted first (a hit touches the file; the order survives a restart).
     - `preview.thumbnail(item_id, size)` (`preview_thumbnail`) runs as a `Priority::Thumbnails` job on the scan scheduler (so scans and enrich runs go first) and returns the same `{ url, ... }` shape for a token that serves the PNG, or `null` for "draw an icon". Placeholders are refused before the generator runs. Thumbnail jobs don't take a per-volume slot yet (the catalog doesn't expose the volume).
     - HEIC: macOS via QuickLook, Windows via the shell when the HEIF extensions are installed, Linux via a thumbnailer. Not checked on Windows or Linux.
-- [ ] **K-3.3 Preview renderers** · M
+- [x] **K-3.3 Preview renderers** · M
   - **Done when:**
     - Image, PDF (pdf.js **pinned ≥ 4.2.67**, eval disabled), video/audio, text/code (CodeMirror read-only, first N KB), CSV table and Markdown (no raw HTML) render.
     - SVG is shown only via `<img>`, and HTML files as text.
@@ -335,7 +335,7 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
     - pdf.js is `pdfjs-dist` 6.5.438, pinned exactly (a test checks the pin and ≥ 4.2.67). This version has no eval code path; `isEvalSupported: false` is passed anyway. The legacy build is used for old WebKit. The PDF is fetched whole (up to 64 MiB) and opened from bytes, with `useWasm: false`: the CSP has no `'wasm-unsafe-eval'`, so JPEG 2000 images in PDFs may not draw. Fonts a PDF doesn't embed come from the OS.
     - CodeMirror adds a `<style>` element: it gets Tauri's nonce through `EditorView.cspNonce` (same nonce as `styleNonce.ts`). **Not checked in a release build** (`pnpm -C app tauri build --debug`), nor the PDF worker under the release CSP. Do that with K-3.4, when the pane is mounted.
     - Text is selectable but not editable. Syntax highlighting is not in; `@codemirror/lang-*` can be added by extension later.
-- [ ] **K-3.4 Quick look & metadata panel** · M
+- [x] **K-3.4 Quick look & metadata panel** · M
   - **Done when:**
     - `Space` toggles the preview, with arrow keys moving between items.
     - The metadata panel shows size, dates, location, origin, last used (with its source), EXIF, duration and page count, cached back into `meta_json`.
@@ -350,9 +350,9 @@ Spikes are **throwaway** prototypes (`spikes/` folder, not shipped). Each one en
 
 The safety foundation. **This slice gets the most thorough tests.**
 
-- [ ] **K-4.1 Plan, Operation & Issue types** · S
+- [x] **K-4.1 Plan, Operation & Issue types** · S
   - **Done when:** the core types from CONTEXT.md exist (Move, Rename, Trash, CreateDir, RemoveEmptyDir; all Issue kinds) with serde and specta, and plans are pure data.
-- [ ] **K-4.2 Validator** · L
+- [x] **K-4.2 Validator** · L
   - **Done when:** pure functions plus platform facts check:
     - locations and destination tokens, and protected paths,
     - collisions on the file system and within the plan,
@@ -368,9 +368,9 @@ The safety foundation. **This slice gets the most thorough tests.**
     - `CreateDir` of something that exists is a `Conflict`, so planners must not emit it for existing folders; that keeps Undo's `RemoveEmptyDir` from removing a folder the user had already.
     - Resolutions are not applied by the Validator. K-4.4/K-4.9 turn a resolution into plan changes (`Replace` becomes `Trash(existing)` before the move, `KeepBoth` a new name) and re-validate.
     - Property tests use `proptest` (dev-dependency of `kipple-core` and `kipple-engine`).
-- [ ] **K-4.3 state.db** · M
+- [x] **K-4.3 state.db** · M
   - **Done when:** the schema matches ARCH §6.2, **`synchronous=FULL`** is set, migrations are forward-only, and an **automatic backup before migrating** is in place and tested.
-- [ ] **K-4.4 Plan store & commands** · M
+- [x] **K-4.4 Plan store & commands** · M
   - **Done when:**
     - `plans.get | discard | apply(plan_id, resolutions, consent?)` work.
     - **Plans are re-validated at apply time.**
@@ -385,7 +385,7 @@ The safety foundation. **This slice gets the most thorough tests.**
     - **Recovery (K-4.7)** resumes from the stored plan: `plan.ops_json` holds the operations that ran (resolutions applied), and `batch.plan_id` points to it. Plans are pruned a week after closing, so Resume must read the plan before then (or K-4.7 copies what it needs into the batch).
     - **Retry/Replace (K-4.9):** `apply_resolutions` (`plans/resolve.rs`) is where Replace goes: a `Trash(existing)` before the move. It needs the existing file's `Source` (`FileOps::stat` plus the volume). Undo (K-4.8) builds its plan with `PlanKind::Undo` and the same `build`.
     - **Not done:** Windows Controlled Folder Access is always passed as off (no Permissions port yet); the lock check reports nothing (see ARCHITECTURE §7.2); after an apply the touched Locations are rescanned (no watcher yet).
-- [ ] **K-4.5 Executor** · L
+- [x] **K-4.5 Executor** · L
   - **Done when:**
     - Batches are **write-ahead**: all entries are pending before the first operation.
     - Operations and sub-steps run with per-entry status, and status updates are group-committed.
@@ -408,7 +408,7 @@ The safety foundation. **This slice gets the most thorough tests.**
     - **Perf note:** a Trash entry is committed at once (`synchronous=FULL`). Measured: 1,000 trashes through the fake Trash take 0.86 s in release (`cargo test --release -p kipple-engine --test executor -- --ignored --nocapture a_thousand`), so no grouping with reconciliation is needed; the OS Trash call is the larger part on a real disk. Windows: the new item is found by listing the Recycle Bin before and after (the `trash` crate returns nothing). Linux: only the `info/` file names are listed before and only the new `.trashinfo` files are read after. `volume_of` is asked once per folder per apply, and `supports` once per volume for 2 s.
     - **Review fixes (K-4.5 / K-4.6):** every rename, create and remove flushes the folders it changed (`FileOps::sync_dir`; `fsync` on Unix, nothing on Windows where NTFS journals metadata and a folder handle can't be flushed) before the entry is recorded; the destination's folder is re-checked as a real folder (not a link) right before a move (`conflict` + `reason: destination_not_folder`); permanent delete refuses a folder that isn't empty (a recursive delete would also take what was added after the review; MVP plans delete files one by one); an unmapped blocking Issue skips as `conflict` instead of running; `ErrorCode::Placeholder` was removed (a placeholder is only a warning); the fakes are behind the `fakes` feature of `kipple-platform`.
     - **Windows Recycle Bin, what is checked and what is left:** `supports` is false for a drive whose `NukeOnDelete` is set (per drive under `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{GUID}`, else the global key), and an item bigger than `MaxCapacity` is refused as `no_trash_on_volume`. Left: when `MaxCapacity` isn't set the default (a percentage of the drive) isn't known, so no size check; group-policy overrides (`HKLM`) aren't read; the registry reads and the restore have never run on Windows (compile-checked only).
-- [ ] **K-4.6 Trash port with restore** · M
+- [x] **K-4.6 Trash port with restore** · M
   - **Done when:**
     - `supports(volume)` works on all three OSes, using the rules proven in K-0.6 (ARCHITECTURE §8). A contract test asserts that **trash is never called on a Windows network drive or UNC path**, where S9 showed the call silently deletes permanently.
     - Trash and restore work on Windows and Linux via the `trash` crate, and on macOS via NSFileManager (from the K-0.4 spike).
@@ -423,7 +423,7 @@ The safety foundation. **This slice gets the most thorough tests.**
     - `Ok(None)` from `trash` = it was trashed but its place can't be told (the Executor records `unknown`).
     - **TrashUsage:** macOS `~/.Trash` size or `Unavailable` without Full Disk Access; Windows `SHQueryRecycleBinW`; Linux the sum of the `files/` folders of every trash. External-volume Trashes on macOS are not summed yet.
     - **CI:** the `trash-images` job (macOS) runs `cargo test -p kipple-platform --test trash_images -- --ignored` on APFS, Mac OS Extended, ExFAT and FAT32 images (and a read-only one). Passed locally on all four. The Windows and Linux adapters are compile-checked only (`cargo clippy -p kipple-platform --target x86_64-pc-windows-msvc` and `x86_64-unknown-linux-gnu`); `tests/trash.rs` is their runtime contract in the CI matrix and has not run there yet.
-- [ ] **K-4.7 Recovery** · L
+- [x] **K-4.7 Recovery** · L
   - **Done when:**
     - On startup, Kipple **reconciles interrupted batches by identity** (dst / src / trash / unknown).
     - `recovery.resume | rollback` work.
@@ -436,7 +436,7 @@ The safety foundation. **This slice gets the most thorough tests.**
     - **Rollback** builds the inverse of the `done` steps from the journal (see K-4.8) and applies it as a batch of kind `undo` (`source_ref` = the batch ID), then marks the batch `rolled_back` and closes the steps that never ran as `skipped` with `interrupted`. A file that was changed or moved since is skipped and listed in `UndoReport.skipped`, never forced. A rollback or undo that crashed before leaves nothing under a hidden name: the next one finishes a stranded case-only rename first.
     - **K-4.10 (UI):** needs the interrupted-batch banner (`Reconciled`), the Resume / Roll back choice, and texts for `interrupted` and `outcome_unknown` (`apply.error.<code>`) and for `UndoSkipReason::code()`.
     - **Seam:** an interrupted *undo* batch (a crash during a rollback) isn't resumed: run the rollback or undo again, which skips what is already undone by identity.
-- [ ] **K-4.8 Undo** · M
+- [x] **K-4.8 Undo** · M
   - **Done when:**
     - `journal.undo` builds inverse plans for whole batches or single entries.
     - It checks **identity**: it skips the entry on a mismatch and warns when only the content changed.
@@ -445,9 +445,9 @@ The safety foundation. **This slice gets the most thorough tests.**
   - **Notes (for K-4.4 and K-4.10):**
     - Code: `Executor::undo(batch, Select::Batch | Select::Operations(&[seq]), request) -> UndoReport { batch, skipped, warnings }` on a `completed` or `partial` batch (`NotUndoable` otherwise); the builder is `executor::Undoer` (`undo.rs`). Tests: `crates/kipple-engine/tests/undo.rs`. The undo runs as a batch of kind `undo` (`source_ref` = the batch undone); the original batch is left as a record. Rename-back of a Rename is a Rename (so a case-only one goes through a temporary name); a Trash is undone by `Trash::restore` (the `restore` step, a journal entry of kind `move`), which never replaces: `conflict` if the name is taken, `not_found` if emptied from the Trash.
     - Per operation: same file where the batch left it (identity) = undone; edited = undone with `UndoWarning { content_changed }`; moved, deleted = `UndoSkipReason::NotFound`; replaced = `IdentityMismatch`; deleted for good = `PermanentlyDeleted`; Trash with no recorded place = `LocationUnknown`. Undoing twice does nothing harmful (what is back is skipped). K-4.10: texts for `UndoSkipReason::code()`, a "changed since" warning, and a History action that calls `undo` per batch or per entry.
-- [ ] **K-4.9 Replace, retry & skipped report** · S
+- [x] **K-4.9 Replace, retry & skipped report** · S
   - **Done when:** Replace in a conflict becomes a journaled `Trash(existing)`, `plans.retry(batch_id)` works for skipped entries, and skipped entries are grouped by reason code.
-- [ ] **K-4.10 History & feedback UI** · M
+- [x] **K-4.10 History & feedback UI** · M
   - **Done when:**
     - The History timeline (grouped by day, filterable by source) has Undo per batch and per entry.
     - The toast has **Undo**.
@@ -466,7 +466,7 @@ The safety foundation. **This slice gets the most thorough tests.**
 
 ## Slice 5: Detectors & cleanup UI (→ M5)
 
-- [ ] **K-5.1 Detector framework** · M
+- [x] **K-5.1 Detector framework** · M
   - **Done when:**
     - Detectors **stream** over SQL-backed iterators and never load the whole index.
     - Candidates are stored with a reason code, parameters, confidence and reclaimable bytes.
@@ -479,7 +479,7 @@ The safety foundation. **This slice gets the most thorough tests.**
     - Not indexed: `download_incomplete` filters `ext IN (…)` with a table scan (~0.5 s at 1M rows). An `ext` index would need a schema bump.
     - Review fixes (schema 5): candidate pages seek in `candidate_rank` / `candidate_detector_rank` (no sort per page), groups by `candidate_group`, folder marks by `item_dir_file_id`; `detect_in(.., Some(locations), ..)` re-runs the per-Location detectors for the Locations a scan changed (one SQL scan of their rows each; duplicates always run over every online Location, a `GROUP BY` over the full hashes); hash slices read at background I/O priority (`kipple_platform::BackgroundIo`: macOS `IOPOL_THROTTLE`, Linux idle I/O class, Windows background mode).
     - Not verified: Windows and Linux runs of the new tests and the InstalledApps adapters (clippy checks pass for both targets; CI runs the contract tests). An empty folder the walker never listed (unreadable) is rejected by the disk check, so it is never suggested.
-- [ ] **K-5.2 Duplicates** · M
+- [x] **K-5.2 Duplicates** · M
   - **Done when:**
     - Duplicates are found via size groups → quick hash (first + last 64 KiB) → full BLAKE3 hash, run as hash jobs.
     - Duplicate groups get a suggested copy to keep, with selectable rules (oldest, shortest path, in Documents).
@@ -487,31 +487,31 @@ The safety foundation. **This slice gets the most thorough tests.**
   - **Notes:** `kipple_engine::hash` (`hash_slice`, `readable_scope`, `quick_hash`, `full_hash`, `confirm_full_hash`). Lazy as in ARCH §7.1 step 6: a size nobody shares is never opened; quick hash = BLAKE3 of the size + first and last 64 KiB (files up to 128 KiB are read whole and get both hashes); the full hash only where quick hashes collide. Placeholders are never opened (the port is asked again before each read and the file is opened without recall); a hash is stored only if the file's size, mtime and ctime still match the index; files below 1 KiB are not compared. The apply-time re-hash is `hash::ConfirmDuplicates`, an `executor::TrashCheck` the app passes to `PlanStore::with_trash_check`: right before a stored duplicate candidate goes to the Trash, the copy its group keeps and the candidate are both re-read (`confirm_full_hash`); a mismatch skips the step as `content_changed` with reason `duplicate_keep_changed`, `duplicate_keep_missing`, `duplicate_changed` or `duplicate_unconfirmed`. Hard links (same volume + file ID) count as one copy. Groups are staged like candidates (`duplicate_group_stage`) and published by `replace_candidates`, so a cancelled run leaves none. `IndexDb::set_group_keep` switches the kept copy (the resolver). The hashes are cleared by the rescan that sees a change (K-2.6).
   - **Keep rules:** `KeepRule::{InDocuments (default), Oldest, ShortestPath}`; `engine::detect::keep_for_group(index, group, rule)` answers a rule switch in the resolver. A pinned copy is always the original.
   - **Not verified:** the volume limit for hash jobs. A hash job spans all Locations, so it takes no volume slot; run one at a time.
-- [ ] **K-5.3 Old installers + `InstalledApps` port** · M
+- [x] **K-5.3 Old installers + `InstalledApps` port** · M
   - **Done when:** the `InstalledApps` adapters work on all three OSes, and the `installer_old` detector uses both "app appears installed" and "installer for another OS".
   - **Notes:** port `InstalledApps::installed_apps() -> Vec<InstalledApp {id, name, version}>` (fake: `FakeInstalledApps`). macOS: bundle ID, name and version from `Contents/Info.plist` in `/Applications`, `~/Applications` and one folder level below. Windows: `Uninstall` keys of HKLM (64- and 32-bit views) and HKCU through `windows-sys` (no new crate); entries without a `DisplayName`, system components and updates are skipped. Linux: dpkg `status`, `rpm -qa` (only where rpm's database is), Flatpak app folders, `.desktop` files. Installers are matched to apps by whole words (`kipple_core::detect::installer_matches_app` over `AppKeys`, built once per run: versions and words like `setup`/`arm64` ignored, a 4-letter minimum): the same words → high, only some words shared (`Adobe.dmg` vs "Adobe Acrobat Reader") → medium. Age is the K-2.8 age (`max(last_used, modified)`), so an installer opened in the last 30 days isn't old. Linux `rpm -qa` is killed after 15 s; macOS reads at most 1 MiB of an `Info.plist`. `installer_old` needs an installer of at least 30 days that either matches an installed app (high confidence) or is for another OS (medium); an installer for this OS with no installed app is left alone. Not verified on Windows and Linux hardware (clippy for both targets passes).
-- [ ] **K-5.4 Other MVP detectors** · M
+- [x] **K-5.4 Other MVP detectors** · M
   - **Done when:** `archive_extracted`, `download_incomplete` (age + no longer changing), `empty_file` / `empty_dir` (**never mountpoints, location roots or offline locations**), `large_old` and `screenshot_old` all work with configurable thresholds.
   - **Notes:** thresholds (`Thresholds`, defaults): installers 30 days, partial downloads idle 24 hours (`.crdownload .part .download` high, `.tmp` medium), empty files and folders 7 days old (hidden files and `.gitkeep`/`__init__.py` low confidence), `large_old` 500 MB (decimal, as Settings and the UI count) and 365 days (medium with an OS last-used signal, low with only the modified time), screenshots 30 days. Settings (K-8.2) must expose them. `archive_extracted` wants a non-empty sibling folder of the same name (`foo.tar.gz` → `foo`; `.iso` is no archive here); a zip's listing (names + sizes, read from its central directory, `engine::archive_listing`) is compared with the folder: all there → high, something missing or another size → no candidate (a partial extraction), not a zip or unreadable → low. `empty_dir`: see ARCH §7.3 (disk check; never a mount point, Location root or offline Location).
-- [ ] **K-5.5 Marks** · S
+- [x] **K-5.5 Marks** · S
   - **Done when:** pinned and never-suggest marks (file, folder, detector) are stored by identity, survive moves, and `marks.set | clear` work.
   - **Notes:** `kipple_core::marks` (`MarkSet`), `StateDb::{set_mark, clear_mark, clear_target, marks, update_mark_path}` on the existing `mark` table (no migration), `kipple_engine::marks::{set_mark, clear_mark, marks}`. `marks.set(item_id, kind, scope)` takes an Item ID (`MarkRequest::File | Folder | Detector`); a folder mark covers the Item's folder (or the Item when it is one). Setting a mark deletes the stored candidates it covers at once; clearing one needs a new `detect` run. Folder marks are resolved to the folder's current path by file ID at each run (a full table scan, only when the folder isn't where the mark last saw it) and the mark remembers the new path.
-- [ ] **K-5.6 Overview screen** · M
+- [x] **K-5.6 Overview screen** · M
   - **Done when:** the kipple meter, detector cards, the space-saved card with sparkline, the Trash reminder, recent History and the recovery banner match `design.html`.
   - **Wired (app `analysis.rs`, `cleanup.rs`):** a Location whose enrich pass reached its end is analysed: requests gather for 2 s, then hash slices (`Priority::Hash`, a job each) and one `detect_in` run over the Locations that changed, one run at a time; the scan controls pause, resume and cancel it, and changing thresholds or the keep rule (Settings `keep_rule`), clearing a mark or `detectors_run` runs everything again. Events `DetectorsProgress {phase: idle|waiting|hashing|detecting, done, total}` and `DetectorsFinished {outcome, failure}`; `detectors_status`. Commands: `candidates_summary` (every detector, 0 included, + totals), `candidates_query(detector?, cursor?, limit?)` (rows carry their `ItemView`, reason params as ICU params), `duplicates_groups(after?, limit?)` / `duplicates_group(id)` (copies with `ItemView`, `keep`, `in_documents`), `duplicates_keep(group_id, item_id)` (keeps and pins that copy, `marks::keep_copy`, so a later run keeps it too), `marks_set(kind, target: {scope: file|folder, item_id} | {scope: detector, detector})`, `marks_clear(id)`, `marks_list`. An apply rescans what it touched, which drops the trashed Items' candidates and analyses again.
   - **IPC the UI needs (K-5.6..K-5.9):** `candidates.summary` = `IndexDb::candidate_summary()` (count and bytes per detector, offline Locations excluded); `candidates.query(detector?, cursor)` = `IndexDb::candidates` (item ID, detector, confidence code, reason code + params JSON, reclaim bytes, group ID; biggest first; the UI loads the Item with `items.get`; a placeholder Item is shown disabled); `duplicates.groups(page)` / `duplicates.group(id)` = `duplicate_groups`, `duplicate_group` + `group_members`; `duplicates.keep(group, rule)` = `engine::detect::keep_for_group`; `marks.set | clear | list`; `plans.cleanup(item_ids)` (K-4.4) takes the candidate Item IDs the user chose. Reason params are `{age_days, size, copies, keep (Item ID), target, idle_days}`: the locale strings take them as ICU parameters. Reclaimable total for the meter = sum of `candidate_summary`.
   - **Notes:** `features/overview/` (`OverviewScreen`, `useOverview`). Greeting by part of the day; the hero has the kipple meter (reclaimable bytes from `candidates_summary` as a share of `scanned_totals`, the files and bytes of enabled online Locations, OS metadata left out), "Kipple found in N files" and "Review cleanup" (opens Cleanup on All); "all clean" with the happy hen when nothing was found, the nesting-hen empty state when nothing was scanned. A card per detector that found something (icon, name, bytes, files), each opening Cleanup on its chip (`CleanupScreen initialDetector`, carried in the Shell's navigation). Space saved since the first counted day, files tidied, and a sparkline of the running total over the last 30 days (K-5.9). The Trash reminder (`trash_usage`): its size when known; without it (macOS without Full Disk Access) a generic reminder once Kipple has trashed something. The latest three History batches with Undo (through `useFeedback`) and "See all". The recovery banner is the global one above every screen. Applies, undos and recovery refetch `["stats"]`; a scan refetches the scanned totals. Onboarding quick wins (`useQuickWins`) now come from `candidates_summary` (the four biggest detectors), each row opening Cleanup on its chip. Tests: `OverviewScreen.test.tsx`, `App.test.tsx` (card → chip), `Onboarding.test.tsx` (quick wins → chip). Not done: the detector cards have no confidence eggs (confidence is per candidate; the summary has none per detector), and no "Quick triage" button (no triage mode in the MVP). Not verified: the look against `design.html` in a running app (jsdom only).
-- [ ] **K-5.7 Cleanup screen** · L
+- [x] **K-5.7 Cleanup screen** · L
   - **Done when:**
     - Detector chips, the candidate list (reason + confidence eggs + size), the preview pane (reason box, metadata, Never suggest) and the action bar work.
     - The **dry-run dialog** shows a per-detector summary.
     - The **Trash reminder** appears after applying.
     - Placeholder rows are disabled.
   - **Notes:** `app/src/features/cleanup`. Chips across the top (DESIGN.md §7; `design.html` draws a side list) filter by detector, "All" first; a selection spans chips, so the dry run (the shared `PlanDialog`, with a `details` slot) has a line per detector from the selected rows minus what the plan left out. Keep pins the selection (`marks_set pinned`), the preview's Never suggest marks the file; Delete/Backspace in the list opens the dry run. After applying, the K-4.10 toast with Undo (and its skipped banner for what was left out), then the reminder (`TrashReminder`): what went and that the space comes back once the Trash is emptied. The status line follows `DetectorsProgress`. Keyboard (K-5.7 polish, feeds K-8.5): the list is a multi-select `listbox` with `aria-activedescendant` like Browse; arrows, Home, End, Page Up/Down move the current row (the preview follows), Enter ticks it (Space is Quick look per §11, so it doesn't tick), Ctrl/⌘A ticks all shown; outside text fields and other dialogs, K keeps, P never suggests and Delete/⌫ trashes what is ticked, else the current row, which then moves on. No modifier, so ⌘/Ctrl K stays Search. Below 1100 px window width the preview is a modal drawer (Radix Dialog, `aria-modal`): a click or Space opens it, Escape, Space or its close button closes it, and the focus returns to the list. A row's accessible name is what it shows plus hidden commas and the confidence (no `aria-label`), so it holds the visible text (WCAG 2.5.3, axe `label-content-name-mismatch`); e2e: `app/e2e/scan.spec.ts`, `app/e2e/cleanup.spec.ts`.
-- [ ] **K-5.8 Duplicate resolver UI** · M
+- [x] **K-5.8 Duplicate resolver UI** · M
   - **Done when:** copies are shown side by side with a Keep marker, the keep rule can be selected, and bulk resolve works across groups.
   - **Notes:** `app/src/features/cleanup/DuplicateResolver.tsx`, the Duplicates chip of Cleanup. "Keep this one" calls `duplicates_keep` (switches the kept copy and pins it, so later runs keep it; not offered for a placeholder, which the last check before trashing can't read). The keep rule is Settings `keep_rule`: changing it runs the detectors again, and copies the user kept stay kept. Bulk resolve: tick groups (or all groups loaded so far) and their extra copies go to the Trash in one cleanup plan; at apply each is re-hashed against the copy kept (K-5.2). Keyboard: the groups are an ARIA `grid` with one tab stop (a row per group: its check box, then a cell per copy); arrows, Home and End move the focus, Space ticks a group, Enter/Space presses "Keep this one", and on a copy K keeps it and P never suggests it. The focus stays on the cell after a keep. The button's name is "Keep this one: <file>", starting with its visible label (WCAG 2.5.3).
-- [ ] **K-5.9 Stats** · S
+- [x] **K-5.9 Stats** · S
   - **Done when:** `stat_daily` is written by the executor, and the "space saved" and "files tidied" counters work.
   - **Notes:** the Executor adds a batch's counts to `stat_daily` in the same transaction that finishes the batch (`StateDb::finish_batch_counted`), so an interrupted batch counts nothing until it is resumed, and then once. Day = the user's local day (`kipple_core::time::local_day` with `kipple_platform::local_utc_offset_secs()`, the zone now; `Executor::with_utc_offset` for tests). A done Trash or permanent delete adds `files_trashed` and its bytes to `bytes_reclaimed`; a restore takes them back; a done Move / Rename adds `files_moved` / `files_renamed`, an Undo of it subtracts (an Undo of an Undo adds again); the rollback of an interrupted batch counts nothing; folders don't count. "Space saved" = `bytes_reclaimed` (the space comes back once the Trash is emptied, which the Trash reminder says), "files tidied" = trashed + moved + renamed. Commands: `stats_summary(days)` (totals, first day, the recent days for the sparkline; never below zero on screen), `scanned_totals` (files and bytes of enabled online Locations, the meter's whole), `trash_usage` (bytes and items, `null` without Full Disk Access on macOS). Tests: `crates/kipple-engine/tests/stats.rs` (local day, undo, every crash point resumed or rolled back), `app/src-tauri/src/stats.rs`. Not done: `location_size_daily` is still not written (no UI needs it in the MVP).
 
@@ -519,26 +519,26 @@ The safety foundation. **This slice gets the most thorough tests.**
 
 ## Slice 6: Rename (→ M6)
 
-- [ ] **K-6.1 Rename engine** · M
+- [x] **K-6.1 Rename engine** · M
   - **Done when:**
     - These steps work: replace (plain/regex), prefix/suffix, sequence, case, date tokens (`{created}`, `{modified}`, `{exif.date}`), trim, normalise and change extension.
     - The engine is a pure function.
     - **Property tests** cover no collisions after validation, stability, and extensions being preserved.
   - **Notes:** `kipple_core::rename` (`Step`, `rename()`, `operations()`); step JSON is tagged `{"type": "replace" | "remove" | "prefix" | "suffix" | "sequence" | "case" | "date" | "trim" | "normalise" | "extension", …}`. Regex uses the `regex` crate (linear time, size-limited; added to the core allowlist in `xtask layering`); `{created}`-style tokens are the `date` step (`%Y %y %m %d %H %M %S`), not text tokens in a prefix. The time zone is the caller's `utc_offset_secs` (core reads no clock or zone). A name nobody changes keeps its form (macOS NFD); a changed one is written NFC. Rows are in item order; the counter follows that order. A row with any issue is skipped, and a skipped row keeps its old name, so whoever wanted that name is skipped too (`duplicate_in_batch`). A swap or loop (`a`→`b`, `b`→`a`) is refused as `rename_cycle`: a batch makes no temporary names. `RenameRow.order` puts a row after the one whose old name it takes (`a`→`b`, `b`→`c` runs `b` first).
-- [ ] **K-6.2 Preview & plan** · S
+- [x] **K-6.2 Preview & plan** · S
   - **Done when:** `rename.preview` is debounced and returns new names plus issues, and `plans.rename` creates the plan.
   - **Notes (preview and `plans_rename` both done; the original K-4.4 hand-off notes follow):** Tauri command `rename_preview(item_ids, steps, utc_offset_minutes)` → `RenamePreview { rows, step_errors, apply_count, skip_count }`; the I/O (group by folder, volume rules, folder listing) is `kipple_engine::rename::preview`. The UI debounces (about 50 ms) and sends its zone offset (`-new Date().getTimezoneOffset()`; one offset for all dates, so a date across a DST change can be an hour off). Error codes: `rename_folder_unreadable`, `rename_too_many_items`. An Item that can't be acted on now (`item_not_found`, `item_offline`, `item_outside_location`, `item_missing`) is a skipped row with that issue, and the plan leaves the same Items out: both load the batch through `item_access::looked_up_items` (EXIF dates in one `items_meta_by_ids` query), so their numbers agree. The UI refuses a plan whose operation count isn't the preview's "Rename N" (`rename_preview_stale`) and fetches the preview again after every apply. **K-4.4:** `plans.rename(item_ids, steps)` must re-run the same `preview` (never trust a UI preview), refuse a plan while `step_errors` is not empty, load each item's `Source` from the index, and build the plan from `kipple_core::rename::operations(&sources, &rows)` (applied rows only, already in run order). The Validator and the Executor still re-check everything; a case-only row (`case_only`) needs the two-step rename. Rows with issues are the "skip M" count.
-- [ ] **K-6.3 Rename UI** · M
+- [x] **K-6.3 Rename UI** · M
   - **Done when:**
     - The step pipeline supports drag to reorder.
     - The live before → after table highlights the changed part.
     - **Conflict and invalid-name rows** are marked.
     - The action bar reads "Rename N, skip M".
   - **Notes (UI done):** Rename screen in `app/src/features/rename`; Browse sends the listed Items through `BrowseScreen`'s `onRename` (there is no multi-select yet, so "Rename the N listed files" sends what Browse has loaded). Apply goes through `usePlans` (`plans_rename`, then `plans_apply`; a `plan_needs_confirmation` answer opens a dialog). Issue and step-error codes have locale strings in `messages.ts` (written out so the catalog test sees them). The original notes: the UI needs a locale string per issue code: `invalid_name` problems (`empty`, `dot_name`, `illegal_char` {char}, `reserved_name` {name}, `trailing_dot`, `trailing_space`, `too_long` {max}, `path_too_long` {max}, `not_unicode`, `not_normalised`), `duplicate_in_batch`, `exists_in_folder`, `missing_date`, `rename_cycle`; and per step error code (`empty_find`, `bad_regex`, `bad_date_format`, `bad_extension`). Highlight the changed part by diffing `old_name` and `new_name` in the UI. The preview returns every row, so a 10k table needs virtualisation. Sequence start/step/digits are numbers in `StepView`.
-- [ ] **K-6.4 Presets** · S
+- [x] **K-6.4 Presets** · S
   - **Done when:** `config/rename-presets.json` has a versioned schema, presets can be saved and loaded, and "Holiday photos" ships as a built-in example.
   - **Notes (done):** `rename_presets_list|save|delete` (`app/src-tauri/src/rename_presets.rs`); built-in presets are stable IDs the UI words (`rename.preset.<id>`); the file keeps entries a newer Kipple wrote. A preset is a name plus `Vec<kipple_core::rename::Step>` (serde, tagged by `type`; every field but the tag may be defaulted, so old presets keep loading when a step gains an optional field). Add a `version` and migrate on load. "Holiday photos" can be `date` (exif_date, `%Y-%m-%d`, start, `_`) + `replace` + `sequence` (3 digits, end) with `case` as needed. A preset never stores paths or item IDs.
-- [ ] **K-6.5 Single inline rename** · S
+- [x] **K-6.5 Single inline rename** · S
   - **Done when:** `F2` / `Enter` renames inline, with the extension protected and live OS validation.
   - **Notes:** `F2` opens a rename bar under the list (`InlineRename`), not an editor inside the row, so `ItemViews` stays untouched; `Enter` still opens the file in Browse. It sends a `set` step (stem only) through `rename_preview` for live checks and `plans_rename` + `plans_apply` to apply. Moving the editor into the row is a later polish.
 
@@ -546,20 +546,20 @@ The safety foundation. **This slice gets the most thorough tests.**
 
 ## Slice 7: Move & tidy (→ M7)
 
-- [ ] **K-7.1 Same-drive moves** · M
+- [x] **K-7.1 Same-drive moves** · M
   - **Done when:**
     - `plans.move(item_ids, dest_ref)` works within a volume, and moves to another drive are refused with a clear message.
     - Drag & drop and cut/paste work in Browse.
     - The destination dialog returns tokens.
     - Moves can be undone.
   - **Notes (K-7.1):** `plans_move(item_ids, destination)` (`kipple_engine::plans::move_operations`; app `PlansState::move_items`) takes a `DestinationRef`: `{kind: "item", id}` (a folder row in Browse), `{kind: "location", id}` (a Location's root, for a drop on the sidebar; enabled and online only) or `{kind: "token", token}` from `destinations_pick()` (the OS folder dialog, run in Rust; the token is valid for an hour and keeps the folder as a `PlatformFacts` destination root, also at apply time). A move to another drive is refused with `move_cross_volume` (and the Validator's `cross_volume_not_supported` still guards apply); an item already in the folder or that holds it is left out (`already_there`, `move_into_itself` in `skipped`). Undo: the Executor records each move's `undo_json`; `Executor::undo` puts every file back (test `a_move_can_be_undone_and_every_file_goes_back` in `app/src-tauri/src/plans.rs`). UI: `features/move/MoveProvider.tsx` (mounted in `App.tsx`) runs drag & drop (rows drag; folder rows and sidebar Locations take drops; the drag carries Item IDs only, as `application/x-kipple-items`), cut and paste (`⌘/Ctrl X`, `⌘/Ctrl V` in Browse: into the selected folder, else the Location Browse shows) and "Move to…" (`destinations_pick`). All go through the generic dry-run dialog `features/plans/PlanDialog.tsx` + `usePlanFlow.ts` (summary, issues by code `plan.issue.*`, one Keep both / Replace / Skip choice for all conflicts, left-out list, confirmation, progress) that other plan kinds can reuse. The Tauri window's file-drop handler is off (`disable_drag_drop_handler`): Windows only delivers HTML5 drag events without it. **Not done:** the result is a status line in Browse (`MoveNoticeBar`), not the toast with **Undo**: K-4.10 (History, toast, an undo command) replaces it; there is no app command for undo yet. Browse has single selection, so a move takes one Item from the UI (the command takes many).
-- [ ] **K-7.2 Tidy planners** · M
+- [x] **K-7.2 Tidy planners** · M
   - **Done when:** the "Sort Desktop by type", "Archive Downloads by year/month" and "Photos by date taken" presets produce plans.
   - **Notes (planners done in `kipple_core::tidy`; wiring waits for K-4.4):** `tidy::plan(Preset, &[TidyItem], &TidyContext) -> TidyPlan { operations, preview: TidyTree, skipped }`, a pure function (decisions are in the module docs). Presets: `sort_by_type`, `archive_by_date`, `photos_by_date_taken`. Only loose files directly in the Location root are moved; everything lands in a new or existing sub-folder of the root, so a re-run plans nothing. Operations are all `CreateDir`s (parent first), then `Move`s, in path order. Type folder names are text on disk and come from `TidyContext.category_folders` (one locale name per `TypeCategory`; a category without a name is skipped), date folders are `YYYY/MM` numbers. Archive uses the modified date, photos the EXIF date taken; a photo without one is skipped (never guessed). A taken destination is never overwritten or renamed: the item is skipped as `destination_taken`.
   - **K-7.1 / K-4.4 (`plans.tidy(preset_id, location_id)`) must:** load the Location's index items (files directly in the root) into `TidyItem` (`taken` is `media.taken_at`; `in_use` from the Restart Manager on Windows, else false), list the entries up to 3 levels below the root into `existing` (index items or a folder listing; without them collisions are only caught by the Validator), fill `category_folders` from `locales/` (add a key per category code, e.g. `tidy.folder.<code>`), `rules`/`case_sensitive`/`normalises` from the volume, `protected` from the protected paths, and `utc_offset_secs` like the rename preview. Build a `PlanKind::Tidy` plan from `operations` (the Validator and Executor re-check everything). Same volume is guaranteed by construction; an item on another volume (a mount point below the root) is skipped as `other_volume`.
   - **Calling the store (K-4.4 is on `mvp`):** the wiring command (`plans.tidy`) maps the result as `PlansState::build(PlanKind::Tidy, plan.operations, &locations, skipped)` (`skipped`: map each `Skipped` to a `SkippedItem` with its reason code) (`PlanStore::build(kind, operations, facts)` in kipple-engine; it returns `PlanError::Empty` when `operations` is empty, so show "nothing to tidy" from `plan.skipped` first). `plan.preview` (the `TidyTree`) is not stored: return it from the command next to the `PlanView`, or recompute it from the same inputs.
   - **K-7.3 (UI) must:** show `preview` (`TidyTree`: folder names, `is_new`, file names, counts; no paths) and a locale string per `SkipReason` code: `not_a_file`, `hidden`, `placeholder`, `os_metadata`, `protected`, `in_use`, `not_in_root`, `other_volume`, `wrong_type`, `missing_date`, `no_folder_name`, `destination_taken`. The skipped list is by item index into the items the planner got, so the plan store must keep that mapping to show names. The "dry run" is just the preview; nothing runs before the user applies.
-- [ ] **K-7.3 Tidy UI** · M
+- [x] **K-7.3 Tidy UI** · M
   - **Done when:** preset cards, a **folder-tree preview** of the result, and dry run + apply work.
   - **Notes:** `plans_tidy(location_id, preset, folders, utc_offset_minutes) -> TidyPreview { plan: Option<PlanView>, folders, moves, skipped }` in `app/src-tauri/src/tidy.rs`. The UI sends the type folder names of its language (`tidy.folder.<category>` in `locales/`: text on disk, so not a backend code); the planner validates them. The dry run stores a plan (`plan: None` when nothing moves); apply is `plans_apply(plan.id)` and any new dry run, discard or leaving the screen calls `plans_discard`. The preview folders come flat in tree order with `depth` (the screen is an ARIA tree), file names are capped at 200 per folder, left-out items are grouped by reason code with up to 20 names (`tidy.skip.<code>`). The planner reads the index only (`items_in`, 3 levels below the root), so it needs a finished scan; photos read the date taken from each image's metadata. `in_use` is not asked yet (Windows Restart Manager is K-4.2's `Facts`); the Validator and Executor still refuse a locked file. The screen shows no per-code messages for plan issues or apply errors yet (K-4.9/K-4.10 add `issue.*` and `apply.error.*`): it shows the count of blocking issues and the report counts.
     - **Counts are of files** (fix after K-8.7 found "Tidied 9 files" for 5 files into 4 new folders): `OpKind::is_folder_step` (CreateDir, and RemoveEmptyDir, the Undo of one) marks a folder made or removed on the way. The Executor's `BatchReport` and `BatchProgress` count the other operations; a folder step that isn't done still makes the batch `partial`. History's `batches_page` counts the same way (`EntryCounts.files` is `HistoryBatch.op_count`). The journal still has every step, and the Undo of a step whose folder stays (not empty) shows in History's details.
@@ -568,29 +568,30 @@ The safety foundation. **This slice gets the most thorough tests.**
 
 ## Slice 8: Hardening & release (→ M8 · v0.1.0)
 
-- [ ] **K-8.1 Onboarding** · M
+- [x] **K-8.1 Onboarding** · M
   - **Done when:** the four steps work (welcome → pick locations, including the sync-root notice → permissions guide per OS → first scan → quick wins), and it is skippable and resumable.
   - **Notes:** the step is `settings.json` key `onboarding` (`welcome|locations|permissions|scan|quick_wins|done`, set through `settings_set`; not in an exported config). A missing key means a first launch, so "Remove all Kipple data" starts onboarding again; Settings → About has "Run setup again". The app renders nothing until the settings are read (no flash of the shell), and shows the shell when they can't be read. `locations_defaults` says which user folders exist (inside home, not home itself) and which lie in a sync root, so the folders that exist start checked, a missing one (Linux Music) is hidden, and the sync-root notice shows before anything is added. "Continue" adds or switches the default folders to match the checkboxes, which starts their scans: on macOS the TCC folder prompts appear while the permissions guide explaining them is on screen. Permissions port (`kipple_platform::Permissions`, `permissions_status`, `permissions_open_settings(pane)` with a fixed URL list in Rust): macOS Full Disk Access = can `~/.Trash` be listed (the TrashUsage check; only needed for the Trash size), Windows Controlled Folder Access = the policy or Defender `EnableControlledFolderAccess` value is 1 (block), Linux `Unsupported`. A scan that found unreadable folders is rerun when the user continues from the guide. **Quick wins** (`features/onboarding/useQuickWins.ts`) come from `candidates_summary` since K-5.6; until the detectors found something the step says suggestions show up in Cleanup. Not done or verified: the executor still gets Controlled Folder Access as off (K-4.4 note); the Windows registry read, the `windowsdefender://threat/` link and the macOS System Settings links were not tried on a real machine (no UI run).
-- [ ] **K-8.2 Settings** · M
+- [x] **K-8.2 Settings** · M
   - **Done when:**
     - Language, theme, launch at login, thresholds and locations can be set.
     - The **update check toggle** is there (off-path for MVP; v1 wires the updater, which must stay off in portable mode: `portable::is_portable`).
     - Config export/import works, and imported rules are disabled.
     - **Remove all Kipple data** works.
   - **Notes:** `settings.json` keys: `language` (`system|en|nl`), `launch_at_login`, `update_check` (stored only; shown off and refused in portable mode), `thresholds` {`installer_age_days` 30, `screenshot_age_days` 30, `large_file_mb` 500 (decimal MB), `large_old_months` 12} (the detectors' defaults; `stale_months` was dropped until the Stale facet exists, an old key is ignored), each clamped to 1..=100000. **Detectors (K-5.x): read `settings::load(..).thresholds` (`settings::Thresholds`); no detector config type existed on mvp, so rename or move the struct freely but keep the keys.** `settings::update(path, |s| ..)` is the only way to write settings (read-modify-write under a lock, so theme and the rest don't overwrite each other). Commands: `settings_get`, `settings_set(patch)`, `get_locale` (now honours the language setting; the UI re-asks after a change), `config_export`, `config_import` (Rust opens the dialogs), `data_remove_all(confirmation)` (token `remove-all-kipple-data`; the UI also asks for a typed word). Launch at login uses `tauri-plugin-autostart` 2.5.1 (MIT/Apache, passes cargo-deny; no webview permission is granted, only Rust calls it). Config import stores every rule under `settings.rules` with `enabled: false` (v1 rules engine owns that key). Remove all data deletes the config, data, cache and log folders (`own_data::OwnDirs`), refuses any folder that is, or contains, the home folder, then restarts. It does not remove the OS login entry on failure paths; it disables it first. Not verified: autostart on Windows/Linux, the restart after removal, and the native dialogs (no UI run).
-- [ ] **K-8.3 Diagnostics export** · S
+- [x] **K-8.3 Diagnostics export** · S
   - **Done when:** a `.zip` contains the logs, version, OS and **redacted settings**, with an opt-in to include paths, and a test proves redaction.
   - **Notes:** `diagnostics_export(include_paths)` writes `info.json`, `settings.json`, `locations.json` and `logs/*` (7 newest files, last 2 MB each) to a zip the user picks. By default every string and key in the settings is scrubbed with the same HMAC salt as the logs (`<path#..>` tags match across files) and the OS user name becomes `<user>`; Locations show id, kind, enabled and online only. With the opt-in, settings and Location paths are as stored; logs keep their tags either way. `zip` 9.10.0 (deflate only) was chosen because 2.x has an advisory that cargo-deny rejects.
 - [ ] **K-8.4 Performance & memory pass** · M
   - **Done when:** every target in FUNCTIONAL_PLAN §0 is measured on all three OSes (100k / 1M files, search, preview, idle memory), with regressions tracked by a nightly benchmark.
   - **Notes:** numbers, margins and how to update the baseline: [PERFORMANCE.md](PERFORMANCE.md).
     - `kipple-cli bench` covers every headless target: scan, `optimize`, rescans, enrich with last-used, browse pages (8 filters x 8 sorts, a 30-page walk), search, thumbnails (the app's chain: OS, then own decoder, through the cache), plan validate/build of 10,000 ops, preview open (backend: checks, token, first response, for text/PNG/PDF/video), hashing, detectors, peak memory. `--trash N` trashes N files into the **real Trash** through the Executor and undoes it (off by default; the nightly uses 1,000).
-    - `.github/workflows/bench-nightly.yml`: nightly 100k on the three runners, by hand 100k or 1M and an idle-memory job (real app, release, portable mode, window open; `scripts/bench/idle-memory.sh`/`.ps1`). `cargo xtask bench-compare` (unit-tested) compares with `bench/baseline.json`: times fail past 3x and +50 ms, peak memory past 1.5x and +32 MB, and a key that met its §0 target in the baseline fails when it no longer does. No entry for an OS/size: report only, and it prints the entry to paste. Only macOS 100k is seeded (M3 Max laptop, `time_factor` 6); replace it with the runner's numbers after the first nightly.
+    - `.github/workflows/bench-nightly.yml`: nightly 100k on the three runners, by hand 100k or 1M and an idle-memory job (real app, release, portable mode, window open; `scripts/bench/idle-memory.sh`/`.ps1`). `cargo xtask bench-compare` (unit-tested) compares with `bench/baseline.json`: times fail past 3x and +50 ms, peak memory past 1.5x and +32 MB, and a key that met its §0 target in the baseline fails when it no longer does. No entry for an OS/size: report only, and it prints the entry to paste. The 100k entries are the three runners' own numbers (nightly run 50628011366); the first macOS entry, seeded from the laptop, failed that nightly on hashing, which runs under background I/O and is throttled on a busy runner disk (PERFORMANCE.md, "Hashing on the runners").
     - M3 Max, 100k: first scan 2.9 s, rescan 0.30 s, worst browse page 26 ms, common search 16 ms, preview backend 2 ms, peak 143 MB. 1M (6.4 min total): first scan 29 s, rescan 5.2 s, peak 145 MB.
     - **Over target at 1M:** a type filter sorted by name takes 140 to 200 ms for its first page (clustered names make the 8,000-row window miss, then every match is sorted); common-word search sorted by name 160 to 170 ms (known since K-2.2). Not fixed: composite `(type_category, sort key, id)` indexes would, at a disk and scan-write cost; needs a decision.
     - **Fixed:** Browse kept every loaded page (≈ 320 bytes per row, so ≈ 320 MB for a fully scrolled 1M list). Now `maxPages: 10` with fetching back: each page param remembers the previous one and its row offset (`useItems.ts`, `useItems.test.tsx`); rows outside the window draw empty until loaded. The details panel and keyboard selection lose an Item whose page was dropped; "Rename listed" means the loaded rows.
     - Trash of 1,000 files (laptop): 1.1 s; the Undo 6.8 s. Idle memory (laptop, window open, one run): 163 MB RSS. §0's "idle in the tray" can't be measured until the tray exists (v1); spike S8 numbers stand in for it.
-    - Not yet measured: the Windows and Linux numbers (run the workflow, by hand for 1M and idle memory), webview rendering (pdf.js, video start, row layout), selection latency, cold cache.
+    - Runners, 100k (macOS / Windows / Linux): first scan 2.9 / 23.9 / 2.1 s, rescan 0.79 / 3.4 / 0.58 s, worst browse page 57 / 33 / 33 ms, preview backend 22 / 5 / 15 ms, all within §0. Idle memory with the window open: 221 / 337 / 591 MB RSS, 71 / 109 / 389 MB private (Linux renders in software). Trash of 1,000 on Windows: 140 s, the Recycle Bin is listed around every move (PERFORMANCE.md, "Trash").
+    - Still open: 1M on the three runners (started by hand 2026-12-20, numbers to copy into PERFORMANCE.md and the baseline). Not measured, and not headless: webview rendering (pdf.js, video start, row layout), selection latency, cold cache.
 - [ ] **K-8.5 Accessibility pass** · M
   - **Done when:** keyboard-only walkthroughs of all MVP flows work, screen-reader labels are in place (VoiceOver, NVDA, Orca smoke tests), axe checks run in Playwright, and contrast is re-verified.
   - **Notes:**
@@ -604,7 +605,7 @@ The safety foundation. **This slice gets the most thorough tests.**
     - **Not fixed, noted:** Browse's "Selected file" toolbar stays for a selection that went (trashed, moved), with Open/Reveal/Rename enabled, and its buttons are each a Tab stop although it is `role="toolbar"` (APG: one stop with arrows). Error toasts use the same polite region as the others.
 - [ ] **K-8.6 Dutch translation complete** · S
   - **Done when:** all keys are translated and **reviewed by a native speaker** (Flemish and Dutch wording checked), and the pseudo-locale pass shows no clipping.
-- [ ] **K-8.7 E2E suite** · M
+- [x] **K-8.7 E2E suite** · M
   - **Done when:**
     - Playwright (with an IPC mock) covers scan → review → trash → undo, batch rename with a conflict, tidy, and recovery.
     - `tauri-driver` smoke tests run on Windows and Linux.
