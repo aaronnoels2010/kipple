@@ -109,15 +109,24 @@ These are the same checks CI runs (`.github/workflows/ci.yml`). Run them before 
 |---|---|
 | `pnpm -C app tauri dev` | Runs Kipple with hot reload (Vite on port 1420 + the Tauri shell) |
 | `pnpm -C app test` | Frontend tests (Vitest + Testing Library) |
-| `pnpm -C app typecheck` | TypeScript check |
+| `pnpm -C app typecheck` | TypeScript check (the app, and the e2e suite and its IPC fake) |
+| `pnpm -C app e2e` | End-to-end tests (Playwright, Chromium and WebKit): the UI built in the `e2e` Vite mode, with the Tauri IPC replaced by an in-memory fake. First run `pnpm -C app exec playwright install chromium webkit`. Add `--project webkit`, `--headed` or `--ui` as usual |
 | `pnpm -C app tauri build` | Release build and installers for the current OS |
 | `KIPPLE_UPDATE_BINDINGS=1 cargo test -p kipple-app bindings` | Regenerates the typed IPC bindings `app/src/bindings/index.ts` after changing a command or IPC type in `app/src-tauri/src/ipc.rs`. CI fails if they're stale |
 
 **Adding user-visible text:** add the key to `locales/en/*.json` and `locales/nl/*.json` (ICU MessageFormat, see [`locales/README.md`](../locales/README.md)); UI text goes in `app.json`, tray and notification text in `tray.json`. `pnpm -C app test` fails on missing or mismatched keys and placeholders, and on unused UI keys; the Rust build fails if a language misses a tray key. Rust code refers to tray keys through the generated `kipple_i18n_rs::key::*` constants, so a typo doesn't compile. Check the layout with the pseudo-locale: `VITE_KIPPLE_LOCALE=pseudo pnpm -C app tauri dev`.
 
-**Adding an IPC command:** write it in `ipc.rs` with `#[tauri::command] #[specta::specta]`, add it to `collect_commands!` and to `src/command_names.rs`, grant `allow-<command-name>` in `capabilities/default.json`, then regenerate the bindings. Tests fail if any of these disagree. Commands return data or `Coded { code, params }`, never display text (ADR-0004).
+**Adding an IPC command:** write it in `ipc.rs` with `#[tauri::command] #[specta::specta]`, add it to `collect_commands!` and to `src/command_names.rs`, grant `allow-<command-name>` in `capabilities/default.json`, then regenerate the bindings. Tests fail if any of these disagree. Then give the e2e fake a handler in `app/e2e/fake/handlers.ts`: it is typed from the bindings, so `pnpm -C app typecheck` (and `build`) fail until it has one for every command. Commands return data or `Coded { code, params }`, never display text (ADR-0004).
 
 The shell's security settings (CSP, only explicitly listed `allow-<command>` capabilities, no file-system plugin, navigation guard) are pinned by tests in `app/src-tauri/tests/security_config.rs` and `src/navigation.rs`. Changing them needs an ADR change first ([ADR-0007](adr/0007-backend-trust-boundary.md)).
+
+**End-to-end tests (K-8.7)** live in `app/e2e/`:
+
+- `fake/` is a typed, in-memory model of the backend (Locations, files on disk, the index, plans, batches, the Trash) behind `mockIPC`, with events sent through the bindings' `events.*.emit`. `fake/scenarios.ts` holds the worlds a test starts in (`openApp(page, "home")`); tests read the world back with `files(page)` and `called(page, "<command>")`.
+- The fake is only loaded by the `e2e` Vite mode (a plugin in `vite.config.ts`). `pnpm -C app build` ends with `e2e/check-bundle.mjs dist absent`, and the e2e server checks that its own build has the fake (`present`), so neither check can pass by looking for the wrong thing.
+- Every screen a test visits gets an axe-core check (`support/axe.ts`, WCAG 2.2 A/AA). Violations are attached to the report and printed as `[axe] …` lines; `KIPPLE_AXE_STRICT=1 pnpm -C app e2e` makes them fail the test (K-8.5).
+- A page error, a console error or a command the fake doesn't know fails the test.
+- `e2e/smoke/tauri-driver.mjs` drives the real debug app through [`tauri-driver`](https://v2.tauri.app/develop/tests/webdriver/) (CI, Linux and Windows): `pnpm -C app tauri build --debug --no-bundle`, start `tauri-driver` (on Linux with `webkit2gtk-driver` installed, under `xvfb-run` without a display), then `node app/e2e/smoke/tauri-driver.mjs target/debug/kipple`. macOS has no WebDriver for WKWebView.
 
 **Runtime `<style>` tags** (Radix's scroll lock for dialogs and menus) get Tauri's per-load CSP nonce through the empty `<style>` in `app/index.html` and `src/styleNonce.ts`, so `style-src` stays `'self'`. Don't remove that tag.
 

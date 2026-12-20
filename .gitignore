@@ -8,6 +8,10 @@ dist/
 coverage/
 *.tsbuildinfo
 .vite/
+# Playwright (K-8.7): the e2e build, results and report
+app/e2e/.dist/
+app/test-results/
+app/playwright-report/
 
 # Tauri
 app/src-tauri/target/

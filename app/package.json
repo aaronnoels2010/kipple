@@ -5,9 +5,10 @@
   "license": "GPL-3.0-or-later",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
-    "typecheck": "tsc",
+    "build": "tsc && tsc -p e2e && vite build && node e2e/check-bundle.mjs dist absent",
+    "typecheck": "tsc && tsc -p e2e",
     "test": "vitest run",
+    "e2e": "playwright test -c e2e/playwright.config.ts",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -31,6 +32,8 @@
     "react-markdown": "10.1.0"
   },
   "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.1",
     "@tailwindcss/vite": "4.3.3",
     "@tauri-apps/cli": "2.12.1",
     "@testing-library/jest-dom": "7.0.1",
