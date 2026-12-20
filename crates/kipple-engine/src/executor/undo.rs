@@ -3,10 +3,10 @@
 //! plan built from it. Written by the Executor, read by Undo (K-4.8) and Recovery (K-4.7).
 //!
 //! **Undo never guesses.** An inverse step is only built for a step the journal says is `done`,
-//! and only if the file is still *the same file* (identity) where the step left it. A file that
-//! was replaced, moved by the user or deleted is skipped and reported. A file that is the same
-//! but whose content changed is still put back (the user edited it where it was moved to) and
-//! reported as a warning.
+//! and only if the file is still *the same file* (identity, and born before the step) where the
+//! step left it. A file that was replaced, moved by the user or deleted is skipped and reported.
+//! A file that is the same but whose content changed is still put back (the user edited it where
+//! it was moved to) and reported as a warning.
 
 use std::path::PathBuf;
 
@@ -14,6 +14,7 @@ use kipple_core::identity::{ContentStamp, Identity};
 use kipple_core::item::ItemKind;
 use kipple_core::journal::EntryStatus;
 use kipple_core::plan::{OpKind, Operation, Source};
+use kipple_core::time::Timestamp;
 use kipple_index::{BatchId, EntryRow, StateDb, StateError};
 use kipple_platform::{DirEntry, EntryKind, FileOps, TrashLocation, Volumes};
 use serde::{Deserialize, Serialize};
@@ -214,7 +215,7 @@ impl Undoer<'_> {
         match info {
             UndoInfo::Moved { kind, after, stamp } => {
                 let at = after.as_ref().map(|a| a.path.clone());
-                let (source, changed) = self.source_at(at, after, stamp, kind)?;
+                let (source, changed) = self.source_at(at, after, stamp, kind, done.updated_at)?;
                 let back = first.src_path.clone().ok_or(UndoSkipReason::NotFound)?;
                 let rename_back = first.op_kind == OpKind::Rename && done.step != STEP_TO_TEMP;
                 let op = match (rename_back, back.file_name()) {
@@ -259,6 +260,11 @@ impl Undoer<'_> {
                 {
                     return Err(UndoSkipReason::IdentityMismatch);
                 }
+                // Nor is a folder made after the step, whatever its ID. The step made it before
+                // the journal said so, so no tie can be the step's folder.
+                if born_after(&entry, done.updated_at, false) {
+                    return Err(UndoSkipReason::IdentityMismatch);
+                }
                 Ok(Some((
                     UndoStep::Op(Operation::RemoveEmptyDir { path }),
                     false,
@@ -276,13 +282,14 @@ impl Undoer<'_> {
     /// The file that is at `path` now, as an inverse step's source: it must be the file the
     /// journal recorded after the step. The stamp is the current one, so that the Executor
     /// (which compares it again, moments later) accepts it; the `bool` says if it differs from
-    /// what the step left.
+    /// what the step left. `recorded` is when the journal recorded the step done.
     fn source_at(
         &self,
         path: Option<PathBuf>,
         after: Option<Identity>,
         stamp: Option<ContentStamp>,
         kind: ItemKind,
+        recorded: Timestamp,
     ) -> Result<(Source, bool), UndoSkipReason> {
         let (Some(path), Some(expected)) = (path, after) else {
             // Nothing recorded to compare with: never guess.
@@ -295,6 +302,13 @@ impl Undoer<'_> {
             return Err(UndoSkipReason::IdentityMismatch);
         }
         let now = stamp_of(&entry);
+        // When the step ran: the ctime it left (a rename sets it), from the same clock and at the
+        // same granularity as birth times; else the journal's time, a little later.
+        let step = stamp.as_ref().and_then(|s| s.changed).unwrap_or(recorded);
+        let untouched = stamp.as_ref().is_some_and(|s| !s.may_differ(&now));
+        if born_after(&entry, step, untouched) {
+            return Err(UndoSkipReason::IdentityMismatch);
+        }
         // A folder's stamps change with what is inside it: only files are compared.
         let changed = kind != ItemKind::Dir && stamp.is_some_and(|s| s.may_differ(&now));
         Ok((
@@ -308,6 +322,25 @@ impl Undoer<'_> {
     }
 }
 
+/// Whether `entry` came into being after `step`, so it can't be what the step moved or made,
+/// even with the same file ID: Linux gives a deleted file's inode number to the next new file at
+/// once. A rename or a move keeps the birth time (APFS and HFS+, statx on Linux, NTFS on one
+/// volume), so the step's file was born before it. Unknown birth time: the IDs decide.
+///
+/// File clocks tick (1–4 ms on Linux, 15.6 ms on Windows), so a file born in the step's tick
+/// shows the step's time exactly: the step's own file, or a new one made right after. Only
+/// `untouched` (exactly as the step left it) counts as the step's; otherwise it is skipped. A
+/// wrong "born after" only skips the undo, with a reason; a wrong "before" would move someone
+/// else's file. No wider margin: against the ctime, birth times come from the same clock, so
+/// "after" never shows as earlier, and a margin would skip every file moved that soon after it
+/// was born (a rule on Downloads). Against the journal's time (no ctime, or a made folder) the
+/// file clock may lag by a tick, so a file made within that tick is left to the IDs, as before.
+fn born_after(entry: &DirEntry, step: Timestamp, untouched: bool) -> bool {
+    entry
+        .created
+        .is_some_and(|born| born > step || (born == step && !untouched))
+}
+
 fn not_found(error: std::io::Error) -> UndoSkipReason {
     if error.kind() == std::io::ErrorKind::NotFound {
         UndoSkipReason::NotFound
@@ -319,3 +352,6 @@ fn not_found(error: std::io::Error) -> UndoSkipReason {
 fn identity_json(entry: &EntryRow) -> Option<Identity> {
     serde_json::from_str(entry.identity_json.as_deref()?).ok()
 }
+
+#[cfg(test)]
+mod tests;

@@ -55,7 +55,9 @@ enum Place {
 }
 
 /// Marks every `running` batch `interrupted` and settles its pending entries (see the module
-/// docs). Changes `state.db` only. Idempotent: a second call finds nothing `running`.
+/// docs). Changes `state.db` only. Idempotent: a second call finds nothing `running`. `now` is
+/// the real time: it is recorded as when the recovered steps were done, and Undo takes a file
+/// born after that for another file.
 pub fn reconcile_interrupted(
     state: &mut StateDb,
     volumes: &dyn Volumes,
