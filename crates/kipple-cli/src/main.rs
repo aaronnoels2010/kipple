@@ -93,6 +93,20 @@ fn run(command: Command) -> Result<Vec<(&'static str, u64)>, CliError> {
             if let Some(bytes) = d.detect.summary.peak_before {
                 lines.push(("peak_before_detect_mb", bytes / 1_048_576));
             }
+            let more = &r.more;
+            lines.extend([
+                ("browse_first_ms", ms(more.browse_first)),
+                ("browse_worst_ms", ms(more.browse_worst)),
+                ("browse_rare_worst_ms", ms(more.browse_rare_worst)),
+                ("browse_walk_worst_ms", ms(more.browse_walk_worst)),
+                ("search_common_ms", ms(more.search_common)),
+                ("search_rare_ms", ms(more.search_rare)),
+                ("thumbnails_made", more.thumbnails_made),
+                ("thumbnail_each_ms", ms(more.thumbnail_each)),
+                ("plan_ops", more.plan_ops),
+                ("plan_validate_ms", ms(more.plan_validate)),
+                ("plan_build_ms", ms(more.plan_build)),
+            ]);
             if let Some((took, signals)) = r.last_used.folder {
                 lines.push(("last_used_dir_ms", ms(took)));
                 lines.push(("last_used_dir_signals", signals));

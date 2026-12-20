@@ -26,6 +26,7 @@ use kipple_platform::{
 };
 
 use crate::CliError;
+use crate::bench_more::{More, run as run_more};
 use crate::scan::run_scan;
 use crate::tree::{ensure_missing_or_empty, fill_some, gen_tree, touch_some};
 
@@ -90,6 +91,8 @@ pub struct Report {
     /// The enrich pass over the whole tree, the signals included.
     pub enrich: Timed<EnrichSummary>,
     pub last_used: LastUsedReport,
+    /// Browse, search, thumbnails and plans (K-8.4).
+    pub more: More,
     pub detect: DetectReport,
     /// The most memory the process has had resident at once, in bytes. It's the process's
     /// peak so far: a run after a bigger one in the same process reports the bigger one's.
@@ -123,6 +126,13 @@ pub fn bench(
     setup.index.search("invoice", None, 100)?;
     let search = started.elapsed();
     let (enrich, last_used) = setup.enrich(last_used_in)?;
+    let more = run_more(
+        &setup.index,
+        &setup.location,
+        &setup.volumes,
+        &setup.protected,
+        temp.path(),
+    )?;
     let detect = setup.detect(&root)?;
 
     Ok(Report {
@@ -134,6 +144,7 @@ pub fn bench(
         search,
         enrich,
         last_used,
+        more,
         detect,
         peak_memory: kipple_platform::peak_memory(),
     })

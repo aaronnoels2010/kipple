@@ -7,6 +7,7 @@
 
 pub mod args;
 pub mod bench;
+pub mod bench_more;
 pub mod scan;
 pub mod tree;
 
