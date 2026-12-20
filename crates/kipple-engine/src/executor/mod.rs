@@ -278,6 +278,9 @@ pub struct Executor<'a> {
     queue: Vec<EntryUpdate>,
     last_flush: Timestamp,
     last_event: Option<Timestamp>,
+    /// When the plan being run was made: what its sources were seen by, where their stamps
+    /// don't say. `None` for an inverse plan.
+    plan_made: Option<Timestamp>,
 }
 
 impl std::fmt::Debug for Executor<'_> {
@@ -312,6 +315,7 @@ impl<'a> Executor<'a> {
             queue: Vec::new(),
             last_flush: Timestamp(0),
             last_event: None,
+            plan_made: None,
         }
     }
 
@@ -360,6 +364,7 @@ impl<'a> Executor<'a> {
         let steps: Vec<_> = plan.operations.iter().map(Step::Op).collect();
         let bytes: u64 = steps.iter().map(Step::bytes).sum();
         self.check_policy(steps.len(), bytes, request)?;
+        self.plan_made = Some(plan.created_at);
         self.run_batch(&plan.id.0, plan.kind, &steps, request, None)
     }
 
@@ -394,6 +399,7 @@ impl<'a> Executor<'a> {
             return Err(ExecutorError::NotResumable);
         }
         let steps: Vec<_> = plan.operations.iter().map(Step::Op).collect();
+        self.plan_made = Some(plan.created_at);
         self.run_batch(
             &plan.id.0,
             plan.kind,
@@ -422,6 +428,7 @@ impl<'a> Executor<'a> {
             source_ref: Some(plan.batch.0.to_string()),
             ..request.clone()
         };
+        self.plan_made = None;
         self.run_batch(&plan.id, PlanKind::Undo, &steps, &request, None)
     }
 
@@ -490,7 +497,8 @@ impl<'a> Executor<'a> {
     /// A rollback or undo of `batch` that was interrupted may have left a file under the
     /// temporary name of a case-only rename (between its two steps). Finishes those renames, so
     /// no file stays under a hidden name: the file is moved on only if it is the file the
-    /// journal says it is, and never onto something that is there.
+    /// journal says it is, and never onto something that is there. Identity only, no birth time:
+    /// a new file can't get the old one's ID at a hidden `.kipple-case-*` name nobody else makes.
     fn settle_stranded(&mut self, batch: BatchId) -> Result<(), ExecutorError> {
         let source_ref = batch.0.to_string();
         let interrupted = self
@@ -959,7 +967,7 @@ impl<'a> Executor<'a> {
     /// same file (identity: a file at that path that is a different file is `identity_mismatch`),
     /// and, for a file, with the same content (K-2.1: `same_file && !may_differ`). A folder's
     /// stamps change with what is inside it, including what earlier operations of this plan did,
-    /// so only its identity counts.
+    /// so only its identity counts, and that it was not born after the plan saw it.
     fn check_source(&self, source: &Source) -> Result<DirEntry, ErrorInfo> {
         self.check_source_at(source, source.path(), true)
     }
@@ -984,6 +992,17 @@ impl<'a> Executor<'a> {
         }
         if content && source.kind != ItemKind::Dir && source.content.may_differ(&stamp_of(&entry)) {
             return Err(ErrorInfo::new(ErrorCode::ContentChanged));
+        }
+        // A folder's stamps can't tell a new folder that got the old one's ID (Linux reuses
+        // inode numbers at once), but its birth time can: born after the plan saw the folder
+        // (its ctime then, else when the plan was made), it is another folder. A tie is that
+        // folder: one unchanged since it was made has its birth time as its ctime.
+        let seen = source.content.changed.or(self.plan_made);
+        if content
+            && source.kind == ItemKind::Dir
+            && seen.is_some_and(|seen| undo::born_after(&entry, seen, true))
+        {
+            return Err(ErrorInfo::new(ErrorCode::IdentityMismatch));
         }
         Ok(entry)
     }
@@ -1090,7 +1109,8 @@ impl<'a> Executor<'a> {
             );
         };
         // Resuming between the two steps of a case-only rename: the file waits at the temporary
-        // name, where only its identity counts (the first step changed its ctime).
+        // name, where only its identity counts (the first step changed its ctime). No birth-time
+        // check there: nobody else makes a file at a hidden `.kipple-case-*` name.
         let between = matches!(p.carry, Some(Carry::BetweenSteps));
         let checked = match &p.tmp {
             Some(tmp) if between => self.check_source_at(from, tmp, false),
@@ -1274,6 +1294,8 @@ impl<'a> Executor<'a> {
         })
     }
 
+    /// By path, not identity: the step only removes a folder that is empty, so another folder
+    /// there loses nothing (and a non-empty one is refused).
     fn do_remove_dir(&mut self, p: &Prepared<'_>, path: &Path) -> Result<OpResult, ExecutorError> {
         match self.files.stat(path) {
             Ok(entry) if entry.kind != EntryKind::Dir => {
