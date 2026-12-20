@@ -2,7 +2,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { BatchReportView, CandidatesSummary, DuplicateGroupView, PlanView } from "../../bindings";
 import { I18nProvider } from "../../i18n/I18nProvider";
@@ -96,9 +96,9 @@ function backend(answers: Record<string, (args: any) => unknown> = {}) {
         case "duplicates_groups":
           return { groups: [group(10, 20, 21), group(11, 30, 31)], next: null };
         case "duplicates_keep": {
-          // The other copy is kept now.
-          const g = group(10, 20, 21);
-          return { ...g, copies: g.copies.map((c) => ({ ...c, keep: !c.keep })) };
+          // The group with the copy asked for kept now.
+          const g = args.groupId === 10 ? group(10, 20, 21) : group(11, 30, 31);
+          return { ...g, copies: g.copies.map((c) => ({ ...c, keep: c.item.id === args.itemId })) };
         }
         case "settings_get":
           return { language: "system", launch_at_login: false, update_check: false, thresholds: {}, keep_rule: "in_documents", portable: false, onboarding: "done" };
@@ -128,7 +128,25 @@ function renderCleanup() {
   );
 }
 
-const row = (name: RegExp) => screen.getByRole("button", { name });
+const option = (name: RegExp) => screen.getByRole("option", { name });
+const list = () => screen.getByRole("listbox", { name: "Suggestions" });
+/** Ticks a row the way the mouse does: its check mark. */
+const tick = (row: HTMLElement) => fireEvent.click(row.querySelector("[data-check]")!);
+const key = (target: Element, k: string, more: Record<string, unknown> = {}) => fireEvent.keyDown(target, { key: k, ...more });
+
+function windowWidth(px: number) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: px });
+  window.dispatchEvent(new Event("resize"));
+}
+
+/** Every control on screen has an accessible name. */
+function expectNamedControls() {
+  for (const role of ["button", "checkbox", "combobox", "option", "listbox", "grid", "gridcell"] as const) {
+    for (const el of screen.queryAllByRole(role)) expect(el, `${role}: ${el.outerHTML.slice(0, 80)}`).toHaveAccessibleName();
+  }
+}
+
+beforeEach(() => windowWidth(1280));
 
 describe("Cleanup screen", () => {
   afterEach(() => clearMocks());
@@ -136,31 +154,35 @@ describe("Cleanup screen", () => {
   it("shows each candidate with its reason, confidence and size, and a chip per detector", async () => {
     const calls = backend();
     renderCleanup();
-    expect(await screen.findByRole("button", { name: /Zoom_6\.2\.1\.dmg, Installer, 214 days old · the app appears to be installed, High confidence, 128\.4 MB/ })).toBeInTheDocument();
-    expect(row(/Screenshot 1\.png, Screenshot, 200 days old, Medium confidence/)).toBeInTheDocument();
+    expect(await screen.findByRole("option", { name: /^Zoom_6\.2\.1\.dmg, Installer, 214 days old · the app appears to be installed, High confidence, 128\.4 MB$/ })).toBeInTheDocument();
+    expect(option(/Screenshot 1\.png, Screenshot, 200 days old, Medium confidence/)).toBeInTheDocument();
+    expect(list()).toHaveAttribute("aria-multiselectable", "true");
     const chips = screen.getByRole("group", { name: "Kinds of clutter" });
     expect(within(chips).getByRole("button", { name: /All suggestions 4 · 130\.5 MB/ })).toHaveAttribute("aria-pressed", "true");
+    expectNamedControls();
     fireEvent.click(within(chips).getByRole("button", { name: /Old screenshots/ }));
     await waitFor(() => expect(called(calls, "candidates_query").map((a) => a.detector)).toContain("screenshot_old"));
-    await waitFor(() => expect(screen.queryByRole("button", { name: /Zoom/ })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("option", { name: /Zoom/ })).toBeNull());
   });
 
   it("disables placeholder rows: shown, never selectable", async () => {
     backend();
     renderCleanup();
-    const office = await screen.findByRole("button", { name: /Setup_Office\.exe, Installer for Windows, 500 days old, .*Online only/ });
-    expect(office.closest('[role="listitem"]')).toHaveAttribute("aria-disabled", "true");
-    expect(screen.getByRole("checkbox", { name: "Select Setup_Office.exe" })).toBeDisabled();
+    const office = await screen.findByRole("option", { name: /^Setup_Office\.exe, Online only, Installer for Windows, 500 days old$/ });
+    expect(office).toHaveAttribute("aria-disabled", "true");
+    tick(office);
+    expect(office).toHaveAttribute("aria-selected", "false");
     fireEvent.click(screen.getByRole("checkbox", { name: "Select all shown" }));
-    expect(screen.getByRole("checkbox", { name: "Select Setup_Office.exe" })).not.toBeChecked();
+    expect(office).toHaveAttribute("aria-selected", "false");
+    expect(option(/Zoom/)).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("2 selected")).toBeInTheDocument();
   });
 
   it("trashes the selection through a dry run with a line per detector, then reminds about the Trash", async () => {
     const calls = backend();
     renderCleanup();
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Select Zoom_6.2.1.dmg" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Screenshot 1.png" }));
+    tick(await screen.findByRole("option", { name: /Zoom_6\.2\.1\.dmg,/ }));
+    tick(option(/Screenshot 1\.png,/));
     expect(screen.getByText("2 selected")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Move 2 to Trash" }));
     const dialog = await screen.findByRole("dialog", { name: "Move to Trash" });
@@ -183,10 +205,11 @@ describe("Cleanup screen", () => {
   it("previews a candidate with its reason box and metadata, and can never suggest it again", async () => {
     const calls = backend();
     renderCleanup();
-    fireEvent.click(await screen.findByRole("button", { name: /Zoom_6\.2\.1\.dmg,/ }));
+    fireEvent.click(await screen.findByRole("option", { name: /Zoom_6\.2\.1\.dmg,/ }));
     const pane = screen.getByRole("complementary", { name: "Suggestion details" });
     expect(within(pane).getByText("High confidence")).toBeInTheDocument();
     expect(await within(pane).findByText("https://zoom.us")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
     fireEvent.click(within(pane).getByRole("button", { name: "Never suggest" }));
     await waitFor(() => expect(called(calls, "marks_set")).toEqual([{ kind: "never_suggest", target: { scope: "file", item_id: 1 } }]));
   });
@@ -194,8 +217,10 @@ describe("Cleanup screen", () => {
   it("keeps the selection: each is pinned", async () => {
     const calls = backend();
     renderCleanup();
-    fireEvent.click(await screen.findByRole("checkbox", { name: "Select Zoom_6.2.1.dmg" }));
-    fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+    tick(await screen.findByRole("option", { name: /Zoom_6\.2\.1\.dmg,/ }));
+    const keep = screen.getByRole("button", { name: "Keep" });
+    expect(keep).toHaveAttribute("aria-keyshortcuts", "K");
+    fireEvent.click(keep);
     await waitFor(() => expect(called(calls, "marks_set")).toEqual([{ kind: "pinned", target: { scope: "file", item_id: 1 } }]));
   });
 
@@ -206,24 +231,166 @@ describe("Cleanup screen", () => {
   });
 });
 
+describe("Cleanup from the keyboard", () => {
+  afterEach(() => clearMocks());
+
+  it("moves through the list with the arrow keys, Home and End, and the preview follows", async () => {
+    backend();
+    renderCleanup();
+    await screen.findByRole("option", { name: /Zoom/ });
+    const box = list();
+    expect(box).toHaveAttribute("tabindex", "0");
+    box.focus();
+    key(box, "ArrowDown");
+    expect(box).toHaveAttribute("aria-activedescendant", option(/Zoom/).id);
+    const pane = screen.getByRole("complementary", { name: "Suggestion details" });
+    expect(within(pane).getByText("High confidence")).toBeInTheDocument();
+    key(box, "ArrowDown");
+    expect(box).toHaveAttribute("aria-activedescendant", option(/Screenshot 1/).id);
+    expect(within(pane).getByText("Medium confidence")).toBeInTheDocument();
+    key(box, "End");
+    expect(box).toHaveAttribute("aria-activedescendant", option(/Setup_Office/).id);
+    key(box, "Home");
+    expect(box).toHaveAttribute("aria-activedescendant", option(/Zoom/).id);
+  });
+
+  it("ticks the current row with Enter, all rows but placeholders with Ctrl+A, and trashes with Delete", async () => {
+    const calls = backend();
+    renderCleanup();
+    await screen.findByRole("option", { name: /Zoom/ });
+    const box = list();
+    key(box, "ArrowDown");
+    key(box, "Enter");
+    expect(option(/Zoom/)).toHaveAttribute("aria-selected", "true");
+    key(box, "Enter");
+    expect(option(/Zoom/)).toHaveAttribute("aria-selected", "false");
+    key(box, "End");
+    key(box, "Enter");
+    expect(option(/Setup_Office/)).toHaveAttribute("aria-selected", "false");
+    key(box, "a", { ctrlKey: true });
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+    key(box, "Delete");
+    await screen.findByRole("dialog", { name: "Move to Trash" });
+    expect(called(calls, "plans_trash")).toEqual([{ itemIds: [1, 2] }]);
+  });
+
+  it("trashes the current row with Delete when nothing is ticked", async () => {
+    const calls = backend();
+    renderCleanup();
+    await screen.findByRole("option", { name: /Zoom/ });
+    key(list(), "ArrowDown");
+    key(list(), "ArrowDown");
+    key(list(), "Delete");
+    await screen.findByRole("dialog", { name: "Move to Trash" });
+    expect(called(calls, "plans_trash")).toEqual([{ itemIds: [2] }]);
+  });
+
+  it("keeps with K and never suggests with P: the ticked rows, else the current one", async () => {
+    const calls = backend();
+    renderCleanup();
+    await screen.findByRole("option", { name: /Zoom/ });
+    const box = list();
+    key(box, "ArrowDown");
+    key(box, "k");
+    await waitFor(() => expect(called(calls, "marks_set")).toEqual([{ kind: "pinned", target: { scope: "file", item_id: 1 } }]));
+    // The current row moves on past what was kept.
+    expect(box).toHaveAttribute("aria-activedescendant", option(/Screenshot 1/).id);
+    key(box, "P");
+    await waitFor(() => expect(called(calls, "marks_set")).toHaveLength(2));
+    expect(called(calls, "marks_set")[1]).toEqual({ kind: "never_suggest", target: { scope: "file", item_id: 2 } });
+    key(box, "Home");
+    key(box, "Enter");
+    key(box, "ArrowDown");
+    key(box, "Enter");
+    key(box, "K");
+    await waitFor(() => expect(called(calls, "marks_set")).toHaveLength(4));
+    expect(called(calls, "marks_set").slice(2)).toEqual([
+      { kind: "pinned", target: { scope: "file", item_id: 1 } },
+      { kind: "pinned", target: { scope: "file", item_id: 2 } },
+    ]);
+  });
+
+  it("leaves K and P alone in a text field and with a modifier (Ctrl/⌘K is Search)", async () => {
+    const calls = backend();
+    const { container } = renderCleanup();
+    await screen.findByRole("option", { name: /Zoom/ });
+    key(list(), "ArrowDown");
+    key(list(), "k", { ctrlKey: true });
+    key(list(), "k", { metaKey: true });
+    key(list(), "p", { altKey: true });
+    const field = document.createElement("textarea");
+    const input = document.createElement("input");
+    container.firstElementChild!.append(field, input);
+    key(field, "k");
+    key(input, "p");
+    key(field, "Delete");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(called(calls, "marks_set")).toEqual([]);
+    expect(called(calls, "plans_trash")).toEqual([]);
+  });
+});
+
+describe("Cleanup below 1100 px", () => {
+  afterEach(() => clearMocks());
+
+  it("turns the preview into an overlay that Space toggles and Escape closes, giving focus back", async () => {
+    backend();
+    windowWidth(1000);
+    renderCleanup();
+    await screen.findByRole("option", { name: /Zoom/ });
+    expect(screen.queryByRole("complementary", { name: "Suggestion details" })).toBeNull();
+    const box = list();
+    box.focus();
+    key(box, "ArrowDown");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    key(box, " ");
+    const overlay = await screen.findByRole("dialog", { name: "Suggestion details" });
+    expect(overlay).toHaveAttribute("aria-modal", "true");
+    await waitFor(() => expect(overlay).toContainElement(document.activeElement as HTMLElement));
+    expect(within(overlay).getByText("High confidence")).toBeInTheDocument();
+    expectNamedControls();
+    key(document.activeElement!, "Escape");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(list()));
+    key(list(), " ");
+    const again = await screen.findByRole("dialog", { name: "Suggestion details" });
+    key(again, " ");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("opens the overlay for a clicked row, and goes back to the side pane when the window widens", async () => {
+    backend();
+    windowWidth(1000);
+    renderCleanup();
+    fireEvent.click(await screen.findByRole("option", { name: /Screenshot 1/ }));
+    const overlay = await screen.findByRole("dialog", { name: "Suggestion details" });
+    expect(within(overlay).getByText("Medium confidence")).toBeInTheDocument();
+    fireEvent.click(within(overlay).getByRole("button", { name: "Close quick look" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    windowWidth(1280);
+    expect(await screen.findByRole("complementary", { name: "Suggestion details" })).toHaveTextContent("Medium confidence");
+  });
+});
+
 describe("Duplicate resolver", () => {
   afterEach(() => clearMocks());
 
   async function openResolver() {
     fireEvent.click(await screen.findByRole("button", { name: /Duplicates 1/ }));
-    return screen.findByRole("list", { name: "Groups of duplicates" });
+    return screen.findByRole("grid", { name: "Groups of duplicates" });
   }
 
   it("shows the copies side by side with a Keep marker, and keeps another copy on request", async () => {
     const calls = backend();
     renderCleanup();
     const groups = await openResolver();
-    const first = within(groups).getAllByRole("listitem")[0]!;
-    expect(within(first).getByText("2 identical copies")).toBeInTheDocument();
-    expect(within(first).getByText("Keep").closest("div")).toHaveTextContent("keep-10.jpg");
-    fireEvent.click(within(first).getByRole("button", { name: "Keep copy-10.jpg" }));
+    const first = within(groups).getAllByRole("row")[0]!;
+    expect(first).toHaveAccessibleName(/2 identical copies/);
+    expect(within(first).getByText("Keep").closest('[role="gridcell"]')).toHaveTextContent("keep-10.jpg");
+    expectNamedControls();
+    fireEvent.click(within(first).getByRole("button", { name: "Keep this one: copy-10.jpg" }));
     await waitFor(() => expect(called(calls, "duplicates_keep")).toEqual([{ groupId: 10, itemId: 21 }]));
-    await waitFor(() => expect(within(first).getByText("Keep").closest("div")).toHaveTextContent("copy-10.jpg"));
+    await waitFor(() => expect(within(first).getByText("Keep").closest('[role="gridcell"]')).toHaveTextContent("copy-10.jpg"));
   });
 
   it("sets the keep rule for every group", async () => {
@@ -246,5 +413,43 @@ describe("Duplicate resolver", () => {
     const dialog = await screen.findByRole("dialog", { name: "Move to Trash" });
     expect(called(calls, "plans_trash")).toEqual([{ itemIds: [21, 31] }]);
     expect(within(within(dialog).getByRole("list", { name: "By kind of clutter" })).getByText("Duplicates")).toBeInTheDocument();
+  });
+
+  it("is one tab stop: the arrow keys move between groups and copies, K keeps the focused copy, P never suggests it", async () => {
+    const calls = backend();
+    renderCleanup();
+    const grid = await openResolver();
+    const firstBox = within(grid).getAllByRole("checkbox", { name: "Choose this group of 2 copies" })[0]!;
+    expect([...grid.querySelectorAll('[tabindex="0"]')]).toEqual([firstBox]);
+    firstBox.focus();
+    key(firstBox, "ArrowRight");
+    const kept = within(grid).getAllByRole("gridcell").find((c) => c.textContent?.includes("keep-10.jpg"))!;
+    expect(document.activeElement).toBe(kept);
+    key(kept, "ArrowRight");
+    expect(document.activeElement).toBe(within(grid).getByRole("button", { name: "Keep this one: copy-10.jpg" }));
+    key(document.activeElement!, "ArrowDown");
+    expect(document.activeElement).toBe(within(grid).getByRole("button", { name: "Keep this one: copy-11.jpg" }));
+    expect(grid.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+    key(document.activeElement!, "Home");
+    expect(document.activeElement).toBe(within(grid).getAllByRole("checkbox")[1]);
+    key(document.activeElement!, "End");
+    key(document.activeElement!, "k");
+    await waitFor(() => expect(called(calls, "duplicates_keep")).toEqual([{ groupId: 11, itemId: 31 }]));
+    key(document.activeElement!, "ArrowUp");
+    key(document.activeElement!, "ArrowLeft");
+    key(document.activeElement!, "p");
+    await waitFor(() => expect(called(calls, "marks_set")).toEqual([{ kind: "never_suggest", target: { scope: "file", item_id: 20 } }]));
+  });
+
+  it("leaves K alone in the keep rule select and with a modifier", async () => {
+    const calls = backend();
+    renderCleanup();
+    const grid = await openResolver();
+    key(screen.getByRole("combobox", { name: "Keep:" }), "k");
+    const cell = within(grid).getByRole("button", { name: "Keep this one: copy-10.jpg" });
+    key(cell, "k", { ctrlKey: true });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(called(calls, "duplicates_keep")).toEqual([]);
+    expect(called(calls, "marks_set")).toEqual([]);
   });
 });

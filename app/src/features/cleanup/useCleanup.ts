@@ -37,9 +37,10 @@ export function useCandidateSummary() {
 }
 
 /** The candidates of one detector, or all, biggest first, a page at a time. */
-export function useCandidates(detector: string | null) {
+export function useCandidates(detector: string | null, enabled = true) {
   return useInfiniteQuery({
     queryKey: listKey(detector),
+    enabled,
     initialPageParam: null as CandidatesCursor | null,
     queryFn: async ({ pageParam }): Promise<CandidatesPage> => {
       const result = await commands.candidatesQuery(detector, pageParam, CANDIDATE_PAGE);

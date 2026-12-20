@@ -56,14 +56,20 @@ test("scan → review in Cleanup → move to Trash → undo", async ({ page }) =
 
   const chips = page.getByRole("group", { name: "Kinds of clutter" });
   await expect(chips.getByRole("button", { name: /^All suggestions 5 · 127 MB/ })).toHaveAttribute("aria-pressed", "true");
-  const list = page.getByRole("list", { name: "Suggestions" });
-  await expect(list.getByRole("button", { name: /^Zoom_6\.2\.1\.dmg, Installer, 214 days old · the app appears to be installed, High confidence/ })).toBeVisible();
+  const list = page.getByRole("listbox", { name: "Suggestions" });
+  // A row's name is what it shows, with hidden commas (browsers add a space before them).
+  const zoom = list.getByRole("option", { name: /^Zoom_6\.2\.1\.dmg ?, Installer, 214 days old · the app appears to be installed ?, High confidence/ });
+  await expect(zoom).toBeVisible();
   // Online only: shown, never selectable.
-  await expect(list.getByRole("checkbox", { name: "Select Setup_Office.exe" })).toBeDisabled();
+  await expect(list.getByRole("option", { name: /^Setup_Office\.exe ?, Online only ?,/ })).toHaveAttribute("aria-disabled", "true");
   await checkA11y(page, "cleanup");
 
-  await list.getByRole("checkbox", { name: "Select Zoom_6.2.1.dmg" }).check();
-  await list.getByRole("checkbox", { name: "Select Screenshot 2026-12-01 at 10.00.00.png" }).check();
+  // A click makes a row current, Enter ticks it (K-5.7 keyboard).
+  await zoom.click();
+  await page.keyboard.press("Enter");
+  await list.getByRole("option", { name: /^Screenshot 2026-12-01 at 10\.00\.00\.png ?,/ }).click();
+  await page.keyboard.press("Enter");
+  await expect(zoom).toHaveAttribute("aria-selected", "true");
   await expect(page.getByText("2 selected")).toBeVisible();
   await page.getByRole("button", { name: /^Move 2 to (Trash|Recycle Bin)$/ }).click();
 
@@ -81,6 +87,6 @@ test("scan → review in Cleanup → move to Trash → undo", async ({ page }) =
   await toast(page).getByRole("button", { name: "Undo" }).click();
   await expect(toast(page)).toContainText("Put back 2 files.");
   await expect(chips.getByRole("button", { name: /^All suggestions 5 · 127 MB/ })).toBeVisible();
-  await expect(list.getByRole("checkbox", { name: "Select Zoom_6.2.1.dmg" })).toBeVisible();
+  await expect(list.getByRole("option", { name: /^Zoom_6\.2\.1\.dmg ?,/ })).toBeVisible();
   expect(await files(page)).toEqual(expect.arrayContaining(["downloads/Zoom_6.2.1.dmg", "desktop/Screenshot 2026-12-01 at 10.00.00.png"]));
 });
