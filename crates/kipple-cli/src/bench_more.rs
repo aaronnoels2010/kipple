@@ -4,10 +4,11 @@
 //! validating a plan of 10,000 operations. All of it runs on the tree `bench` has scanned.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kipple_core::category::TypeCategory;
-use kipple_core::item::ItemId;
+use kipple_core::item::{Item, ItemId, ItemKind};
 use kipple_core::location::Location;
 use kipple_core::plan::PlanKind;
 use kipple_engine::plans::{PlanStore, trash_operations};
@@ -16,8 +17,9 @@ use kipple_engine::validator::validate;
 use kipple_index::{IndexDb, ItemFilter, ItemStatus, Sort, SortKey, StateDb};
 use kipple_platform::{
     NativeFileOps, NativePlaceholders, NativeSyncRoots, NativeThumbnails, NativeTrash,
-    NativeVolumes, Os, ProtectedPaths, SyncRoots, Thumbnails,
+    NativeVolumes, Os, ProtectedPaths, SyncRoot, SyncRoots,
 };
+use kipple_preview::thumbs::{DEFAULT_CAP, ThumbCache, Thumbnailer};
 
 use crate::CliError;
 
@@ -41,7 +43,7 @@ pub struct More {
     /// A search for a common word and for a rare one, sorted by name.
     pub search_common: Duration,
     pub search_rare: Duration,
-    /// Thumbnails the OS port made out of the pictures asked for, and the time per picture.
+    /// Thumbnails made out of the pictures asked for, and the time per picture.
     pub thumbnails_made: u64,
     pub thumbnail_each: Duration,
     /// Operations in the plan, and the time to validate them alone and to build and store.
@@ -215,7 +217,7 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
 
 /// A `size`x`size` RGB gradient PNG (uncompressed deflate blocks): a plain picture any
 /// thumbnailer can read.
-fn png(size: u32) -> Vec<u8> {
+pub(crate) fn png(size: u32) -> Vec<u8> {
     let mut raw = Vec::new();
     for y in 0..size {
         raw.push(0);
@@ -243,20 +245,22 @@ fn png(size: u32) -> Vec<u8> {
     out
 }
 
-/// Asks the OS's thumbnail port for 128 px thumbnails of 30 generated 512 px pictures. A machine
-/// without a thumbnailer (a bare Linux runner) makes none: `thumbnails_made` says so.
+/// Asks for 128 px thumbnails of 30 generated 512 px pictures through the app's provider chain
+/// (the OS generator, then Kipple's own decoders, with the disk cache in between), each a cache
+/// miss: what the first look at a folder of pictures costs.
 #[allow(clippy::disallowed_methods)] // the benchmark writes its own pictures into a temp folder
 fn thumbnails(scratch: &Path, more: &mut More) -> Result<(), CliError> {
     let dir = scratch.join("pictures");
     std::fs::create_dir_all(&dir)?;
     let bytes = png(512);
-    let port = NativeThumbnails::new();
+    let cache = ThumbCache::open(scratch.join("thumbnails"), DEFAULT_CAP)?;
+    let thumbnailer = Thumbnailer::new(Arc::new(NativeThumbnails::new()), cache);
     let mut took = Duration::ZERO;
     for n in 0..PICTURES {
         let path = dir.join(format!("picture {n}.png"));
         std::fs::write(&path, &bytes)?;
         let started = Instant::now();
-        if matches!(port.thumbnail(&path, 128), Ok(Some(_))) {
+        if thumbnailer.thumbnail(&path, 128).is_some() {
             took += started.elapsed();
             more.thumbnails_made += 1;
         }
@@ -269,6 +273,62 @@ fn thumbnails(scratch: &Path, more: &mut More) -> Result<(), CliError> {
 
 // --- Plans ---
 
+/// The first `count` files of the tree, by ID: files that exist, so the checks hit the disk.
+pub(crate) fn first_files(index: &IndexDb, count: usize) -> Result<Vec<Item>, CliError> {
+    let mut items = Vec::new();
+    let mut id = 1i64;
+    while items.len() < count {
+        match index.item(ItemId(id))? {
+            Some(item) if item.kind == ItemKind::File => items.push(item),
+            Some(_) => {}
+            None if id > 4 * count as i64 => break,
+            None => {}
+        }
+        id += 1;
+    }
+    Ok(items)
+}
+
+/// The native ports the Validator and the Executor need, owned, so facts can borrow them.
+pub(crate) struct Machine {
+    pub files: NativeFileOps,
+    placeholders: NativePlaceholders,
+    pub trash: NativeTrash,
+    sync_roots: Vec<SyncRoot>,
+}
+
+impl Machine {
+    pub(crate) fn new() -> Result<Self, CliError> {
+        let home = std::env::home_dir().ok_or(CliError::NoHome)?;
+        Ok(Self {
+            files: NativeFileOps,
+            placeholders: NativePlaceholders,
+            trash: NativeTrash::new(home.clone()),
+            sync_roots: NativeSyncRoots::new(home).sync_roots().unwrap_or_default(),
+        })
+    }
+
+    pub(crate) fn facts<'a>(
+        &'a self,
+        volumes: &'a NativeVolumes,
+        protected: &'a ProtectedPaths,
+        location: &Location,
+    ) -> PlatformFacts<'a> {
+        PlatformFacts::new(
+            Os::current(),
+            Ports {
+                volumes,
+                files: &self.files,
+                placeholders: &self.placeholders,
+                trash: &self.trash,
+                protected,
+            },
+            vec![location.clone()],
+            self.sync_roots.clone(),
+        )
+    }
+}
+
 fn plan(
     index: &IndexDb,
     location: &Location,
@@ -277,37 +337,11 @@ fn plan(
     scratch: &Path,
     more: &mut More,
 ) -> Result<(), CliError> {
-    // The first Items of the tree, by ID: files that exist, so the checks hit the disk.
-    let mut items = Vec::new();
-    let mut id = 1i64;
-    while items.len() < PLAN_OPS {
-        match index.item(ItemId(id))? {
-            Some(item) if item.kind == kipple_core::item::ItemKind::File => items.push(item),
-            Some(_) => {}
-            None if id > 4 * PLAN_OPS as i64 => break,
-            None => {}
-        }
-        id += 1;
-    }
+    let items = first_files(index, PLAN_OPS)?;
     let operations = trash_operations(&items);
     more.plan_ops = operations.len() as u64;
-    let files = NativeFileOps;
-    let placeholders = NativePlaceholders;
-    let home = std::env::home_dir().ok_or(CliError::NoHome)?;
-    let trash = NativeTrash::new(home.clone());
-    let sync_roots = NativeSyncRoots::new(home).sync_roots().unwrap_or_default();
-    let facts = PlatformFacts::new(
-        Os::current(),
-        Ports {
-            volumes,
-            files: &files,
-            placeholders: &placeholders,
-            trash: &trash,
-            protected,
-        },
-        vec![location.clone()],
-        sync_roots,
-    );
+    let machine = Machine::new()?;
+    let facts = machine.facts(volumes, protected, location);
     let started = Instant::now();
     validate(&operations, &facts);
     more.plan_validate = started.elapsed();

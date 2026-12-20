@@ -180,6 +180,15 @@ fn bench_reports_every_phase() {
         "last_used_calls",
         "last_used_signals",
         "last_used_items",
+        "browse_worst_ms",
+        "search_common_ms",
+        "thumbnail_each_ms",
+        "plan_build_ms",
+        "preview_text_ms",
+        "preview_image_ms",
+        "preview_pdf_ms",
+        "preview_video_ms",
+        "preview_worst_ms",
         "peak_memory_mb",
     ] {
         assert!(report.contains_key(key), "{key} missing: {report:?}");
@@ -187,6 +196,8 @@ fn bench_reports_every_phase() {
     assert_eq!(report["files"], 300);
     assert!(report["enriched"] > 300, "{report:?}");
     assert!(report["last_used_calls"] >= 1, "{report:?}");
+    // The real Trash is only used when asked for.
+    assert!(!report.contains_key("trash_ms"), "{report:?}");
     // A folder nobody opened files from: asking the OS about it is timed too.
     let dir = temp();
     let asked = fields(&cli(&[

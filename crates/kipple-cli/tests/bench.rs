@@ -8,13 +8,14 @@
 //! or by hand: `cargo run -p kipple-cli --release -- bench --files 100000`.
 //! Peak memory is the process's peak so far, so for a clean 1M reading run that test alone
 //! (`... --test bench memory_stays_flat -- --ignored`) or `kipple-cli bench --files 1000000`.
+//! `a_thousand_trashes_go_and_come_back` uses the real Trash: run it on a throwaway machine.
 
 use std::time::Duration;
 
 use kipple_cli::bench::{Report, bench};
 
 fn run(files: u64) -> Report {
-    let report = bench(files, None, None).unwrap();
+    let report = bench(files, None, None, 0).unwrap();
     eprintln!("{report:#?}");
     report
 }
@@ -48,4 +49,13 @@ fn memory_stays_flat_at_1m_files() {
     assert_eq!((again.added, again.updated, again.removed), (0, 0, 0));
     let peak = r.peak_memory.expect("peak memory is measured on every OS") / 1_048_576;
     assert!(peak < 150, "peak memory {peak} MB");
+}
+
+/// Moves 1,000 files to the real Trash of whoever runs it, and back with an Undo.
+#[test]
+#[ignore = "uses the real Trash; run on a throwaway machine with --ignored"]
+fn a_thousand_trashes_go_and_come_back() {
+    let r = bench(5_000, None, None, 1_000).unwrap();
+    let t = r.trash.expect("asked for");
+    assert_eq!((t.ops, t.done, t.restored), (1_000, 1_000, 1_000), "{t:?}");
 }

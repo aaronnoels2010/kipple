@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Headless harness for tests and benchmarks: generate a tree, scan a folder, benchmark the scan.
+//! Headless harness for tests and benchmarks: generate a tree, scan a folder, benchmark the scan
+//! and the rest of the performance targets.
 //! The binary (`main.rs`) only parses arguments and prints; the work lives here so integration
 //! tests and benchmarks share it.
 
@@ -8,6 +9,8 @@
 pub mod args;
 pub mod bench;
 pub mod bench_more;
+pub mod bench_preview;
+pub mod bench_trash;
 pub mod scan;
 pub mod tree;
 
@@ -42,6 +45,10 @@ pub enum CliError {
     Hash(#[from] HashError),
     #[error(transparent)]
     Detect(#[from] DetectError),
+    #[error(transparent)]
+    Apply(#[from] kipple_engine::executor::ExecutorError),
+    #[error("a preview was refused")]
+    PreviewRefused,
 }
 
 impl CliError {
@@ -58,6 +65,8 @@ impl CliError {
             Self::Enrich(e) => e.code(),
             Self::Hash(e) => e.code(),
             Self::Detect(e) => e.code(),
+            Self::Apply(_) => "cli_apply_failed",
+            Self::PreviewRefused => "cli_preview_refused",
         }
     }
 }
