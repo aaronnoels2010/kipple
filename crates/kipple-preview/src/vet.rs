@@ -90,8 +90,19 @@ pub fn vet(subject: &Subject, protected: &ProtectedPaths, purpose: Purpose) -> R
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
     use kipple_platform::Os;
+
+    /// `path` made absolute on the OS the tests run on: `/loc` has no drive on Windows.
+    fn abs(path: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{}", path.replace('/', "\\")))
+        } else {
+            PathBuf::from(path)
+        }
+    }
 
     fn protected() -> ProtectedPaths {
         // Windows rules: nothing under a Unix temp folder is protected, `..` always is.
@@ -112,7 +123,8 @@ mod tests {
 
     #[test]
     fn a_file_inside_an_enabled_online_location_passes_for_every_purpose() {
-        let s = subject(Path::new("/loc/a.txt"), Path::new("/loc"));
+        let (path, root) = (abs("/loc/a.txt"), abs("/loc"));
+        let s = subject(&path, &root);
         for purpose in [Purpose::Preview, Purpose::Open, Purpose::Reveal] {
             assert_eq!(vet(&s, &protected(), purpose), Ok(()));
         }
@@ -120,9 +132,15 @@ mod tests {
 
     #[test]
     fn each_refusal_has_one_cause() {
-        let root = Path::new("/loc");
+        let root = abs("/loc");
+        let (inside, elsewhere, wandering, own_file) = (
+            abs("/loc/a.txt"),
+            abs("/elsewhere/a.txt"),
+            abs("/loc/../etc/passwd"),
+            abs("/loc/own/index.db"),
+        );
         let p = protected();
-        let mut s = subject(Path::new("/loc/a.txt"), root);
+        let mut s = subject(&inside, &root);
         s.online = false;
         assert_eq!(vet(&s, &p, Purpose::Open), Err(Refusal::Offline));
         s.online = true;
@@ -132,24 +150,25 @@ mod tests {
         s.excluded = true;
         assert_eq!(vet(&s, &p, Purpose::Reveal), Err(Refusal::Excluded));
         s.excluded = false;
-        s.path = Path::new("/elsewhere/a.txt");
+        s.path = &elsewhere;
         assert_eq!(vet(&s, &p, Purpose::Open), Err(Refusal::Outside));
-        s.path = Path::new("/loc/../etc/passwd");
+        s.path = &wandering;
         assert!(vet(&s, &p, Purpose::Open).is_err());
         let own = ProtectedPaths::for_os(
             Os::Windows,
             Path::new("/h"),
             Path::new("C:\\"),
-            &["/loc/own".into()],
+            &[abs("/loc/own")],
         );
-        s.path = Path::new("/loc/own/index.db");
+        s.path = &own_file;
         assert_eq!(vet(&s, &own, Purpose::Reveal), Err(Refusal::Protected));
     }
 
     #[test]
     fn kinds_by_purpose() {
         let p = protected();
-        let mut s = subject(Path::new("/loc/l"), Path::new("/loc"));
+        let (link, root) = (abs("/loc/l"), abs("/loc"));
+        let mut s = subject(&link, &root);
         s.kind = ItemKind::Symlink;
         assert_eq!(vet(&s, &p, Purpose::Open), Err(Refusal::Link));
         assert_eq!(vet(&s, &p, Purpose::Reveal), Ok(()));
