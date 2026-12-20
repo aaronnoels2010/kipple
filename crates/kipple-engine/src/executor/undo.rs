@@ -335,7 +335,8 @@ impl Undoer<'_> {
 /// "after" never shows as earlier, and a margin would skip every file moved that soon after it
 /// was born (a rule on Downloads). Against the journal's time (no ctime, or a made folder) the
 /// file clock may lag by a tick, so a file made within that tick is left to the IDs, as before.
-fn born_after(entry: &DirEntry, step: Timestamp, untouched: bool) -> bool {
+/// The Executor's re-check of a plan's folders uses it too (`check_source_at`).
+pub(super) fn born_after(entry: &DirEntry, step: Timestamp, untouched: bool) -> bool {
     entry
         .created
         .is_some_and(|born| born > step || (born == step && !untouched))

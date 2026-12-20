@@ -406,6 +406,106 @@ fn a_different_file_at_the_same_path_is_not_touched() {
     assert_eq!(rig.text("a.txt"), "one", "still there, not trashed");
 }
 
+/// The real file operations, but the folder at `path` says it was born at `born`: a new folder
+/// that got the old one's ID (Linux reuses inode numbers at once), made to order.
+struct Reborn {
+    path: PathBuf,
+    born: Timestamp,
+}
+
+impl FileOps for Reborn {
+    fn stat(&self, path: &Path) -> io::Result<DirEntry> {
+        let mut entry = NativeFileOps.stat(path)?;
+        if path == self.path {
+            entry.created = Some(self.born);
+        }
+        Ok(entry)
+    }
+    fn rename_no_replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        NativeFileOps.rename_no_replace(from, to)
+    }
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        NativeFileOps.create_dir(path)
+    }
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        NativeFileOps.remove_empty_dir(path)
+    }
+    fn remove_permanently(&self, path: &Path) -> io::Result<()> {
+        NativeFileOps.remove_permanently(path)
+    }
+}
+
+/// Applies `plan` with the folder `photos` born at `born`; its entry's error, if any.
+fn apply_with_photos_born(rig: &mut Rig, plan: &Plan, born: Timestamp) -> Option<ErrorCode> {
+    let files = Reborn {
+        path: rig.path("photos"),
+        born,
+    };
+    let options = Options {
+        files: Some(&files),
+        ..Options::default()
+    };
+    let report = rig
+        .run(plan, &ApplyRequest::manual(), &NoFaults, &options)
+        .expect("applied");
+    rig.entries(report.batch)[0].error
+}
+
+#[test]
+fn a_folder_born_after_its_plan_is_never_moved_renamed_or_trashed() {
+    let mut rig = Rig::new();
+    rig.file("photos/a.jpg", "A");
+    rig.dir("elsewhere");
+    let ops = [
+        rig.mv("photos", "elsewhere/photos"),
+        rig.rename("photos", "pictures"),
+        rig.trash_op("photos"),
+    ];
+    for op in ops {
+        let Some(seen) = op.source().and_then(|s| s.content.changed) else {
+            panic!("the plan saw the folder's ctime");
+        };
+        let plan = rig.plan(vec![op]);
+        let error = apply_with_photos_born(&mut rig, &plan, Timestamp(seen.0 + 1));
+        assert_eq!(error, Some(ErrorCode::IdentityMismatch), "{plan:?}");
+        assert_eq!(rig.text("photos/a.jpg"), "A", "left where it is");
+    }
+}
+
+#[test]
+fn a_folder_born_when_its_plan_saw_it_last_change_is_that_folder() {
+    // A folder nothing changed since it was made has its birth time as its ctime, and a file
+    // put in it later changes its stamps: still the same folder.
+    let mut rig = Rig::new();
+    rig.dir("photos");
+    let op = rig.rename("photos", "pictures");
+    let seen = op.source().and_then(|s| s.content.changed).unwrap();
+    rig.file("photos/a.jpg", "A");
+    let plan = rig.plan(vec![op]);
+    assert_eq!(apply_with_photos_born(&mut rig, &plan, seen), None);
+    assert_eq!(rig.text("pictures/a.jpg"), "A");
+}
+
+#[test]
+fn without_the_ctime_a_folder_born_after_the_plan_was_made_is_another_folder() {
+    let mut rig = Rig::new();
+    rig.dir("photos");
+    let mut op = rig.rename("photos", "pictures");
+    if let kipple_core::plan::Operation::Rename { from, .. } = &mut op {
+        from.content.changed = None;
+    }
+    let mut plan = rig.plan(vec![op]);
+    plan.created_at = Timestamp(5_000);
+    let error = apply_with_photos_born(&mut rig, &plan, Timestamp(5_001));
+    assert_eq!(error, Some(ErrorCode::IdentityMismatch));
+    assert!(rig.path("photos").is_dir());
+    assert_eq!(
+        apply_with_photos_born(&mut rig, &plan, Timestamp(4_999)),
+        None
+    );
+    assert!(rig.path("pictures").is_dir());
+}
+
 #[test]
 fn a_file_that_is_gone_is_not_found() {
     let mut rig = Rig::new();
