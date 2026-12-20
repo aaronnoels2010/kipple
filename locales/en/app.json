@@ -644,7 +644,6 @@
   "cleanup.selectAll": "Select all shown",
   "cleanup.list": "Suggestions",
   "cleanup.none": "Nothing here right now.",
-  "cleanup.select": "Select {name}",
   "cleanup.placeholder": "Online only: Kipple didn't download it, so it couldn't check it. It can't be selected here.",
   "cleanup.neverSuggest": "Never suggest",
   "cleanup.trashed.title": "{count, plural, one {# file} other {# files}} moved to the {trash} ({size})",
@@ -668,5 +667,7 @@
   "cleanup.duplicates.each": "· {size} each",
   "cleanup.duplicates.keep": "Keep",
   "cleanup.duplicates.keepThis": "Keep this one",
-  "cleanup.duplicates.keepThis.name": "Keep {name}"
+  "cleanup.duplicates.keepThis.name": "Keep this one: {name}",
+  "cleanup.list.hint": "Arrow keys move through the suggestions. Enter ticks one, {selectAll} ticks all. K keeps, P never suggests, Delete moves to the {trash}: what is ticked, or else the current one. Space shows the details in a narrow window.",
+  "cleanup.duplicates.hint": "Arrow keys move between the groups and their copies. Space ticks a group. On a copy, K keeps it and P never suggests it."
 }

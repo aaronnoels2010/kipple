@@ -12,7 +12,8 @@ export interface ShortcutHandlers {
   paused: boolean;
 }
 
-function isTyping(target: EventTarget | null): boolean {
+/** Whether a key press belongs to a text field (or a select): screen shortcuts leave it alone. */
+export function isTyping(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.isContentEditable || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement) return true;
   return target instanceof HTMLInputElement && !["checkbox", "radio", "button"].includes(target.type);

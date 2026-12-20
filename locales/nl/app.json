@@ -644,7 +644,6 @@
   "cleanup.selectAll": "Alles hier kiezen",
   "cleanup.list": "Suggesties",
   "cleanup.none": "Hier is nu niets.",
-  "cleanup.select": "{name} kiezen",
   "cleanup.placeholder": "Alleen online: Kipple heeft het niet gedownload en kon het dus niet controleren. Je kunt het hier niet kiezen.",
   "cleanup.neverSuggest": "Nooit meer voorstellen",
   "cleanup.trashed.title": "{count, plural, one {# bestand} other {# bestanden}} naar de {trash} verplaatst ({size})",
@@ -668,5 +667,7 @@
   "cleanup.duplicates.each": "· elk {size}",
   "cleanup.duplicates.keep": "Houden",
   "cleanup.duplicates.keepThis": "Deze houden",
-  "cleanup.duplicates.keepThis.name": "{name} houden"
+  "cleanup.duplicates.keepThis.name": "Deze houden: {name}",
+  "cleanup.list.hint": "Met de pijltjestoetsen ga je door de suggesties. Enter vinkt er een aan, {selectAll} vinkt alles aan. K houdt, P stelt nooit meer voor, Delete verplaatst naar de {trash}: wat aangevinkt is, of anders de huidige. Spatie toont de details in een smal venster.",
+  "cleanup.duplicates.hint": "Met de pijltjestoetsen ga je tussen de groepen en hun kopieën. Spatie vinkt een groep aan. Op een kopie houdt K ze en stelt P ze nooit meer voor."
 }

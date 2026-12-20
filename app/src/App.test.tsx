@@ -18,6 +18,7 @@ const BACKEND: Record<string, unknown> = {
   history_list: { batches: [], next: null },
   recovery_list: [],
   candidates_summary: { detectors: [], count: 0, reclaim_bytes: 0 },
+  candidates_query: { candidates: [], next: null },
   detectors_status: { phase: "idle", done: 0, total: null },
 };
 
