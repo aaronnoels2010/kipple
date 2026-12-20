@@ -11,7 +11,8 @@ import { useFirstScan } from "./ScanStep";
 import { PRIMARY, SECONDARY, StepFrame } from "./StepFrame";
 import { useQuickWins } from "./useQuickWins";
 
-export function QuickWinsStep({ onFinish }: { onFinish: (section: SectionId) => void }) {
+/** `detector`: Cleanup opens on that detector's chip. */
+export function QuickWinsStep({ onFinish }: { onFinish: (section: SectionId, detector?: string) => void }) {
   const intl = useIntl();
   const { items, folders } = useFirstScan();
   const wins = useQuickWins();
@@ -42,11 +43,19 @@ export function QuickWinsStep({ onFinish }: { onFinish: (section: SectionId) => 
         {wins && wins.length > 0 ? (
           <ul className="grid w-full gap-1 rounded-lg border border-border bg-surface p-2 shadow-1">
             {wins.map((win) => (
-              <li key={win.label} className="flex min-h-9 items-center justify-between gap-3 px-2">
-                <FormattedMessage id={win.label} />
-                <span className="font-mono text-xs text-muted tabular-nums">
-                  {formatFiles(intl, win.count)} · {formatBytes(intl, win.bytes)}
-                </span>
+              <li key={win.detector}>
+                <button
+                  type="button"
+                  onClick={() => onFinish("cleanup", win.detector)}
+                  className="flex min-h-9 w-full items-center justify-between gap-3 rounded-md px-2 text-left hover:bg-surface-2"
+                >
+                  <span className="font-medium">
+                    <FormattedMessage id={win.label} />
+                  </span>
+                  <span className="font-mono text-xs text-muted tabular-nums">
+                    {formatFiles(intl, win.count)} · {formatBytes(intl, win.bytes)}
+                  </span>
+                </button>
               </li>
             ))}
           </ul>

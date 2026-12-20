@@ -130,9 +130,27 @@ pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
     (year, month, day)
 }
 
+/// The calendar day (`YYYY-MM-DD`) `at` falls on, `utc_offset_secs` east of UTC: the user's
+/// local day when the caller passes the local zone's offset.
+pub fn local_day(at: Timestamp, utc_offset_secs: i32) -> String {
+    let secs = (at.0.div_euclid(1_000_000_000)).saturating_add(i64::from(utc_offset_secs));
+    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_local_day_follows_the_offset() {
+        // 2026-12-19T23:30:00Z
+        let at = Timestamp::from_secs(days_from_civil(2026, 12, 19) * 86_400 + 23 * 3_600 + 1_800);
+        assert_eq!(local_day(at, 0), "2026-12-19");
+        assert_eq!(local_day(at, 3_600), "2026-12-20", "Brussels in winter");
+        assert_eq!(local_day(at, -8 * 3_600), "2026-12-19");
+        assert_eq!(local_day(Timestamp(-1), 0), "1969-12-31");
+    }
 
     #[test]
     fn system_times_convert_both_sides_of_1970() {

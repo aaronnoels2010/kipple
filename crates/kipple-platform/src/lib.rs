@@ -24,8 +24,8 @@ pub use fsops::{FileOps, NativeFileOps};
 pub use os::{
     BackgroundIo, NativeDirectories, NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed,
     NativePermissions, NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeThumbnails,
-    NativeTrash, NativeVolumes, canonical, never_download_placeholders, open_for_read,
-    path_of_open_file, peak_memory, system_drive,
+    NativeTrash, NativeVolumes, canonical, local_utc_offset_secs, never_download_placeholders,
+    open_for_read, path_of_open_file, peak_memory, system_drive,
 };
 pub use protected::ProtectedPaths;
 #[cfg(any(test, feature = "fakes"))]

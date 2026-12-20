@@ -752,3 +752,21 @@ fn candidate_pages_and_lookups_seek_in_an_index() {
     );
     assert!(plan.contains("item_dir_file_id"), "{plan}");
 }
+
+#[test]
+fn scanned_totals_count_the_files_of_online_locations() {
+    let mut f = Fixture::new();
+    f.add(1, "/d/a", ItemKind::File, 10, 1);
+    f.add(1, "/d/._a", ItemKind::File, 4, 1);
+    f.add(1, "/d/sub", ItemKind::Dir, 0, 1);
+    f.add(2, "/docs/c", ItemKind::File, 30, 1);
+    assert_eq!(f.db.scanned_totals().unwrap(), (2, 40));
+    let mut offline = location(2, "/docs", LocationKind::UserFolder(UserFolder::Documents));
+    offline.online = false;
+    f.db.put_location(&offline).unwrap();
+    assert_eq!(
+        f.db.scanned_totals().unwrap(),
+        (1, 10),
+        "OS metadata and offline left out"
+    );
+}

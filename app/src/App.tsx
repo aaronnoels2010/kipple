@@ -13,6 +13,7 @@ import { useOnboardingStep } from "./features/onboarding/useOnboarding";
 import { RecoveryBanner, SkippedBanner } from "./features/feedback/Banners";
 import { FeedbackProvider } from "./features/feedback/FeedbackProvider";
 import { HistoryScreen } from "./features/history/HistoryScreen";
+import { OverviewScreen } from "./features/overview/OverviewScreen";
 import { RenameScreen } from "./features/rename/RenameScreen";
 import { TidyScreen } from "./features/tidy/TidyScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
@@ -27,6 +28,14 @@ interface Navigation {
   section: SectionId;
   /** Keyboard navigation moves focus to the new page title, so screen readers announce it. */
   focusTitle: boolean;
+  /** Cleanup opens on this detector's chip (from Overview or the quick wins). */
+  detector?: string | null;
+}
+
+/** Where the app opens after onboarding. */
+interface Start {
+  section: SectionId;
+  detector?: string | null;
 }
 
 export default function App() {
@@ -51,16 +60,18 @@ export default function App() {
 function Root() {
   useAppearance();
   const step = useOnboardingStep();
-  const [start, setStart] = useState<SectionId>("overview");
+  const [start, setStart] = useState<Start>({ section: "overview" });
   // Nothing until the settings are read (a moment): no flash of the app before onboarding.
   if (step === undefined) return null;
-  if (step !== null && step !== "done") return <Onboarding step={step} onFinish={setStart} />;
-  return <Shell key={start} start={start} />;
+  if (step !== null && step !== "done") {
+    return <Onboarding step={step} onFinish={(section, detector) => setStart({ section, detector })} />;
+  }
+  return <Shell key={`${start.section}:${start.detector ?? ""}`} start={start} />;
 }
 
-function Shell({ start }: { start: SectionId }) {
+function Shell({ start }: { start: Start }) {
   const { state: browse, update: updateBrowse } = useBrowseState();
-  const [nav, setNav] = useState<Navigation>({ section: start, focusTitle: start !== "overview" });
+  const [nav, setNav] = useState<Navigation>({ ...start, focusTitle: start.section !== "overview" });
   const [helpOpen, setHelpOpen] = useState(false);
   const [renameIds, setRenameIds] = useState<number[]>([]);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -119,11 +130,16 @@ function Shell({ start }: { start: SectionId }) {
           ) : nav.section === "rename" ? (
             <RenameScreen itemIds={renameIds} />
           ) : nav.section === "cleanup" ? (
-            <CleanupScreen />
+            <CleanupScreen initialDetector={nav.detector} />
           ) : nav.section === "tidy" ? (
             <TidyScreen />
           ) : nav.section === "history" ? (
             <HistoryScreen />
+          ) : nav.section === "overview" ? (
+            <OverviewScreen
+              onReview={(detector) => setNav({ section: "cleanup", focusTitle: true, detector })}
+              onHistory={() => goTo("history")}
+            />
           ) : empty ? (
             <div className="grid flex-1 place-content-center">
               <EmptyState

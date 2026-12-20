@@ -69,9 +69,9 @@ const sameCandidate = (a: CandidateView | null, b: CandidateView) => a?.item.id 
  * Delete/⌫ opens the dry run for it. Below 1100 px the preview is an overlay: Space toggles it,
  * Escape closes it and the focus goes back to the list.
  */
-export function CleanupScreen() {
+export function CleanupScreen({ initialDetector = null }: { initialDetector?: string | null }) {
   const intl = useIntl();
-  const [detector, setDetector] = useState<string | null>(null);
+  const [detector, setDetector] = useState<string | null>(initialDetector);
   const [selection, setSelection] = useState<Selection>(new Map());
   const [current, setCurrent] = useState<CandidateView | null>(null);
   const [error, setError] = useState<Coded | null>(null);

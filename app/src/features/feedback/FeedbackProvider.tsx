@@ -80,6 +80,8 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
   const refresh = useCallback(() => {
     void client.invalidateQueries({ queryKey: ["history"] });
     void client.invalidateQueries({ queryKey: ["recovery"] });
+    // Overview's space saved, files tidied and Trash reminder (K-5.9).
+    void client.invalidateQueries({ queryKey: ["stats"] });
   }, [client]);
 
   const applied = useCallback(

@@ -669,5 +669,21 @@
   "cleanup.duplicates.keepThis": "Deze houden",
   "cleanup.duplicates.keepThis.name": "Deze houden: {name}",
   "cleanup.list.hint": "Met de pijltjestoetsen ga je door de suggesties. Enter vinkt er een aan, {selectAll} vinkt alles aan. K houdt, P stelt nooit meer voor, Delete verplaatst naar de {trash}: wat aangevinkt is, of anders de huidige. Spatie toont de details in een smal venster.",
-  "cleanup.duplicates.hint": "Met de pijltjestoetsen ga je tussen de groepen en hun kopieën. Spatie vinkt een groep aan. Op een kopie houdt K ze en stelt P ze nooit meer voor."
+  "cleanup.duplicates.hint": "Met de pijltjestoetsen ga je tussen de groepen en hun kopieën. Spatie vinkt een groep aan. Op een kopie houdt K ze en stelt P ze nooit meer voor.",
+  "overview.greeting": "{part, select, morning {Goedemorgen} afternoon {Goedemiddag} other {Goedenavond}}. Dit is je kipple.",
+  "overview.meter.label": "{size} kipple, van {scanned} gescand",
+  "overview.meter.of": "van {scanned} gescand",
+  "overview.found": "Kipple gevonden in {count, plural, one {# bestand} other {# bestanden}}",
+  "overview.found.body": "Alles gaat naar de {trash}, dus je kunt het ongedaan maken. Er verandert niets voor je het bekeken hebt.",
+  "overview.clean.body": "Kipple heeft {count, plural, one {# bestand} other {# bestanden}} doorzocht en niets gevonden dat weg kan.",
+  "overview.analysing": "Zoekt nog verder…",
+  "overview.review": "Opruiming bekijken",
+  "overview.detectors": "Wat Kipple vond",
+  "overview.saved": "Ruimte vrijgemaakt",
+  "overview.saved.since": "Ruimte vrijgemaakt sinds {date}",
+  "overview.tidied": "{count, plural, one {# bestand} other {# bestanden}} opgeruimd",
+  "overview.trash.title": "{size} staat nu in je {trash}",
+  "overview.trash.unknown": "Wat Kipple opruimde, staat in je {trash}",
+  "overview.trash.body": "De ruimte komt vrij zodra je de {trash} leegmaakt.",
+  "overview.history.all": "Alles bekijken"
 }

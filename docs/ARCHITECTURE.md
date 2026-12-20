@@ -513,6 +513,7 @@ preview.open(item_id) → preview_token | preview.meta(id) | preview.thumbnail(i
 permissions.status | permissions.open_settings(kind)
 settings.get | settings.set | config.export | config.import | data.remove_all
 trash.usage | trash.open
+stats.summary(days) | scanned.totals
 diagnostics.export(include_paths: bool)
 rules.list | rules.save | rules.dry_run | rules.set_enabled | automation.pause      (v1)
 tags.*  | holding.*                                                                 (v1)

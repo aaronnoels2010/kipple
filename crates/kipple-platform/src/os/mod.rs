@@ -35,6 +35,7 @@ mod spotlight;
 mod trash_native;
 #[cfg(unix)]
 mod trashinfo;
+mod zone;
 
 pub use handles::{open_for_read, path_of_open_file};
 pub use io_priority::BackgroundIo;
@@ -65,6 +66,7 @@ pub use windows::{
 };
 #[cfg(windows)]
 pub(crate) use windows::{stat_path, verbatim};
+pub use zone::local_utc_offset_secs;
 
 /// The most memory this process has had resident at once, in bytes: for benchmarks.
 pub fn peak_memory() -> Option<u64> {

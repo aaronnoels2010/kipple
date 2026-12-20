@@ -91,6 +91,7 @@ export function useRecovery() {
       setWorking(false);
       void client.invalidateQueries({ queryKey: ["recovery"] });
       void client.invalidateQueries({ queryKey: ["history"] });
+      void client.invalidateQueries({ queryKey: ["stats"] });
     }
   };
 

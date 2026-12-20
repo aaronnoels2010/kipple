@@ -40,11 +40,18 @@ function WelcomeStep({ next }: StepProps) {
 }
 
 /** The whole onboarding. `onFinish` opens the app on a section once it is done or skipped. */
-export function Onboarding({ step, onFinish }: { step: OnboardingStep; onFinish: (section: SectionId) => void }) {
+export function Onboarding({
+  step,
+  onFinish,
+}: {
+  step: OnboardingStep;
+  /** `detector`: Cleanup opens on that detector's chip. */
+  onFinish: (section: SectionId, detector?: string) => void;
+}) {
   const go = useSetOnboardingStep();
-  const finish = (section: SectionId) => {
+  const finish = (section: SectionId, detector?: string) => {
     go("done");
-    onFinish(section);
+    onFinish(section, detector);
   };
   const next = () => go(ORDER[ORDER.indexOf(step) + 1] ?? "done");
   return (

@@ -54,6 +54,8 @@ pub struct Options<'a> {
     pub volumes: Option<&'a dyn Volumes>,
     /// Asked before each trash.
     pub trash_check: Option<&'a dyn kipple_engine::executor::TrashCheck>,
+    /// The statistics' time zone, instead of the machine's.
+    pub utc_offset_secs: Option<i32>,
 }
 
 pub struct Rig {
@@ -231,6 +233,9 @@ impl Rig {
         .with_trash_check(options.trash_check);
         if let Some(clock) = options.clock {
             executor = executor.with_clock(|| Timestamp(clock.get()));
+        }
+        if let Some(secs) = options.utc_offset_secs {
+            executor = executor.with_utc_offset(secs);
         }
         if let Some(group) = options.group {
             executor = executor.with_group_commit(group);

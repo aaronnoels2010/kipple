@@ -142,6 +142,12 @@ export const commands = {
 	permissionsStatus: () => typedError<PermissionsView, Coded>(__TAURI_INVOKE("permissions_status")),
 	/**  Opens a page of the OS settings, so the user can grant what the guide explains. */
 	permissionsOpenSettings: (pane: SettingsPane) => typedError<null, Coded>(__TAURI_INVOKE("permissions_open_settings", { pane })),
+	/**  Space saved and files tidied: in total, and per day for the last `days` days. */
+	statsSummary: (days: number) => typedError<StatsView, Coded>(__TAURI_INVOKE("stats_summary", { days })),
+	/**  How much the Trash holds now (it can take a while: it adds up the Trash's files). */
+	trashUsage: () => typedError<TrashUsageView, Coded>(__TAURI_INVOKE("trash_usage")),
+	/**  Files and bytes in the enabled, online Locations. */
+	scannedTotals: () => typedError<ScannedView, Coded>(__TAURI_INVOKE("scanned_totals")),
 	historyList: (before: number | null, sources: string[], limit: number) => typedError<HistoryPage, Coded>(__TAURI_INVOKE("history_list", { before, sources, limit })),
 	historyEntries: (batchId: number) => typedError<HistoryEntry[], Coded>(__TAURI_INVOKE("history_entries", { batchId })),
 	/**  Undoes a batch, or the operations of it the user picked (`operations`). */
@@ -301,6 +307,16 @@ export type ConsentChoice = {
 };
 
 export type DateSourceView = "created" | "modified" | "exif_date";
+
+/**  One day's counts. Numbers are `f64`: specta has no 64-bit integers. */
+export type DayStats = {
+	/**  `YYYY-MM-DD`, the user's local day. */
+	day: string,
+	/**  Bytes that went to the Trash (or were deleted for good), minus what Undo put back. */
+	bytes_reclaimed: number | null,
+	/**  Files trashed, moved and renamed: what Kipple tidied. */
+	files_tidied: number | null,
+};
 
 /**  The default user folders Kipple offers (FUNCTIONAL_PLAN §1). */
 export type DefaultFolder = "desktop" | "downloads" | "documents" | "pictures" | "music" | "videos";
@@ -713,6 +729,12 @@ export type ScanView = {
 	failure: string | null,
 };
 
+/**  What the scans found in the enabled, online Locations: the kipple meter's whole. */
+export type ScannedView = {
+	files: number | null,
+	bytes: number | null,
+};
+
 export type ScopeView = "stem" | "extension" | "name";
 
 /**  A page of the OS settings the guide can open. */
@@ -778,6 +800,16 @@ export type SortField = "name" | "size" | "modified" | "last_used";
 export type SortSpec = {
 	field: SortField,
 	descending: boolean,
+};
+
+export type StatsView = {
+	/**  Since the first day anything was counted. */
+	bytes_reclaimed: number | null,
+	files_tidied: number | null,
+	/**  The first counted day (`YYYY-MM-DD`), `None` before anything was done. */
+	since: string | null,
+	/**  The asked-for recent days that have counts, oldest first (the sparkline). */
+	days: DayStats[],
 };
 
 export type StatusFilter = "hidden" | "placeholder" | "offline";
@@ -847,6 +879,12 @@ export type TidySkipView = {
 	count: number,
 	/**  Some of their names. */
 	names: string[],
+};
+
+/**  How much the Trash holds now. `None`: the OS won't say (macOS without Full Disk Access). */
+export type TrashUsageView = {
+	bytes: number | null,
+	items: number | null,
 };
 
 /**  How an Undo or a rollback went. */
