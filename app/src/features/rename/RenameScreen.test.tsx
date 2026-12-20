@@ -69,7 +69,7 @@ function renderWith(ui: React.ReactNode) {
 }
 
 const addStep = (label: string) => {
-  const select = screen.getByRole("combobox", { name: "" });
+  const select = screen.getByRole("combobox", { name: "Add a step…" });
   fireEvent.change(select, { target: { value: label } });
 };
 
