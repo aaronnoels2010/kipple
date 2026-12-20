@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { ItemView } from "../../bindings";
@@ -69,6 +69,26 @@ describe("Browse → Rename", () => {
     expect(input).toHaveValue("a");
     expect(screen.getByText(".txt")).toBeInTheDocument();
     fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByRole("textbox", { name: "New name" })).toBeNull();
+  });
+
+  it("gives the focus back to where F2 was pressed when the bar closes", async () => {
+    renderBrowse();
+    const list = await screen.findByRole("listbox", { name: "Files" });
+    fireEvent.click(await screen.findByText("a.txt"));
+    list.focus();
+    fireEvent.keyDown(list, { key: "F2" });
+    const input = await screen.findByRole("textbox", { name: "New name" });
+    await waitFor(() => expect(input).toHaveFocus());
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(list).toHaveFocus();
+  });
+
+  it("leaves F2 to a field that has the focus", async () => {
+    renderBrowse();
+    fireEvent.click(await screen.findByText("a.txt"));
+    const select = screen.getAllByRole("combobox")[0]!;
+    fireEvent.keyDown(select, { key: "F2" });
     expect(screen.queryByRole("textbox", { name: "New name" })).toBeNull();
   });
 });

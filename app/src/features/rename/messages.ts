@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { planErrorKey } from "../plans/planErrors";
+
 // Locale keys by code. Written out, not built from the code, so the catalog test can see which keys
 // the UI uses (and a code this build doesn't know falls back to a generic message).
 
@@ -59,6 +61,11 @@ export const ISSUE: Record<string, string> = {
   exists_in_folder: "rename.issue.existsInFolder",
   missing_date: "rename.issue.missingDate",
   rename_cycle: "rename.issue.renameCycle",
+  // An Item that can't be acted on now: skipped by the preview, left out of the plan.
+  item_not_found: "plan.error.itemNotFound",
+  item_offline: "plan.error.itemOffline",
+  item_outside_location: "plan.error.itemOutsideLocation",
+  item_missing: "plan.error.itemMissing",
 };
 export const issueKey = (code: string) => ISSUE[code] ?? "rename.issue.unknown";
 
@@ -71,23 +78,28 @@ export const STEP_ERROR: Record<string, string> = {
 };
 export const stepErrorKey = (code: string) => STEP_ERROR[code] ?? "rename.stepError.unknown";
 
+/** The rename commands' own failures, and plan codes a rename words its own way; every other code
+ * is the plan store's (`planErrorKey`). */
 const ERROR: Record<string, string> = {
-  item_not_found: "rename.error.itemNotFound",
-  item_offline: "rename.error.itemOffline",
-  item_missing: "rename.error.itemMissing",
+  rename_failed: "rename.error.unknown",
+  unknown: "rename.error.unknown",
   rename_folder_unreadable: "rename.error.renameFolderUnreadable",
   rename_too_many_items: "rename.error.renameTooManyItems",
-  plan_empty: "rename.error.planEmpty",
   rename_steps_invalid: "rename.error.renameStepsInvalid",
+  rename_preview_stale: "rename.error.previewStale",
+  plan_empty: "rename.error.planEmpty",
   plan_expired: "rename.error.planExpired",
 };
-export const errorKey = (code: string) => ERROR[code] ?? "rename.error.unknown";
+export const errorKey = (code: string) => ERROR[code] ?? planErrorKey(code);
 
 const PRESET_ERROR: Record<string, string> = {
   rename_preset_bad_name: "rename.preset.error.renamePresetBadName",
   rename_preset_name_reserved: "rename.preset.error.renamePresetNameReserved",
   rename_preset_bad_steps: "rename.preset.error.renamePresetBadSteps",
   rename_presets_full: "rename.preset.error.renamePresetsFull",
+  rename_presets_failed: "rename.preset.error.renamePresetsFailed",
+  rename_preset_not_found: "rename.preset.error.renamePresetNotFound",
+  rename_preset_builtin: "rename.preset.error.renamePresetBuiltin",
 };
 export const presetErrorKey = (code: string) => PRESET_ERROR[code] ?? "rename.preset.error.unknown";
 

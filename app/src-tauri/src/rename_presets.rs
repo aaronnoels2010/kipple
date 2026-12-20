@@ -12,7 +12,7 @@ use kipple_core::rename::{MAX_STEPS, Step, check_steps};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use specta::Type;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 use crate::ipc::Coded;
 use crate::own_files::{Access, set_aside, write_atomic};
@@ -23,6 +23,8 @@ const VERSION: u32 = 1;
 const MAX_NAME_CHARS: usize = 64;
 /// The most presets a user can keep.
 const MAX_PRESETS: usize = 200;
+/// The largest presets file read: a bigger one is not one Kipple wrote, and is set aside.
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// The built-in presets: stable IDs the UI turns into words (`rename.preset.<id>`).
 const BUILT_IN: &[&str] = &["holiday_photos"];
 
@@ -70,34 +72,59 @@ fn built_in_views() -> Vec<PresetView> {
     }]
 }
 
-/// The stored entries as raw JSON. A missing file means none; one that isn't a preset file is set
-/// aside.
-fn load_raw(path: &Path) -> std::io::Result<Vec<Value>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+fn empty() -> File {
+    File {
+        version: VERSION,
+        presets: Vec::new(),
+    }
+}
+
+/// The stored file, its entries as raw JSON. A missing file means none; one that isn't a preset
+/// file (not JSON, or over [`MAX_FILE_BYTES`]) is set aside.
+fn load_raw(path: &Path) -> std::io::Result<File> {
+    use std::io::Read;
+    let mut text = String::new();
+    match std::fs::File::open(path) {
+        Ok(file) => file.take(MAX_FILE_BYTES + 1).read_to_string(&mut text)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(empty()),
         Err(e) => return Err(e),
     };
+    if text.len() as u64 > MAX_FILE_BYTES {
+        tracing::warn!("rename presets file too large, set aside");
+        set_aside(path);
+        return Ok(empty());
+    }
     match serde_json::from_str::<File>(&text) {
-        Ok(file) => Ok(file.presets),
+        Ok(file) => Ok(file),
         Err(e) => {
             tracing::warn!(error = %e, "unreadable rename presets file, set aside");
             set_aside(path);
-            Ok(Vec::new())
+            Ok(empty())
         }
     }
 }
 
-fn save_raw(path: &Path, presets: Vec<Value>) -> std::io::Result<()> {
+/// Writes `file` back with at least this version's number: a newer Kipple's stays.
+fn save_raw(path: &Path, file: File) -> std::io::Result<()> {
     let text = serde_json::to_string_pretty(&File {
-        version: VERSION,
-        presets,
+        version: file.version.max(VERSION),
+        presets: file.presets,
     })? + "\n";
     write_atomic(path, text.as_bytes(), Access::Normal)
 }
 
+/// An entry in the shape this version knows (its steps may still not run).
 fn parse(raw: &Value) -> Option<Entry> {
     serde_json::from_value(raw.clone()).ok()
+}
+
+/// An entry this version can read and run; anything else (a newer step, a hand-edited bad regex)
+/// isn't listed, but stays in the file.
+fn usable(raw: &Value) -> Option<Entry> {
+    let entry = parse(raw)?;
+    let core: Vec<Step> = entry.steps.iter().cloned().map(Step::from).collect();
+    let usable = !core.is_empty() && core.len() <= MAX_STEPS && check_steps(&core).is_empty();
+    usable.then_some(entry)
 }
 
 fn io_failed(error: &std::io::Error) -> Coded {
@@ -134,8 +161,10 @@ impl Presets {
         all.extend(
             load_raw(&self.path)
                 .map_err(|e| io_failed(&e))?
+                .presets
                 .iter()
-                .filter_map(parse)
+                .filter_map(usable)
+                .take(MAX_PRESETS)
                 .map(|entry| PresetView {
                     id: entry.name.clone(),
                     builtin: false,
@@ -163,7 +192,8 @@ impl Presets {
             return Err(Coded::new("rename_preset_bad_steps"));
         }
         let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut raw = load_raw(&self.path).map_err(|e| io_failed(&e))?;
+        let mut file = load_raw(&self.path).map_err(|e| io_failed(&e))?;
+        let raw = &mut file.presets;
         let entry = Entry {
             name: name.into(),
             steps,
@@ -178,7 +208,7 @@ impl Presets {
             None if raw.len() >= MAX_PRESETS => return Err(Coded::new("rename_presets_full")),
             None => raw.push(value),
         }
-        save_raw(&self.path, raw).map_err(|e| io_failed(&e))?;
+        save_raw(&self.path, file).map_err(|e| io_failed(&e))?;
         Ok(PresetView {
             id: entry.name.clone(),
             builtin: false,
@@ -192,38 +222,53 @@ impl Presets {
             return Err(Coded::new("rename_preset_builtin"));
         }
         let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut raw = load_raw(&self.path).map_err(|e| io_failed(&e))?;
-        let before = raw.len();
-        raw.retain(|v| !parse(v).is_some_and(|e| e.name == id));
-        if raw.len() == before {
+        let mut file = load_raw(&self.path).map_err(|e| io_failed(&e))?;
+        let before = file.presets.len();
+        file.presets
+            .retain(|v| !parse(v).is_some_and(|e| e.name == id));
+        if file.presets.len() == before {
             return Err(Coded::new("rename_preset_not_found"));
         }
-        save_raw(&self.path, raw).map_err(|e| io_failed(&e))
+        save_raw(&self.path, file).map_err(|e| io_failed(&e))
     }
+}
+
+/// Runs `work` on a blocking thread: it reads and writes the file under a lock, which must not
+/// hold up the async runtime.
+async fn off_runtime<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&Presets) -> Result<T, Coded> + Send + 'static,
+) -> Result<T, Coded> {
+    tauri::async_runtime::spawn_blocking(move || work(&app.state::<Presets>()))
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "rename presets task failed");
+            Coded::new("rename_presets_failed")
+        })?
 }
 
 /// The built-in presets, then the user's, in the order they were saved.
 #[tauri::command]
 #[specta::specta]
-pub async fn rename_presets_list(presets: State<'_, Presets>) -> Result<Vec<PresetView>, Coded> {
-    presets.list()
+pub async fn rename_presets_list(app: AppHandle) -> Result<Vec<PresetView>, Coded> {
+    off_runtime(app, Presets::list).await
 }
 
 /// Saves `steps` under `name` (replacing a preset of that name).
 #[tauri::command]
 #[specta::specta]
 pub async fn rename_presets_save(
-    presets: State<'_, Presets>,
+    app: AppHandle,
     name: String,
     steps: Vec<StepView>,
 ) -> Result<PresetView, Coded> {
-    presets.save(&name, steps)
+    off_runtime(app, move |presets| presets.save(&name, steps)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn rename_presets_delete(presets: State<'_, Presets>, id: String) -> Result<(), Coded> {
-    presets.delete(&id)
+pub async fn rename_presets_delete(app: AppHandle, id: String) -> Result<(), Coded> {
+    off_runtime(app, move |presets| presets.delete(&id)).await
 }
 
 #[cfg(test)]
@@ -322,6 +367,50 @@ mod tests {
         assert_eq!(file["presets"][1]["name"], "Mine");
         // Listing shows only what this version understands.
         assert_eq!(presets.list().unwrap().len(), 2);
+    }
+
+    #[allow(clippy::disallowed_methods)] // test fixture
+    fn write_file(presets: &Presets, text: &str) {
+        std::fs::create_dir_all(presets.path.parent().unwrap()).unwrap();
+        std::fs::write(&presets.path, text).unwrap();
+    }
+
+    #[test]
+    fn a_newer_version_number_is_kept_on_save() {
+        let (_dir, presets) = presets();
+        write_file(&presets, r#"{"version":9,"presets":[]}"#);
+        presets.save("Mine", steps()).unwrap();
+        let file: Value =
+            serde_json::from_str(&std::fs::read_to_string(&presets.path).unwrap()).unwrap();
+        assert_eq!(file["version"], 9);
+    }
+
+    #[test]
+    fn a_hand_edited_file_lists_only_valid_entries_up_to_the_cap() {
+        let (_dir, presets) = presets();
+        let bad = json!({"name": "Bad", "steps": [{"type": "replace", "find": "(", "with": "", "regex": true}]});
+        let good = |i: usize| json!({"name": format!("p{i}"), "steps": [{"type": "trim"}]});
+        let mut entries = vec![bad];
+        entries.extend((0..MAX_PRESETS + 5).map(good));
+        write_file(
+            &presets,
+            &json!({"version": 1, "presets": entries}).to_string(),
+        );
+        let all = presets.list().unwrap();
+        assert_eq!(all.len(), 1 + MAX_PRESETS);
+        assert!(all.iter().all(|p| p.name.as_deref() != Some("Bad")));
+    }
+
+    #[test]
+    fn a_file_over_a_mebibyte_is_set_aside() {
+        let (_dir, presets) = presets();
+        let padding = "x".repeat(MAX_FILE_BYTES as usize);
+        write_file(
+            &presets,
+            &json!({"version": 1, "presets": [], "pad": padding}).to_string(),
+        );
+        assert_eq!(presets.list().unwrap().len(), 1);
+        assert!(presets.path.with_extension("json.bad").exists());
     }
 
     #[test]

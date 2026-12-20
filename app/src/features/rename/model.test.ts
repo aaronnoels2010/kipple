@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 
+import { splitName } from "./InlineRename";
 import { diffParts, move, newStep, STEP_TYPES } from "./model";
 
 describe("move", () => {
@@ -36,5 +37,27 @@ describe("diffParts", () => {
 describe("newStep", () => {
   it("makes a step of the asked type for every menu entry", () => {
     for (const type of STEP_TYPES) expect(newStep(type).type).toBe(type);
+  });
+});
+
+describe("splitName", () => {
+  // The same cases as `the_extension_rule_the_inline_rename_mirrors` in kipple-core's rename tests:
+  // keep the two in step.
+  it("splits where the engine does", () => {
+    const cases: [string, string, string][] = [
+      ["photo.jpg", "file", "photo"],
+      ["a.tar.gz", "file", "a.tar"],
+      [".bashrc", "file", ".bashrc"],
+      ["a.", "file", "a."],
+      ["noext", "file", "noext"],
+      ["l.txt", "symlink", "l"],
+      ["v1.2", "dir", "v1.2"],
+      ["App.app", "bundle", "App.app"],
+    ];
+    for (const [name, kind, stem] of cases) {
+      const parts = splitName({ name, kind });
+      expect(parts.stem, name).toBe(stem);
+      expect(parts.stem + parts.ext, name).toBe(name);
+    }
   });
 });

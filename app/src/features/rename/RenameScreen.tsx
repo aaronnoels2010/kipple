@@ -43,7 +43,8 @@ export function RenameScreen({ itemIds }: { itemIds: number[] }) {
   const stepErrors = new Map(data?.step_errors.map((e) => [e.index, e.code]));
   const apply = data?.apply_count ?? 0;
   const skip = data?.skip_count ?? 0;
-  const canApply = apply > 0 && stepErrors.size === 0 && !plans.busy;
+  // Only a preview of these very steps, fetched since the last apply, may be applied.
+  const canApply = preview.current && apply > 0 && stepErrors.size === 0 && !plans.busy;
   const previewError = preview.error instanceof BackendError ? preview.error.code : preview.error ? "unknown" : undefined;
   const errorCode = plans.error ?? previewError;
 
@@ -122,7 +123,7 @@ export function RenameScreen({ itemIds }: { itemIds: number[] }) {
         <button
           type="button"
           disabled={!canApply}
-          onClick={() => void plans.rename(itemIds, steps)}
+          onClick={() => void plans.rename(itemIds, steps, apply)}
           className="inline-flex h-[34px] items-center rounded-md bg-yolk px-4 font-semibold text-on-yolk shadow-1 hover:bg-yolk-hover disabled:opacity-50"
         >
           <FormattedMessage id={plans.busy ? "rename.applying" : "rename.apply"} />

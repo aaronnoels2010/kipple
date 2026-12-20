@@ -299,6 +299,32 @@ fn dates_use_the_offset_and_a_missing_one_blocks_the_row() {
     assert!(!rows[1].applies());
 }
 
+/// The inline rename (K-6.5) edits the stem in the UI and shows the extension it keeps; its
+/// `splitName` (app/src/features/rename) has the same cases: keep the two in step.
+#[test]
+fn the_extension_rule_the_inline_rename_mirrors() {
+    let cases = [
+        ("photo.jpg", ItemKind::File, "S.jpg"),
+        ("a.tar.gz", ItemKind::File, "S.gz"),
+        (".bashrc", ItemKind::File, "S"),
+        ("a.", ItemKind::File, "S"),
+        ("noext", ItemKind::File, "S"),
+        ("l.txt", ItemKind::Symlink, "S.txt"),
+        ("v1.2", ItemKind::Dir, "S"),
+        ("App.app", ItemKind::Bundle, "S"),
+    ];
+    let set = Step::Set {
+        text: "S".into(),
+        scope: Scope::Stem,
+    };
+    for (name, kind, new_name) in cases {
+        let item = RenameItem { kind, ..item(name) };
+        let context = context(NameRules::Linux, true, &[name]);
+        let rows = rename(&[item], std::slice::from_ref(&set), &context).rows;
+        assert_eq!(rows[0].new_name, new_name, "{name}");
+    }
+}
+
 #[test]
 fn set_replaces_one_part_and_keeps_the_rest() {
     let set = |text: &str, scope| Step::Set {

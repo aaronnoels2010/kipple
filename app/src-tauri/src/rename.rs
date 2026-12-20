@@ -4,10 +4,10 @@
 //! definitions, never a path (ADR-0007); the Rust engine is the single implementation, so the
 //! preview and the plan (`plans.rename`, K-4.4) always agree. Nothing here changes a file.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use kipple_core::item::ItemId;
+use kipple_core::item::{Item, ItemId};
 use kipple_core::location::Location;
 use kipple_core::names::NameProblem;
 use kipple_core::plan::{PlanKind, Source};
@@ -15,6 +15,7 @@ use kipple_core::rename::{
     CaseStyle, DateSource, NormaliseMode, Position, RenameIssue, RenameRow, Scope, Step,
 };
 use kipple_core::rename::{RenameOutcome, operations};
+use kipple_core::time::Timestamp;
 use kipple_engine::rename::{Error, Ports, PreviewItem, preview};
 use kipple_platform::{NativeDirectories, NativeVolumes, Os};
 use serde::{Deserialize, Serialize};
@@ -22,7 +23,7 @@ use specta::Type;
 use tauri::{AppHandle, Manager};
 
 use crate::ipc::{Coded, Param};
-use crate::item_access::checked_items;
+use crate::item_access::looked_up_items;
 use crate::items::{Browse, parse_meta, taken_at};
 use crate::locations::LocationsState;
 use crate::plans::{PlanView, PlansState, SkippedItem};
@@ -362,47 +363,131 @@ fn unique(item_ids: &[u32]) -> Result<Vec<u32>, Coded> {
         .collect())
 }
 
+/// One Item of a batch: ready to rename, or refused (offline, gone…) with the code of why.
+enum Member {
+    Ready {
+        item: Item,
+        taken: Option<Timestamp>,
+    },
+    Refused {
+        name: String,
+        why: Coded,
+    },
+}
+
+/// The Items the preview and the plan both work on, so the two always agree: the IDs without
+/// repeats, each checked like every plan's Items (`item_access`), with their EXIF dates when a
+/// step wants them. One index query per 500 IDs for each, not one per Item.
+fn batch(
+    browse: &Browse,
+    locations: &[Location],
+    item_ids: &[u32],
+    steps: &[Step],
+) -> Result<Vec<(u32, Member)>, Coded> {
+    let ids = unique(item_ids)?;
+    let looked_up = looked_up_items(browse, locations, &ids)?;
+    let taken = if wants_exif(steps) {
+        let ready: Vec<ItemId> = looked_up
+            .iter()
+            .filter(|(_, _, checked)| checked.is_ok())
+            .map(|&(id, _, _)| ItemId(i64::from(id)))
+            .collect();
+        browse
+            .with(|db| db.items_meta_by_ids(&ready))?
+            .into_iter()
+            .filter_map(|(id, meta)| Some((id, taken_at(&parse_meta(Some(&meta)))?)))
+            .collect()
+    } else {
+        HashMap::new()
+    };
+    Ok(looked_up
+        .into_iter()
+        .map(|(id, item, checked)| {
+            let member = match (checked, item) {
+                (Ok(()), Some(item)) => Member::Ready {
+                    taken: taken.get(&ItemId(i64::from(id))).copied(),
+                    item,
+                },
+                (checked, item) => Member::Refused {
+                    name: item
+                        .and_then(|i| {
+                            Some(i.identity.path.file_name()?.to_string_lossy().into_owned())
+                        })
+                        .unwrap_or_default(),
+                    why: checked
+                        .err()
+                        .unwrap_or_else(|| Coded::new("item_not_found")),
+                },
+            };
+            (id, member)
+        })
+        .collect())
+}
+
+/// The engine's preview of the Items of `batch` that are ready, in order.
+fn outcome(
+    batch: &[(u32, Member)],
+    steps: &[Step],
+    utc_offset_minutes: i32,
+) -> Result<RenameOutcome, Coded> {
+    let previews: Vec<PreviewItem> = batch
+        .iter()
+        .filter_map(|(_, member)| match member {
+            Member::Ready { item, taken } => Some(PreviewItem {
+                path: item.identity.path.clone(),
+                kind: item.kind,
+                created: item.created,
+                modified: Some(item.content.modified),
+                taken: *taken,
+            }),
+            Member::Refused { .. } => None,
+        })
+        .collect();
+    native_preview(&previews, steps, utc_offset_minutes)
+}
+
 fn run(
     browse: &Browse,
+    locations: &[Location],
     item_ids: &[u32],
     steps: &[Step],
     utc_offset_minutes: i32,
 ) -> Result<RenamePreview, Coded> {
-    let ids = unique(item_ids)?;
-    let wants_exif = wants_exif(steps);
-    let items = browse.with(|db| {
-        ids.iter()
-            .map(|&id| db.item_detail(ItemId(i64::from(id))))
-            .collect::<Result<Vec<_>, _>>()
-    })?;
-    let mut previews = Vec::with_capacity(items.len());
-    for detail in items {
-        let detail = detail.ok_or_else(|| Coded::new("item_not_found"))?;
-        previews.push(PreviewItem {
-            path: PathBuf::from(&detail.item.path),
-            kind: detail.item.kind,
-            created: detail.item.created,
-            modified: Some(detail.item.modified),
-            taken: wants_exif
-                .then(|| taken_at(&parse_meta(detail.meta_json.as_deref())))
-                .flatten(),
-        });
-    }
-    let outcome = native_preview(&previews, steps, utc_offset_minutes)?;
+    let batch = batch(browse, locations, item_ids, steps)?;
+    let outcome = outcome(&batch, steps, utc_offset_minutes)?;
+    let mut engine_rows = outcome.rows.into_iter();
     let mut apply_count = 0u32;
     let mut skip_count = 0u32;
-    let rows = ids
-        .iter()
-        .zip(outcome.rows)
-        .map(|(&id, row)| {
-            match (row.changed(), row.applies()) {
-                (true, true) => apply_count += 1,
-                (true, false) => skip_count += 1,
-                _ => {}
+    let mut rows = Vec::with_capacity(batch.len());
+    for (id, member) in batch {
+        let row = match member {
+            Member::Ready { .. } => {
+                // The engine answers one row per Item it was given.
+                let row = engine_rows
+                    .next()
+                    .ok_or_else(|| Coded::new("rename_failed"))?;
+                match (row.changed(), row.applies()) {
+                    (true, true) => apply_count += 1,
+                    (true, false) => skip_count += 1,
+                    _ => {}
+                }
+                row_view(id, row)
             }
-            row_view(id, row)
-        })
-        .collect();
+            // An Item that can't be acted on now is a skipped row, as the plan leaves it out.
+            Member::Refused { name, why } => {
+                skip_count += 1;
+                RenameRowView {
+                    item_id: id,
+                    old_name: name.clone(),
+                    new_name: name,
+                    changed: false,
+                    case_only: false,
+                    issues: vec![why],
+                }
+            }
+        };
+        rows.push(row);
+    }
     Ok(RenamePreview {
         rows,
         step_errors: outcome
@@ -418,8 +503,8 @@ fn run(
     })
 }
 
-/// The plan of a batch rename (K-6.2): the same preview, then the rows that apply as Rename
-/// operations in run order. An Item that can't be acted on (offline, gone) is left out and
+/// The plan of a batch rename (K-6.2): the same batch and preview, then the rows that apply as
+/// Rename operations in run order. An Item that can't be acted on (offline, gone) is left out and
 /// reported in `skipped`; the Validator and Executor re-check everything at apply time.
 fn plan(
     browse: &Browse,
@@ -429,44 +514,25 @@ fn plan(
     steps: &[Step],
     utc_offset_minutes: i32,
 ) -> Result<PlanView, Coded> {
-    let ids = unique(item_ids)?;
-    let wants_exif = wants_exif(steps);
-    let mut skipped = Vec::new();
-    let mut previews = Vec::new();
-    let mut sources = Vec::new();
-    for (id, checked) in checked_items(browse, locations, &ids)? {
-        let item = match checked {
-            Ok(item) => item,
-            Err(e) => {
-                skipped.push(SkippedItem {
-                    item_id: id,
-                    code: e.code,
-                });
-                continue;
-            }
-        };
-        let taken = if wants_exif {
-            let detail = browse.with(|db| db.item_detail(ItemId(i64::from(id))))?;
-            detail.and_then(|d| taken_at(&parse_meta(d.meta_json.as_deref())))
-        } else {
-            None
-        };
-        previews.push(PreviewItem {
-            path: item.identity.path.clone(),
-            kind: item.kind,
-            created: item.created,
-            modified: Some(item.content.modified),
-            taken,
-        });
-        sources.push(Source {
-            identity: item.identity,
-            kind: item.kind,
-            content: item.content,
-        });
-    }
-    let outcome = native_preview(&previews, steps, utc_offset_minutes)?;
+    let batch = batch(browse, locations, item_ids, steps)?;
+    let outcome = outcome(&batch, steps, utc_offset_minutes)?;
     if !outcome.step_errors.is_empty() {
         return Err(Coded::new("rename_steps_invalid"));
+    }
+    let mut skipped = Vec::new();
+    let mut sources = Vec::new();
+    for (id, member) in batch {
+        match member {
+            Member::Ready { item, .. } => sources.push(Source {
+                identity: item.identity,
+                kind: item.kind,
+                content: item.content,
+            }),
+            Member::Refused { why, .. } => skipped.push(SkippedItem {
+                item_id: id,
+                code: why.code,
+            }),
+        }
     }
     let operations = operations(&sources, &outcome.rows);
     if operations.is_empty() {
@@ -487,8 +553,10 @@ pub async fn rename_preview(
 ) -> Result<RenamePreview, Coded> {
     let steps: Vec<Step> = steps.into_iter().map(Step::from).collect();
     tauri::async_runtime::spawn_blocking(move || {
+        let locations = app.state::<LocationsState>().locations();
         run(
             &app.state::<Browse>(),
+            &locations,
             &item_ids,
             &steps,
             utc_offset_minutes,
@@ -543,52 +611,74 @@ mod tests {
 
     use super::*;
 
-    #[allow(clippy::disallowed_methods)] // test fixture
-    /// A real folder holding `names`, all of them indexed. `extra` are files that exist in the
-    /// folder but aren't in the index.
-    fn setup(names: &[&str], extra: &[&str]) -> (tempfile::TempDir, Browse, Vec<u32>) {
-        let dir = tempfile::tempdir().unwrap();
-        let root = kipple_platform::canonical(dir.path()).unwrap();
-        let folder = root.join("files");
-        std::fs::create_dir(&folder).unwrap();
-        for name in names.iter().chain(extra) {
-            std::fs::write(folder.join(name), b"x").unwrap();
-        }
-        let index = root.join("index.db");
-        let mut db = IndexDb::open(&index).unwrap();
-        db.put_location(&Location {
-            id: LocationId(1),
-            path: folder.clone(),
+    fn location(id: i64, path: PathBuf, online: bool) -> Location {
+        Location {
+            id: LocationId(id),
+            path,
             kind: LocationKind::UserFolder(UserFolder::Downloads),
             enabled: true,
             volume: VolumeId("v".into()),
-            online: true,
+            online,
             last_seen_online: None,
             caps: VolumeCaps {
                 trash: TrashSupport::Yes,
-                case_sensitive: false,
+                case_sensitive: true,
                 stable_file_ids: true,
                 storage: StorageKind::Ssd,
             },
             in_sync_root: false,
-        })
-        .unwrap();
-        let items: Vec<_> = names
+        }
+    }
+
+    #[allow(clippy::disallowed_methods)] // test fixture
+    /// Real files, all of them indexed: `names` in `files` (Location 1, online), `offline` in
+    /// `away` (Location 2, offline). `extra` are files in `files` that aren't in the index. The
+    /// IDs are those of `names`, then `offline`.
+    fn setup_with(
+        names: &[&str],
+        extra: &[&str],
+        offline: &[&str],
+    ) -> (tempfile::TempDir, Browse, Vec<u32>, Vec<Location>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = kipple_platform::canonical(dir.path()).unwrap();
+        let folder = root.join("files");
+        let away = root.join("away");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::create_dir(&away).unwrap();
+        for name in names.iter().chain(extra) {
+            std::fs::write(folder.join(name), b"x").unwrap();
+        }
+        for name in offline {
+            std::fs::write(away.join(name), b"x").unwrap();
+        }
+        let locations = vec![
+            location(1, folder.clone(), true),
+            location(2, away.clone(), false),
+        ];
+        let index = root.join("index.db");
+        let mut db = IndexDb::open(&index).unwrap();
+        for l in &locations {
+            db.put_location(l).unwrap();
+        }
+        let entries = names
             .iter()
-            .map(|name| {
+            .map(|n| (1, &folder, n))
+            .chain(offline.iter().map(|n| (2, &away, n)));
+        let items: Vec<_> = entries
+            .map(|(location, parent, name)| {
                 use kipple_platform::FileOps;
                 let stat = kipple_platform::NativeFileOps
-                    .stat(&folder.join(name))
+                    .stat(&parent.join(name))
                     .unwrap();
                 Item {
                     id: None,
-                    location: LocationId(1),
+                    location: LocationId(location),
                     kind: ItemKind::File,
                     category: TypeCategory::of(ItemKind::File, name, false),
                     identity: Identity {
                         volume: VolumeId("v".into()),
                         file: stat.file_id,
-                        path: folder.join(name),
+                        path: parent.join(name),
                     },
                     content: ContentStamp {
                         size: stat.size,
@@ -606,7 +696,14 @@ mod tests {
             .collect();
         let ids = db.upsert_items(&items, Timestamp(1)).unwrap();
         let ids = ids.iter().map(|id| id.0 as u32).collect();
-        (dir, Browse::new(index), ids)
+        (dir, Browse::new(index), ids, locations)
+    }
+
+    fn setup(
+        names: &[&str],
+        extra: &[&str],
+    ) -> (tempfile::TempDir, Browse, Vec<u32>, Vec<Location>) {
+        setup_with(names, extra, &[])
     }
 
     fn prefix(text: &str) -> Step {
@@ -615,9 +712,9 @@ mod tests {
 
     #[test]
     fn rows_come_back_in_the_order_of_the_ids_with_counts() {
-        let (_dir, browse, ids) = setup(&["a.txt", "b.txt"], &["x_b.txt"]);
+        let (_dir, browse, ids, locations) = setup(&["a.txt", "b.txt"], &["x_b.txt"]);
         let reversed = [ids[1], ids[0]];
-        let preview = run(&browse, &reversed, &[prefix("x_")], 0).unwrap();
+        let preview = run(&browse, &locations, &reversed, &[prefix("x_")], 0).unwrap();
         let names: Vec<_> = preview.rows.iter().map(|r| r.old_name.as_str()).collect();
         assert_eq!(names, ["b.txt", "a.txt"]);
         assert_eq!(preview.rows[0].item_id, ids[1]);
@@ -633,18 +730,16 @@ mod tests {
     }
 
     #[test]
-    fn a_repeated_id_is_one_row_and_an_unknown_one_an_error() {
-        let (_dir, browse, ids) = setup(&["a.txt"], &[]);
-        let preview = run(&browse, &[ids[0], ids[0]], &[prefix("x_")], 0).unwrap();
+    fn a_repeated_id_is_one_row() {
+        let (_dir, browse, ids, locations) = setup(&["a.txt"], &[]);
+        let preview = run(&browse, &locations, &[ids[0], ids[0]], &[prefix("x_")], 0).unwrap();
         assert_eq!(preview.rows.len(), 1);
         assert!(preview.rows[0].issues.is_empty());
-        let error = run(&browse, &[ids[0], 9_999], &[prefix("x_")], 0).unwrap_err();
-        assert_eq!(error.code, "item_not_found");
     }
 
     #[test]
     fn invalid_names_carry_their_parameters_and_bad_steps_their_index() {
-        let (_dir, browse, ids) = setup(&["a.txt"], &[]);
+        let (_dir, browse, ids, locations) = setup(&["a.txt"], &[]);
         let slash = Step::Replace {
             find: "a".into(),
             with: "b/c".into(),
@@ -652,7 +747,7 @@ mod tests {
             match_case: false,
             scope: Scope::Stem,
         };
-        let preview = run(&browse, &ids, &[slash], 0).unwrap();
+        let preview = run(&browse, &locations, &ids, &[slash], 0).unwrap();
         let issue = &preview.rows[0].issues[0];
         assert_eq!(issue.code, "illegal_char");
         assert_eq!(issue.params["char"], Param::Text("/".into()));
@@ -665,7 +760,7 @@ mod tests {
             match_case: false,
             scope: Scope::Stem,
         };
-        let preview = run(&browse, &ids, &[prefix("p"), bad], 0).unwrap();
+        let preview = run(&browse, &locations, &ids, &[prefix("p"), bad], 0).unwrap();
         assert_eq!(
             preview.step_errors,
             [StepErrorView {
@@ -678,7 +773,7 @@ mod tests {
 
     #[test]
     fn dates_use_the_offset_the_ui_sends() {
-        let (_dir, browse, ids) = setup(&["a.txt"], &[]);
+        let (_dir, browse, ids, locations) = setup(&["a.txt"], &[]);
         let date = Step::Date {
             source: DateSource::Modified,
             format: "%H:%M".into(),
@@ -687,13 +782,60 @@ mod tests {
         };
         // The clock time of the file's mtime, as `HH:MM-a.txt`, in minutes since midnight.
         let minutes = |offset: i32| {
-            let preview = run(&browse, &ids, std::slice::from_ref(&date), offset).unwrap();
+            let preview = run(
+                &browse,
+                &locations,
+                &ids,
+                std::slice::from_ref(&date),
+                offset,
+            )
+            .unwrap();
             let name = &preview.rows[0].new_name;
             let (h, m) = name[..5].split_once(':').unwrap();
             h.parse::<i32>().unwrap() * 60 + m.parse::<i32>().unwrap()
         };
         assert_eq!((minutes(0) + 330).rem_euclid(1440), minutes(330));
         assert_eq!((minutes(0) - 90).rem_euclid(1440), minutes(-90));
+    }
+
+    #[test]
+    fn exif_dates_come_from_the_index_for_the_whole_batch() {
+        use kipple_core::enrichment::{Enrichment, MediaMeta};
+        let (dir, browse, ids, locations) = setup(&["a.txt", "b.txt"], &[]);
+        let index = kipple_platform::canonical(dir.path())
+            .unwrap()
+            .join("index.db");
+        let mut db = IndexDb::open(&index).unwrap();
+        let a = db
+            .items_by_ids(&[ItemId(i64::from(ids[0]))])
+            .unwrap()
+            .remove(0);
+        let enrichment = Enrichment {
+            item: ItemId(i64::from(ids[0])),
+            file: a.identity.file,
+            content: a.content,
+            is_placeholder: false,
+            mime: None,
+            category: TypeCategory::Images,
+            is_screenshot: false,
+            origin_url: None,
+            last_used: None,
+            media: MediaMeta {
+                // 2021-01-01T00:00:00Z
+                taken_at: Some(Timestamp::from_secs(1_609_459_200)),
+                ..Default::default()
+            },
+        };
+        assert_eq!(db.apply_enrichment(&[enrichment], Timestamp(2)).unwrap(), 1);
+        let date = Step::Date {
+            source: DateSource::ExifDate,
+            format: "%Y".into(),
+            position: Position::Start,
+            separator: "_".into(),
+        };
+        let preview = run(&browse, &locations, &ids, &[date], 0).unwrap();
+        assert_eq!(preview.rows[0].new_name, "2021_a.txt");
+        assert_eq!(preview.rows[1].issues[0].code, "missing_date");
     }
 
     /// Every shape core accepts must reach the engine: step JSON written for core parses as a
@@ -722,16 +864,18 @@ mod tests {
 
     #[test]
     fn oversized_requests_get_a_code_before_any_work() {
-        let (_dir, browse, ids) = setup(&["a.txt"], &[]);
+        let (_dir, browse, ids, locations) = setup(&["a.txt"], &[]);
         let many: Vec<u32> = (0..=MAX_ITEMS as u32).collect();
         assert_eq!(
-            run(&browse, &many, &[prefix("x")], 0).unwrap_err().code,
+            run(&browse, &locations, &many, &[prefix("x")], 0)
+                .unwrap_err()
+                .code,
             "rename_too_many_items"
         );
         let big = Step::Prefix {
             text: "x".repeat(2000),
         };
-        let preview = run(&browse, &ids, &[big], 0).unwrap();
+        let preview = run(&browse, &locations, &ids, &[big], 0).unwrap();
         assert_eq!(preview.step_errors[0].code, "step_too_large");
         assert_eq!(preview.rows[0].new_name, "a.txt");
     }
@@ -754,30 +898,13 @@ mod tests {
         ));
     }
 
-    fn plans_for(dir: &tempfile::TempDir) -> (PlansState, Vec<Location>) {
+    fn plans_for(dir: &tempfile::TempDir) -> PlansState {
         use kipple_platform::fake::{FakePlaceholders, FakeSyncRoots, FakeVolumes};
         use kipple_platform::{FakeTrash, NativeFileOps, ProtectedPaths};
         use std::sync::Arc;
         let base = kipple_platform::canonical(dir.path()).unwrap();
-        let root = base.join("files");
-        let caps = VolumeCaps {
-            trash: TrashSupport::Yes,
-            case_sensitive: true,
-            stable_file_ids: true,
-            storage: StorageKind::Ssd,
-        };
-        let location = Location {
-            id: LocationId(1),
-            path: root.clone(),
-            kind: LocationKind::UserFolder(UserFolder::Downloads),
-            enabled: true,
-            volume: VolumeId("v".into()),
-            online: true,
-            last_seen_online: None,
-            caps,
-            in_sync_root: false,
-        };
-        let volumes = Arc::new(FakeVolumes::single("v", root, caps));
+        let caps = location(1, PathBuf::new(), true).caps;
+        let volumes = Arc::new(FakeVolumes::single("v", base.join("files"), caps));
         let machine = crate::plans::Machine {
             os: Os::current(),
             protected: ProtectedPaths::for_os(Os::Linux, &base, std::path::Path::new("/"), &[]),
@@ -791,16 +918,62 @@ mod tests {
                 Os::current(),
             )),
         };
-        (
-            PlansState::new(base.join("state.db"), machine),
-            vec![location],
-        )
+        PlansState::new(base.join("state.db"), machine)
+    }
+
+    /// One Item offline, one gone from disk and one unknown ID: the preview shows them as skipped
+    /// rows, the plan leaves the same ones out, and a counter numbers the rest alike in both.
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test fixture
+    fn the_preview_and_the_plan_see_the_same_items() {
+        let (dir, browse, ids, locations) =
+            setup_with(&["a.txt", "b.txt", "c.txt"], &[], &["d.txt"]);
+        std::fs::remove_file(dir.path().join("files/b.txt")).unwrap();
+        let plans = plans_for(&dir);
+        let batch = [ids[0], ids[3], 9_999, ids[1], ids[2]];
+        let counter = Step::Sequence {
+            start: 1,
+            by: 1,
+            digits: 2,
+            position: Position::Start,
+            separator: "_".into(),
+        };
+        let steps = std::slice::from_ref(&counter);
+        let preview = run(&browse, &locations, &batch, steps, 0).unwrap();
+        let rows: Vec<_> = preview
+            .rows
+            .iter()
+            .map(|r| {
+                let codes: Vec<_> = r.issues.iter().map(|c| c.code.as_str()).collect();
+                (r.item_id, r.old_name.as_str(), r.new_name.as_str(), codes)
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (ids[0], "a.txt", "01_a.txt", vec![]),
+                (ids[3], "d.txt", "d.txt", vec!["item_offline"]),
+                (9_999, "", "", vec!["item_not_found"]),
+                (ids[1], "b.txt", "b.txt", vec!["item_missing"]),
+                (ids[2], "c.txt", "02_c.txt", vec![]),
+            ]
+        );
+        assert_eq!((preview.apply_count, preview.skip_count), (2, 3));
+
+        let view = plan(&browse, &plans, &locations, &batch, steps, 0).unwrap();
+        let names: Vec<_> = view
+            .operations
+            .iter()
+            .map(|o| (o.name.as_str(), o.new_name.as_deref().unwrap()))
+            .collect();
+        assert_eq!(names, [("a.txt", "01_a.txt"), ("c.txt", "02_c.txt")]);
+        assert_eq!(view.operations.len(), preview.apply_count as usize);
     }
 
     #[test]
     fn a_rename_plan_has_the_rows_that_apply_in_run_order_and_applying_it_renames() {
-        let (dir, browse, ids) = setup(&["a.txt", "b.txt", "c.txt"], &["x_c.txt"]);
-        let (plans, locations) = plans_for(&dir);
+        let (dir, browse, ids, locations) = setup(&["a.txt", "b.txt", "c.txt"], &["x_c.txt"]);
+        let plans = plans_for(&dir);
         // `x_c.txt` is in the folder already: `c.txt` is skipped, the others go.
         let view = plan(&browse, &plans, &locations, &ids, &[prefix("x_")], 0).unwrap();
         assert_eq!(view.kind, "rename");
@@ -828,8 +1001,8 @@ mod tests {
 
     #[test]
     fn a_rename_plan_is_refused_for_a_bad_step_or_when_nothing_would_change() {
-        let (dir, browse, ids) = setup(&["a.txt"], &[]);
-        let (plans, locations) = plans_for(&dir);
+        let (dir, browse, ids, locations) = setup(&["a.txt"], &[]);
+        let plans = plans_for(&dir);
         let bad = Step::Replace {
             find: "(".into(),
             with: String::new(),

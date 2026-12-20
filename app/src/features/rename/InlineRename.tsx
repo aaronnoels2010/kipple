@@ -9,7 +9,8 @@ import { usePlans } from "./usePlans";
 import { useRenamePreview } from "./useRenamePreview";
 
 /** Where the extension starts, like the engine: after the last dot, unless the dot is first or last.
- * Folders and bundles have none. */
+ * Folders and bundles have none. Pinned to the engine's rule by the same cases on both sides
+ * (`the_extension_rule_the_inline_rename_mirrors` in kipple-core, `splitName` in model.test.ts). */
 export function splitName(item: Pick<ItemView, "name" | "kind">): { stem: string; ext: string } {
   const dot = item.name.lastIndexOf(".");
   if ((item.kind !== "file" && item.kind !== "symlink") || dot <= 0 || dot === item.name.length - 1) {
@@ -33,22 +34,27 @@ export function InlineRename({ item, onClose }: { item: ItemView; onClose: () =>
   const row = preview.data?.rows[0];
   const issues = row?.issues ?? [];
   const changed = text !== stem;
-  const valid = changed && row?.changed === true && issues.length === 0 && !plans.busy;
+  // The row must be the engine's check of this very text: the preview keeps the last answer
+  // on screen while the next one loads.
+  const checked = row !== undefined && row.new_name.normalize("NFC") === (text + ext).normalize("NFC");
+  const valid = changed && checked && row.changed && issues.length === 0 && !plans.busy;
+  const report = plans.report;
+  const succeeded = report !== undefined && (report.done ?? 0) > 0 && !report.failed;
 
   useEffect(() => {
     input.current?.focus();
     input.current?.select();
   }, []);
   useEffect(() => {
-    if (plans.report) onClose();
-  }, [plans.report, onClose]);
+    if (succeeded) onClose();
+  }, [succeeded, onClose]);
 
   return (
     <form
       aria-label={intl.formatMessage({ id: "rename.inline.label" })}
       onSubmit={(e) => {
         e.preventDefault();
-        if (valid) void plans.rename([item.id], steps);
+        if (valid) void plans.rename([item.id], steps, 1);
       }}
       onKeyDown={(e) => {
         if (e.key === "Escape") {
@@ -79,6 +85,11 @@ export function InlineRename({ item, onClose }: { item: ItemView; onClose: () =>
       {changed && issues.length > 0 && (
         <p role="alert" className="basis-full text-[13px] text-comb">
           {issues.map(issueText).join(" ")}
+        </p>
+      )}
+      {report && !succeeded && (
+        <p role="alert" className="basis-full text-[13px] text-comb">
+          <FormattedMessage id="rename.done" values={{ done: report.done ?? 0, failed: report.failed ?? 0, skipped: report.skipped ?? 0 }} />
         </p>
       )}
       {plans.error && (
