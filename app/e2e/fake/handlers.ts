@@ -68,8 +68,8 @@ export function makeHandlers(world: World): Handlers {
     return result;
   }
 
-  function applyPlan(planId: string, resolution: string | null, deletePermanently: number | null) {
-    const { report } = world.apply(planId, { resolution, deletePermanently });
+  function applyPlan(planId: string, resolution: string | null, deletePermanently: number | null, insteadOfTrash = false) {
+    const { report } = world.apply(planId, { resolution, deletePermanently, insteadOfTrash });
     void events.batchProgress.emit({
       batch_id: report.batch_id,
       ops_done: report.ops_total,
@@ -169,7 +169,7 @@ export function makeHandlers(world: World): Handlers {
       return null;
     },
     plansApply: (planId, resolutions, consent) =>
-      applyPlan(planId, resolutions.find((r) => r.operation === null)?.resolution ?? null, consent?.delete_permanently ?? null),
+      applyPlan(planId, resolutions.find((r) => r.operation === null)?.resolution ?? null, consent?.delete_permanently ?? null, consent?.instead_of_trash),
 
     renamePresetsList: () => [],
     renamePresetsSave: (name, steps) => ({ id: name, builtin: false, name, steps }),
@@ -331,11 +331,46 @@ export function makeHandlers(world: World): Handlers {
       return { files: files.length, bytes: files.reduce((sum, i) => sum + i.size, 0) };
     },
     storageLevel: (at) => storageLevel(world, at),
+    storageBiggest: (at) => {
+      storageLevel(world, at);
+      return world.items
+        .filter((i) => i.kind === "file" && !i.placeholder && i.size > 0 && (at.kind !== "location" || i.locationId === at.id))
+        .sort((a, b) => b.size - a.size)
+        .map((i) => ({
+          folder: i.dir.split("/").at(-1) || "Home",
+          entry: { location_id: i.locationId, item_id: i.id, name: i.name, kind: "file", category: categoryOf(i), bytes: i.size, files: 1 },
+        }));
+    },
     storageDisks: () => {
       const shown = world.locations.filter((l) => l.enabled && l.online);
       return shown.length ? [{ location_ids: shown.map((l) => l.id), total: 500_000_000_000, free: 120_000_000_000 }] : [];
     },
-    trashUsage: () => ({ bytes: world.trash.reduce((sum, i) => sum + i.size, 0), items: world.trash.length }),
+    appsList: () => [
+      { id: "game", name: "Old Game", version: "2.1", bytes: null, measurable: true, last_used: Date.now() - 400 * 86_400_000, can_reveal: true },
+      { id: "video", name: "Video Studio", version: "11.0", bytes: null, measurable: true, last_used: Date.now() - 86_400_000, can_reveal: true },
+      { id: "notes", name: "Notes", version: null, bytes: 48_000_000, measurable: false, last_used: null, can_reveal: false },
+    ],
+    appsSizes: () => [
+      { id: "game", bytes: 3_400_000_000 },
+      { id: "video", bytes: 6_200_000_000 },
+    ],
+    appsActivity: () => ({
+      memory_total: 16_000_000_000,
+      memory_used: 15_000_000_000,
+      cpu: 34,
+      apps: [
+        { name: "Browser", memory: 4_200_000_000, cpu: 6, processes: 23 },
+        { name: "Video Studio", memory: 2_100_000_000, cpu: 21, processes: 3 },
+      ],
+    }),
+    appsStartup: () => [
+      { id: "sync", name: "Cloud Sync", enabled: true, everyone: false },
+      { id: "updater", name: "Updater", enabled: false, everyone: true },
+    ],
+    appsReveal: () => null,
+    appsOpenSettings: () => null,
+    trashOpen: () => null,
+    trashUsage: () => ({ bytes: world.trash.reduce((sum, i) => sum + i.size, 0), items: world.trash.length, only_kipple: false }),
     detectorsRun: () => {
       void events.detectorsProgress.emit({ phase: "detecting", done: 0, total: DETECTORS.length });
       setTimeout(detected, world.scanTickMs);
@@ -393,7 +428,11 @@ function query(
   page: Parameters<Commands["itemsQuery"]>[2],
 ) {
   const statuses = filter.statuses ?? [];
+  // As in the index: what is directly in the folder.
+  const folder = filter.folder == null ? undefined : world.item(filter.folder);
+  const inside = folder && [folder.dir, folder.name].filter(Boolean).join("/");
   let views: ItemView[] = items
+    .filter((i) => filter.folder == null || (i.locationId === folder?.locationId && i.dir === inside))
     .map((i) => world.itemView(i))
     .filter((v) => !filter.locations?.length || filter.locations.includes(v.location_id))
     .filter((v) => !filter.categories?.length || filter.categories.includes(v.category))

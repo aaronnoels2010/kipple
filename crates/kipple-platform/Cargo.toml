@@ -16,6 +16,8 @@ fakes = []
 kipple-core = { path = "../kipple-core" }
 # A trash location is stored as JSON in state.db (the journal's undo info).
 serde = { version = "=1.0.230", features = ["derive"] }
+# Memory and processor use per process (the Apps screen, ADR-0009), on all three systems. MIT.
+sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 thiserror = "=2.0.21"
 
 [target.'cfg(unix)'.dependencies]

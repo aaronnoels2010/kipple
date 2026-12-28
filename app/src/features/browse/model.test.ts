@@ -1,15 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
 
-import { buildFilter, INITIAL_STATE, isFiltered, iconFor, nextSort } from "./model";
+import { applyChange, buildFilter, INITIAL_STATE, isFiltered, iconFor, nextSort, openFolder, shownFolder } from "./model";
 
 const NOW = 1_700_000_000_000;
 const DAY = 86_400_000;
+
+describe("folders", () => {
+  const films = { id: 5, name: "Films", location_id: 2 };
+
+  it("go one deeper, and a new Location starts over", () => {
+    let state = applyChange({ ...INITIAL_STATE, location: 2 }, openFolder({ ...INITIAL_STATE, location: 2 }, films));
+    state = applyChange(state, openFolder(state, { ...films, id: 6, name: "Old" }));
+    expect(state.folders.map((f) => f.id)).toEqual([5, 6]);
+    expect(buildFilter(state, NOW)).toMatchObject({ locations: [2], folder: 6 });
+    expect(applyChange(state, { location: 2 }).folders).toEqual([]);
+  });
+
+  it("a search looks past the folder, and one it finds is a new start in its own Location", () => {
+    const state = { ...INITIAL_STATE, location: 1, folders: [{ id: 9, name: "Else" }], search: "fil" };
+    expect(shownFolder(state)).toBeUndefined();
+    expect(buildFilter(state, NOW).folder).toBeNull();
+    expect(applyChange(state, openFolder(state, films))).toMatchObject({ search: "", location: 2, folders: [{ id: 5, name: "Films" }] });
+  });
+});
 
 describe("buildFilter", () => {
   it("sends nothing to filter by when nothing is chosen", () => {
     expect(buildFilter(INITIAL_STATE, NOW)).toEqual({
       locations: [],
+      folder: null,
       categories: [],
       min_size: null,
       max_size: null,
@@ -31,6 +51,7 @@ describe("buildFilter", () => {
     };
     expect(buildFilter(state, NOW)).toEqual({
       locations: [7],
+      folder: null,
       categories: ["images"],
       min_size: 1_000_000,
       max_size: 100_000_000,

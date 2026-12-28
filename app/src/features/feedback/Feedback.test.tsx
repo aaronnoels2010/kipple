@@ -17,7 +17,7 @@ const PARTIAL: BatchReportView = {
   batch_id: 5,
   status: "partial",
   ops_total: 4,
-  done: 1,
+  done: 1, deleted: 0,
   skipped: 3,
   failed: 0,
   unknown: 0,

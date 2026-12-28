@@ -149,6 +149,16 @@ impl ProtectedPaths {
     /// Trash folder, or it lies inside a bundle or a repository's internals. A relative path or
     /// one with `..` is always protected: it could point anywhere.
     pub fn is_protected(&self, path: &Path) -> bool {
+        // Every component but the last is a folder: one that's opaque means `path` is inside it.
+        self.is_off_limits(path)
+            || names_in(path)
+                .split_last()
+                .is_some_and(|(_, folders)| folders.iter().any(|n| self.is_opaque_dir(n)))
+    }
+
+    /// [`Self::is_protected`] without the insides of bundles and repositories: what must stay
+    /// even when a whole folder goes. An app or a repository may go as a whole, not in part.
+    pub fn is_off_limits(&self, path: &Path) -> bool {
         if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
             return true;
         }
@@ -156,31 +166,18 @@ impl ProtectedPaths {
         if !self.exceptions.iter().any(within) && self.roots.iter().any(within) {
             return true;
         }
-        let names: Vec<&str> = path
-            .components()
-            .filter_map(|c| match c {
-                Component::Normal(name) => name.to_str(),
-                _ => None,
-            })
-            .collect();
+        let names = names_in(path);
         if names.iter().any(|n| self.is_system_folder(n)) {
             return true;
         }
         // Windows keeps the user's registry hive (NTUSER.DAT and its logs) in the home folder.
-        if self.os == Os::Windows
+        self.os == Os::Windows
             && path.parent().is_some_and(|dir| {
                 is_within(dir, &self.home, false) && is_within(&self.home, dir, false)
             })
             && names
                 .last()
                 .is_some_and(|n| n.to_ascii_lowercase().starts_with("ntuser.dat"))
-        {
-            return true;
-        }
-        // Every component but the last is a folder: one that's opaque means `path` is inside it.
-        names
-            .split_last()
-            .is_some_and(|(_, folders)| folders.iter().any(|n| self.is_opaque_dir(n)))
     }
 
     fn is_system_folder(&self, name: &str) -> bool {
@@ -202,6 +199,16 @@ impl ProtectedPaths {
             || (self.os == Os::MacOs
                 && extension_of(name).is_some_and(|ext| MACOS_BUNDLES.contains(&ext.as_str())))
     }
+}
+
+/// The plain names in a path, outermost first.
+fn names_in(path: &Path) -> Vec<&str> {
+    path.components()
+        .filter_map(|c| match c {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]

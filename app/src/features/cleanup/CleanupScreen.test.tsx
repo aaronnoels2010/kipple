@@ -60,7 +60,7 @@ const report: BatchReportView = {
   batch_id: 1,
   status: "completed",
   ops_total: 2,
-  done: 2,
+  done: 2, deleted: 0,
   skipped: 0,
   failed: 0,
   unknown: 0,

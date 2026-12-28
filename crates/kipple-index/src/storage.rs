@@ -40,6 +40,13 @@ pub struct StorageEntry {
     pub files: u64,
 }
 
+/// One of the biggest files, and the name of the folder it is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BigFile {
+    pub folder: String,
+    pub entry: StorageEntry,
+}
+
 /// How much one type takes at this level and below.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StorageShare {
@@ -101,13 +108,77 @@ impl IndexDb {
     /// The level `at`, with at most `limit` entries. `None` when that Location or folder isn't
     /// in the index any more, or is switched off or offline.
     pub fn storage_level(&self, at: StorageAt, limit: usize) -> Result<Option<StorageLevel>> {
-        let found = match at {
-            StorageAt::All => return self.storage_of_locations(limit).map(Some),
+        if at == StorageAt::All {
+            return self.storage_of_locations(limit).map(Some);
+        }
+        let Some((location, dir)) = self.storage_folder(at)? else {
+            return Ok(None);
+        };
+        self.storage_inside(location, &dir, limit).map(Some)
+    }
+
+    /// The biggest files at any depth in `at`, biggest first, each with the name of the folder
+    /// it is in. `None` as for [`IndexDb::storage_level`].
+    pub fn storage_biggest(&self, at: StorageAt, limit: usize) -> Result<Option<Vec<BigFile>>> {
+        let folder = match at {
+            StorageAt::All => None,
+            _ => match self.storage_folder(at)? {
+                Some((id, dir)) => Some((id.0, inside(&path_bytes::decode(&dir)))),
+                None => return Ok(None),
+            },
+        };
+        // Everywhere: walk the sizes from the top and stop, instead of sorting every file. In one
+        // folder there may be few files among many bigger ones: there its paths are the way in.
+        let (hint, within) = match folder {
+            Some(_) => ("", "location_id = ?2 AND path >= ?3 AND path < ?4"),
+            None => (
+                "INDEXED BY item_size",
+                "location_id IN (SELECT id FROM location WHERE enabled = 1 AND online = 1)",
+            ),
+        };
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT id, location_id, name, kind, type_category, size, parent_path FROM item {hint} \
+             WHERE {FILES} AND is_placeholder = 0 AND size > 0 AND {within} \
+             ORDER BY size DESC, id LIMIT ?1"
+        ))?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mut rows = match folder {
+            Some((id, (from, to))) => stmt.query(params![limit, id, from, to])?,
+            None => stmt.query([limit])?,
+        };
+        let mut files = Vec::new();
+        while let Some(r) = rows.next()? {
+            let parent = path_bytes::decode(&r.get::<_, Vec<u8>>(6)?);
+            let kind: String = r.get(3)?;
+            files.push(BigFile {
+                folder: parent
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                entry: StorageEntry {
+                    location: LocationId(r.get(1)?),
+                    item: Some(ItemId(r.get(0)?)),
+                    name: r.get(2)?,
+                    kind: ItemKind::from_code(&kind).unwrap_or(ItemKind::File),
+                    category: TypeCategory::from_code(&r.get::<_, String>(4)?)
+                        .unwrap_or(TypeCategory::Other),
+                    bytes: unsigned(r.get(5)?),
+                    files: 1,
+                },
+            });
+        }
+        Ok(Some(files))
+    }
+
+    /// The Location and path of a level that is one folder; `None` when it isn't there.
+    fn storage_folder(&self, at: StorageAt) -> Result<Option<(LocationId, Vec<u8>)>> {
+        match at {
+            StorageAt::All => Ok(None),
             StorageAt::Location(id) => {
                 let sql = format!("SELECT path FROM location WHERE id = ?1 AND {SHOWN}");
                 self.conn
                     .query_row(&sql, [id.0], |r| Ok((id, r.get(0)?)))
-                    .optional()?
+                    .optional()
             }
             StorageAt::Dir(id) => {
                 let sql = format!(
@@ -116,13 +187,9 @@ impl IndexDb {
                 );
                 self.conn
                     .query_row(&sql, [id.0], |r| Ok((LocationId(r.get(0)?), r.get(1)?)))
-                    .optional()?
+                    .optional()
             }
-        };
-        let Some((location, dir)): Option<(LocationId, Vec<u8>)> = found else {
-            return Ok(None);
-        };
-        self.storage_inside(location, &dir, limit).map(Some)
+        }
     }
 
     fn storage_of_locations(&self, limit: usize) -> Result<StorageLevel> {
@@ -428,6 +495,37 @@ mod tests {
         // A file isn't a level.
         let file = StorageAt::Dir(level.entries[0].item.unwrap());
         assert_eq!(db.storage_level(file, 10).unwrap(), None);
+    }
+
+    #[test]
+    fn the_biggest_files_come_from_any_depth() {
+        let db = db();
+        let names = |at, limit| -> Vec<(String, String)> {
+            let files = db.storage_biggest(at, limit).unwrap().unwrap();
+            files
+                .into_iter()
+                .map(|f| (f.entry.name, f.folder))
+                .collect()
+        };
+        let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        assert_eq!(
+            names(StorageAt::All, 3),
+            [
+                pair("b.pdf", "b"),
+                pair("trip.mp4", "movies"),
+                pair("zoë.pdf", "a")
+            ]
+        );
+        // Not the online-only film, not the `.DS_Store`, not the empty file, not a neighbour.
+        let top = db.storage_level(StorageAt::Location(LocationId(1)), 10);
+        let movies = top.unwrap().unwrap().entries[0].item.unwrap();
+        assert_eq!(
+            names(StorageAt::Dir(movies), 10),
+            [pair("trip.mp4", "movies"), pair("old.mp4", "2020")]
+        );
+        assert_eq!(names(StorageAt::Location(LocationId(1)), 10).len(), 4);
+        let gone = StorageAt::Location(LocationId(9));
+        assert_eq!(db.storage_biggest(gone, 10).unwrap(), None);
     }
 
     #[test]

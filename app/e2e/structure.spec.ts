@@ -6,7 +6,7 @@ import type { Page } from "@playwright/test";
 
 import { expect, goTo, openApp, test, toast } from "./support/app";
 
-const SECTIONS = ["Overview", "Browse", "Cleanup", "Storage", "Rename", "Tidy", "History", "Settings"];
+const SECTIONS = ["Overview", "Browse", "Cleanup", "Storage", "Apps", "Rename", "Tidy", "History", "Settings"];
 
 /** The heading levels in document order. */
 const levels = (page: Page) =>

@@ -293,7 +293,7 @@ export class World {
    */
   apply(
     planId: string,
-    choices: { resolution?: string | null; deletePermanently?: number | null; stopAfter?: number } = {},
+    choices: { resolution?: string | null; deletePermanently?: number | null; insteadOfTrash?: boolean; stopAfter?: number } = {},
   ): { batch: Batch; report: BatchReportView } {
     const plan = this.openPlan(planId);
     this.plans.delete(planId);
@@ -310,7 +310,7 @@ export class World {
         (code) => !(code === "conflict" && choices.resolution && choices.resolution !== "skip") && !(code === "no_trash_on_volume" && permanent),
       );
       if (codes.length > 0) return this.settle(entry, "skipped", codes[0] === "no_trash_on_volume" ? "no_trash_on_volume" : codes[0]!);
-      this.run(entry, choices.resolution ?? null, permanent && blocking(op.index).includes("no_trash_on_volume"));
+      this.run(entry, choices.resolution ?? null, choices.insteadOfTrash || (permanent && blocking(op.index).includes("no_trash_on_volume")));
     });
     this.count(batch, choices.stopAfter === undefined ? undefined : "interrupted");
     return { batch, report: this.report(batch) };
@@ -472,6 +472,7 @@ export class World {
       status: v.status,
       ops_total: v.op_count,
       done: v.done,
+      deleted: batch.entries.filter((e) => e.permanent && e.view.status === "done").length,
       skipped: v.skipped,
       failed: v.failed,
       unknown: 0,

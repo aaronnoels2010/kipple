@@ -221,7 +221,7 @@ A rule pipeline with a **live before → after preview table** and conflict high
 |---|---|
 | File browser with list, grid and column views, plus sorting and filtering | MVP |
 | Instant search by name in **all folders** (or only the one chosen in the sidebar), with filters for type, size, date range, category and tag | MVP |
-| **Storage map**: free space per disk, a treemap of the space per folder, a list of the biggest entries (open, show in its folder, move to the Trash) and the space per type. Built before v0.1.0 | MVP |
+| **Storage map**: free space per disk and how much of the rest is in your folders, a treemap of the space per folder, a list of the biggest entries (open, show in its folder, move to the Trash) and the space per type. Built before v0.1.0 | MVP |
 | **Smart folders / saved searches**, e.g. "PDFs from last month" | v1 |
 | Desktop clutter score + weekly trend ("Downloads grew by 2.1 GB this week") | v1 |
 | **"Space saved" counter**: "You've reclaimed 14 GB and tidied 3,210 files since you started" | v1 |
@@ -279,11 +279,11 @@ A rule pipeline with a **live before → after preview table** and conflict high
 | Feature | What the user gets | Priority |
 |---|---|---|
 | **Disk space & forecast** | Free space per drive (built, with the storage map in §7), the folders that grow fastest, and "full in about 6 weeks" once there is enough history | v1 |
-| **App storage** | Space per installed app: the app, its data and its caches. Read-only, except the two rows below | v1 |
+| **App storage** | Space per installed app and its last use where the system knows it (built before v0.1.0: the Apps screen, app folders only); its data and caches follow. Read-only, except the two rows below | v1 |
 | **App leftovers** | Data of apps that are no longer installed, as cleanup candidates with a confidence level | v1 |
 | **App caches** | Caches of apps that aren't running and that the app rebuilds, as opt-in candidates from a tested list of known apps | v1 |
-| **Startup apps** | What starts with the computer, with a button to the system's own settings screen | v1 |
-| **Heavy apps** | Which apps use the most memory and processor time now, grouped per app. Kipple never stops a process | v1 |
+| **Startup apps** | What starts with the computer, with a button to the system's own settings screen (built before v0.1.0) | MVP |
+| **Heavy apps** | Which apps use the most memory and processor time now, grouped per app (built before v0.1.0, on the Apps screen). Kipple never stops a process | MVP |
 
 - Everything that removes files goes through the same review, Trash, journal and undo as other cleanup (§3).
 - Measuring must not slow the computer down: apps are only sampled while the screen is open, and the memory target in §0 still holds.

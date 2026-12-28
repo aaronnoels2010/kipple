@@ -34,9 +34,12 @@ pub trait FileOps: Send + Sync {
     fn create_dir(&self, path: &Path) -> io::Result<()>;
     /// Removes a folder if it is empty; fails (and changes nothing) if it is not.
     fn remove_empty_dir(&self, path: &Path) -> io::Result<()>;
-    /// Deletes for good, without the Trash. Only for the user's explicit, per-batch consent
-    /// when the volume has no Trash (ADR-0002 §5). A folder only if it is empty.
-    fn remove_permanently(&self, path: &Path) -> io::Result<()>;
+    /// Deletes for good, without the Trash; a folder with everything in it. Only for the user's
+    /// explicit, per-batch consent (ADR-0002 §5). Never follows a link, and refuses a folder
+    /// that is another drive or has one mounted in it, or that holds something `keep` names
+    /// (`PermissionDenied`). It looks at everything before it removes anything; a removal that
+    /// fails halfway keeps what is left.
+    fn remove_permanently(&self, path: &Path, keep: &dyn Fn(&Path) -> bool) -> io::Result<()>;
     /// Makes the changes to the entries of the folder `dir` durable (a rename, create or remove
     /// is a change to a folder, and the file system may hold it in memory for a while). The
     /// Executor calls it for the folders an operation changed, before the operation counts as
@@ -82,17 +85,60 @@ impl FileOps for NativeFileOps {
         }
     }
 
-    fn remove_permanently(&self, path: &Path) -> io::Result<()> {
-        // Doesn't follow a link: removing one removes the link, not what it points to. A folder
-        // goes only if it is empty: what the user reviewed was the folder as it was then, and a
-        // recursive delete would also take what was put in it since (and what the plan never
-        // listed). A folder with files is a Trash or an explicit per-file plan, never this.
-        if std::fs::symlink_metadata(path)?.is_dir() {
-            std::fs::remove_dir(path)
+    fn remove_permanently(&self, path: &Path, keep: &dyn Fn(&Path) -> bool) -> io::Result<()> {
+        // Doesn't follow a link: removing one removes the link, not what it points to.
+        let meta = std::fs::symlink_metadata(path)?;
+        if meta.is_dir() {
+            // The volume of the folder it is in: a mounted drive's own root is refused, too.
+            let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            check_tree(path, volume_of(&std::fs::metadata(parent)?), keep)?;
+            std::fs::remove_dir_all(path)
         } else {
             std::fs::remove_file(path)
         }
     }
+}
+
+/// The device a file is on. Windows mounts are reparse points, which neither `check_tree` nor
+/// `remove_dir_all` enters, so there is nothing to compare there.
+#[cfg(unix)]
+fn volume_of(meta: &std::fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::dev(meta)
+}
+
+#[cfg(windows)]
+fn volume_of(_: &std::fs::Metadata) -> u64 {
+    0
+}
+
+/// An error if `dir` or a folder in it is on another volume, if it holds something to `keep`, or
+/// if a folder can't be read to know. Doesn't follow links.
+fn check_tree(dir: &Path, volume: u64, keep: &dyn Fn(&Path) -> bool) -> io::Result<()> {
+    if volume_of(&std::fs::symlink_metadata(dir)?) != volume {
+        return Err(io::ErrorKind::CrossesDevices.into());
+    }
+    // A bind mount has the device of the folder it shows: only the mount table tells.
+    #[cfg(target_os = "linux")]
+    if crate::os::has_mount(&std::fs::canonicalize(dir)?)? {
+        return Err(io::ErrorKind::CrossesDevices.into());
+    }
+    let mut pending = vec![dir.to_owned()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if keep(&path) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            if entry.file_type()?.is_dir() {
+                if volume_of(&entry.metadata()?) != volume {
+                    return Err(io::ErrorKind::CrossesDevices.into());
+                }
+                pending.push(path);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

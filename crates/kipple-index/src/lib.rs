@@ -34,4 +34,4 @@ pub use schema::SCHEMA_VERSION;
 pub use state::{Migration, STATE_SCHEMA_VERSION, StateDb, StateError, backup_path};
 pub use state_schema::MIGRATIONS;
 pub use stats::{DailyStat, StatDelta, StatTotals};
-pub use storage::{StorageAt, StorageDisk, StorageEntry, StorageLevel, StorageShare};
+pub use storage::{BigFile, StorageAt, StorageDisk, StorageEntry, StorageLevel, StorageShare};

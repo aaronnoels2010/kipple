@@ -19,8 +19,8 @@ type ToastState =
 
 export interface Feedback {
   /** After a batch ran (apply, Resume, Retry): the toast with Undo, and the skipped-files
-   * banner when something was left out. `source` is the plan kind (`cleanup`, `rename`…);
-   * `folder` the name of where a move went. */
+   * banner when something was left out. What was deleted for good is said apart, without Undo.
+   * `source` is the plan kind (`cleanup`, `rename`…), `folder` the name of where a move went. */
   applied: (report: BatchReportView, source: string, folder?: string) => void;
   /** Undoes a batch, or some of its operations, and says how it went. */
   undo: (batchId: number, operations?: number[]) => Promise<UndoReportView | undefined>;
@@ -59,6 +59,9 @@ export const useFeedback = () => useContext(FeedbackContext);
 /** How long a toast stays when the pointer and focus are elsewhere. */
 export const TOAST_MS = 8000;
 
+/** What a batch did that Undo can take back: not what it deleted for good. */
+const undoable = (r: BatchReportView) => (r.done ?? 0) - (r.deleted ?? 0);
+
 const leftOut = (r: BatchReportView) => (r.skipped ?? 0) + (r.failed ?? 0) + (r.unknown ?? 0);
 
 function isTyping(target: EventTarget | null): boolean {
@@ -86,7 +89,7 @@ export function FeedbackProvider({ children }: { children: ReactNode }) {
 
   const applied = useCallback(
     (report: BatchReportView, source: string, folder = "") => {
-      if (report.batch_id !== null) last.current = report.batch_id;
+      if (report.batch_id !== null) last.current = undoable(report) > 0 ? report.batch_id : null;
       setToast({ kind: "applied", report, source, folder });
       setSkipped(leftOut(report) > 0 ? report : null);
       refresh();
@@ -227,7 +230,11 @@ function Toast({
       <>
         <CircleCheck size={18} strokeWidth={1.9} aria-hidden="true" className="shrink-0 text-inverse-ok" />
         <span>
-          <FormattedMessage id="toast.applied" values={{ source, folder, count: report.done ?? 0, trash: trashName(intl, currentOs()) }} />
+          {!!report.deleted && <FormattedMessage id="toast.deleted" values={{ count: report.deleted }} />}
+          {!!report.deleted && undoable(report) > 0 && " "}
+          {(!report.deleted || undoable(report) > 0) && (
+            <FormattedMessage id="toast.applied" values={{ source, folder, count: undoable(report), trash: trashName(intl, currentOs()) }} />
+          )}
           {left > 0 && (
             <>
               {" "}
@@ -235,7 +242,7 @@ function Toast({
             </>
           )}
         </span>
-        {(report.done ?? 0) > 0 && report.batch_id !== null && (
+        {undoable(report) > 0 && report.batch_id !== null && (
           <ToastButton disabled={feedback.busy} onClick={() => void feedback.undo(report.batch_id!).then(() => undefined)}>
             <FormattedMessage id="toast.undo" />
           </ToastButton>

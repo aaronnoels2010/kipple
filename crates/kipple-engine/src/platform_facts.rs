@@ -183,6 +183,10 @@ impl Facts for PlatformFacts<'_> {
         self.ports.protected.is_protected(path)
     }
 
+    fn is_off_limits(&self, path: &Path) -> bool {
+        self.ports.protected.is_off_limits(path)
+    }
+
     fn volume_of(&self, path: &Path) -> Option<VolumeInfo> {
         let mut volume = self.volume_without_trash(path)?;
         // The volume port can't always tell (`Unknown`): the Trash port decides, so that the
@@ -474,7 +478,7 @@ mod tests {
         fn remove_empty_dir(&self, _: &Path) -> io::Result<()> {
             unreachable!()
         }
-        fn remove_permanently(&self, _: &Path) -> io::Result<()> {
+        fn remove_permanently(&self, _: &Path, _: &dyn Fn(&Path) -> bool) -> io::Result<()> {
             unreachable!()
         }
     }

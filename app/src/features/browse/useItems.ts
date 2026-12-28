@@ -100,7 +100,8 @@ export function useItems(state: BrowseState) {
     getNextPageParam: (last, _all, lastParam) => nextPageParam(last, lastParam),
     getPreviousPageParam: (_first, _all, firstParam) => previousPageParam(firstParam),
     maxPages: MAX_PAGES,
-    // Keep showing the old list while a new sort or filter loads: no flash of "empty".
-    placeholderData: (previous) => previous,
+    // Keep showing the old list while a new sort or filter loads: no flash of "empty". Not
+    // another folder's: a second double-click would open one of its rows from the wrong place.
+    placeholderData: (previous, query) => (query?.queryKey[1].folders.at(-1)?.id === settled.folders.at(-1)?.id ? previous : undefined),
   });
 }

@@ -283,9 +283,10 @@ The mockups in `design.html` cover **Overview**, **Cleanup** and **Rename**. The
 |---|---|
 | **Onboarding** (4 steps) | Welcome (hen) → pick locations (user folders pre-checked, add a folder via native dialog, sync-root notice) → permissions guide (macOS Full Disk Access / folder prompts) → first scan with progress → quick wins |
 | **Overview** | Greeting · **kipple meter** (reclaimable vs scanned) + "Review cleanup" · detector cards · space-saved card with sparkline · Trash reminder · recent History · recovery banner (when needed) |
-| **Browse** | List / grid / columns · filters (type, size, date, status) · search · preview pane · context menu (open, reveal, rename, move, trash, pin) |
+| **Browse** | List / grid / columns · a folder opens in Kipple, with its path as the way back (⌘↑ / Alt ↑) · filters (type, size, date, status) · search · preview pane · context menu (open, reveal, rename, move, trash, pin) |
 | **Cleanup** | Detector chips · candidate list with reasons and confidence · preview pane with metadata and "Never suggest" · action bar · duplicate resolver view for `duplicate` |
-| **Storage** | Disk cards (free of total) · breadcrumbs from All locations · treemap · "Biggest first" list with open, reveal and Trash, a file opens its preview in a drawer · space by type |
+| **Storage** | Disk cards (free of total, split in your folders, everything else and free) · the Trash banner with Open Trash · breadcrumbs from All locations · treemap · "Biggest first" list with open, reveal and Trash, a file opens its preview in a drawer · space by type |
+| **Apps** | Facts (total, unused, startup) · installed apps with size bar, last use and reveal, sort, "Not used lately" · startup apps with who they start for, and a button to the system settings |
 | **Rename** | Preset select · step pipeline · live before → after table with conflicts · action bar ("Rename 5, skip 1") |
 | **Tidy** | Preset cards ("Sort Desktop by type"…) · **folder-tree preview** of the result · dry-run summary |
 | **History** | Timeline grouped by day (Today, Yesterday, then the date) · filter chips by source (All, cleanup, rename, tidy, move, undo; rule in v1), several at once · each row: icon by source, what it did, time · source · size · status, then Undo / Resume + Roll back / Show files / Details · Details lists each file (old → new name, outcome or reason) with its own Undo · "Show older" pages back |
@@ -312,7 +313,7 @@ The mockups in `design.html` cover **Overview**, **Cleanup** and **Rename**. The
 | `P` | Pin / never suggest |
 | `T` | Quick triage |
 | `⌘/Ctrl Z` | Undo last batch |
-| `⌘/Ctrl 1…8` | Navigate sections |
+| `⌘/Ctrl 1…9` | Navigate sections |
 | `Esc` | Close dialog / preview |
 
 - **Screen readers:** lists are `listbox`/`grid` with `aria-selected`. Reasons and confidence are part of the accessible name ("Zoom_6.2.1.dmg, installer, high confidence, 128 MB"). Progress uses `aria-live="polite"`.

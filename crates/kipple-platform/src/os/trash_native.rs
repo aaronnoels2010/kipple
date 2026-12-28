@@ -80,8 +80,9 @@ impl TrashBackend for NativeBackend {
 
     fn usage(&self) -> PortResult<TrashUsage> {
         // `~/.Trash` can't be listed without Full Disk Access (S1, scenario g).
-        match std::fs::read_dir(self.home.join(".Trash")) {
-            Ok(_) => Ok(crate::trash::folder_usage(&self.home.join(".Trash")).into()),
+        let dir = self.home.join(".Trash");
+        match std::fs::read_dir(&dir) {
+            Ok(_) => Ok(crate::trash::folder_usage(&dir).into()),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 Ok(TrashUsage::Unavailable)
             }

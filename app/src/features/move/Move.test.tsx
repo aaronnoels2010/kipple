@@ -66,7 +66,7 @@ const report: BatchReportView = {
   batch_id: 4,
   status: "completed",
   ops_total: 1,
-  done: 1,
+  done: 1, deleted: 0,
   skipped: 0,
   failed: 0,
   unknown: 0,
@@ -318,7 +318,7 @@ describe("Moving files from Browse", () => {
     expect(called(calls, "plans_apply").at(-1)).toEqual({
       planId: "plan-1",
       resolutions: [],
-      consent: { confirmed: true, delete_permanently: null },
+      consent: { confirmed: true, delete_permanently: null, instead_of_trash: false },
     });
   });
 });

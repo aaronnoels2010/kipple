@@ -198,10 +198,10 @@ impl NativeSyncRoots {
 }
 
 /// An open registry key, closed on drop.
-struct Key(HKEY);
+pub(super) struct Key(HKEY);
 
 impl Key {
-    fn open(parent: HKEY, subkey: &str) -> Option<Self> {
+    pub(super) fn open(parent: HKEY, subkey: &str) -> Option<Self> {
         let name: Vec<u16> = subkey.encode_utf16().chain([0]).collect();
         let mut key: HKEY = std::ptr::null_mut();
         // SAFETY: `name` is NUL-terminated and `key` a valid out-pointer.
@@ -228,6 +228,36 @@ impl Key {
                 )
             };
             // Too long or unreadable: skip that one, keep going until there are no more.
+            if status == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if status != ERROR_SUCCESS {
+                continue;
+            }
+            names.push(String::from_utf16_lossy(&buf[..len as usize]));
+        }
+        names
+    }
+
+    pub(super) fn value_names(&self) -> Vec<String> {
+        // The longest name a value can have, with its NUL.
+        let mut buf = vec![0u16; 16_384];
+        let mut names = Vec::new();
+        for index in 0.. {
+            let mut len = buf.len() as u32;
+            // SAFETY: `buf` holds `len` code units; the other out-pointers are optional (null).
+            let status = unsafe {
+                RegEnumValueW(
+                    self.0,
+                    index,
+                    buf.as_mut_ptr(),
+                    &mut len,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
             if status == ERROR_NO_MORE_ITEMS {
                 break;
             }
@@ -279,7 +309,7 @@ impl Key {
 impl Key {
     /// Reads value `name` into `data`: its type and how many bytes were written. `None` if there
     /// is no such value or it doesn't fit.
-    fn query(&self, name: &str, data: &mut [u8]) -> Option<(u32, usize)> {
+    pub(super) fn query(&self, name: &str, data: &mut [u8]) -> Option<(u32, usize)> {
         let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
         let mut len = u32::try_from(data.len()).unwrap_or(u32::MAX);
         let mut kind = 0u32;
@@ -298,7 +328,7 @@ impl Key {
     }
 
     /// The string value `name` (REG_SZ or REG_EXPAND_SZ, unexpanded).
-    fn string_value(&self, name: &str) -> Option<String> {
+    pub(super) fn string_value(&self, name: &str) -> Option<String> {
         let mut data = [0u8; 2048];
         let (kind, len) = self.query(name, &mut data)?;
         if !matches!(kind, REG_SZ | REG_EXPAND_SZ) {
@@ -314,7 +344,7 @@ impl Key {
         Some(text.trim_end_matches('\0').to_owned())
     }
 
-    fn dword_value(&self, name: &str) -> Option<u32> {
+    pub(super) fn dword_value(&self, name: &str) -> Option<u32> {
         let mut data = [0u8; 4];
         match self.query(name, &mut data)? {
             (REG_DWORD, 4) => Some(u32::from_le_bytes(data)),
@@ -340,34 +370,40 @@ impl NativeInstalledApps {
     }
 }
 
-impl InstalledApps for NativeInstalledApps {
-    fn installed_apps(&self) -> PortResult<Vec<InstalledApp>> {
-        const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
-        const UNINSTALL_32: &str =
-            r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
-        let mut apps = Vec::new();
-        for (hive, path) in [
-            (HKEY_LOCAL_MACHINE, UNINSTALL),
-            (HKEY_LOCAL_MACHINE, UNINSTALL_32),
-            (HKEY_CURRENT_USER, UNINSTALL),
-        ] {
-            // No key: nothing installed that way (a user who installed nothing for themselves).
-            let Some(root) = Key::open(hive, path) else {
+/// Every `Uninstall` entry that is an app a user installed, with its key.
+pub(super) fn each_uninstall_key(mut found: impl FnMut(InstalledApp, &Key)) {
+    const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
+    const UNINSTALL_32: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
+    for (hive, path) in [
+        (HKEY_LOCAL_MACHINE, UNINSTALL),
+        (HKEY_LOCAL_MACHINE, UNINSTALL_32),
+        (HKEY_CURRENT_USER, UNINSTALL),
+    ] {
+        // No key: nothing installed that way (a user who installed nothing for themselves).
+        let Some(root) = Key::open(hive, path) else {
+            continue;
+        };
+        for id in root.subkeys() {
+            let Some(entry) = Key::open(root.0, &id) else {
                 continue;
             };
-            for id in root.subkeys() {
-                let Some(entry) = Key::open(root.0, &id) else {
-                    continue;
-                };
-                apps.extend(super::installed::uninstall_entry(
-                    &id,
-                    entry.string_value("DisplayName"),
-                    entry.string_value("DisplayVersion"),
-                    entry.dword_value("SystemComponent") == Some(1),
-                    entry.has_value("ParentKeyName"),
-                ));
+            if let Some(app) = super::installed::uninstall_entry(
+                &id,
+                entry.string_value("DisplayName"),
+                entry.string_value("DisplayVersion"),
+                entry.dword_value("SystemComponent") == Some(1),
+                entry.has_value("ParentKeyName"),
+            ) {
+                found(app, &entry);
             }
         }
+    }
+}
+
+impl InstalledApps for NativeInstalledApps {
+    fn installed_apps(&self) -> PortResult<Vec<InstalledApp>> {
+        let mut apps = Vec::new();
+        each_uninstall_key(|app, _| apps.push(app));
         Ok(super::installed::unique(apps))
     }
 }
@@ -847,7 +883,7 @@ impl LastUsed for NativeLastUsed {
 }
 
 /// Where a known folder is, without creating it when it doesn't exist (yet).
-fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
+pub(super) fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     use windows_sys::Win32::System::Com::CoTaskMemFree;
     use windows_sys::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
     let mut raw: windows_sys::core::PWSTR = std::ptr::null_mut();

@@ -328,6 +328,32 @@ impl NativeInstalledApps {
     pub fn with_roots(roots: Vec<PathBuf>) -> Self {
         Self { roots }
     }
+
+    pub(crate) fn roots(&self) -> &[PathBuf] {
+        &self.roots
+    }
+
+    /// The app bundles with an ID, and where they are.
+    pub(crate) fn bundles(&self) -> Vec<(PathBuf, InstalledApp)> {
+        let is_app = |path: &Path| path.extension().is_some_and(|e| e == "app");
+        let mut paths = Vec::new();
+        for root in &self.roots {
+            // A missing folder (`~/Applications` usually is) has no apps.
+            for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if is_app(&path) {
+                    paths.push(path);
+                } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                    let inner = std::fs::read_dir(&path).into_iter().flatten().flatten();
+                    paths.extend(inner.map(|e| e.path()).filter(|p| is_app(p)));
+                }
+            }
+        }
+        paths
+            .into_iter()
+            .filter_map(|path| read_app(&path).map(|app| (path, app)))
+            .collect()
+    }
 }
 
 /// An app from the bytes of its `Info.plist`; `folder_name` (`Slack.app`) names it when the
@@ -353,7 +379,7 @@ fn app_from_info_plist(folder_name: &str, plist_bytes: &[u8]) -> Option<Installe
 }
 
 /// The most of an `Info.plist` read: real ones are a few KiB, so anything near this is no app's.
-const INFO_PLIST_LIMIT: u64 = 1024 * 1024;
+pub(crate) const INFO_PLIST_LIMIT: u64 = 1024 * 1024;
 
 fn read_app(bundle: &Path) -> Option<InstalledApp> {
     let name = bundle.file_name()?.to_string_lossy();
@@ -364,25 +390,9 @@ fn read_app(bundle: &Path) -> Option<InstalledApp> {
 
 impl InstalledApps for NativeInstalledApps {
     fn installed_apps(&self) -> PortResult<Vec<InstalledApp>> {
-        let mut apps = Vec::new();
-        for root in &self.roots {
-            // A missing folder (`~/Applications` usually is) has no apps.
-            for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
-                let path = entry.path();
-                let is_app = path.extension().is_some_and(|e| e == "app");
-                if is_app {
-                    apps.extend(read_app(&path));
-                } else if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                    for inner in std::fs::read_dir(&path).into_iter().flatten().flatten() {
-                        let inner = inner.path();
-                        if inner.extension().is_some_and(|e| e == "app") {
-                            apps.extend(read_app(&inner));
-                        }
-                    }
-                }
-            }
-        }
-        Ok(super::installed::unique(apps))
+        Ok(super::installed::unique(
+            self.bundles().into_iter().map(|(_, app)| app),
+        ))
     }
 }
 

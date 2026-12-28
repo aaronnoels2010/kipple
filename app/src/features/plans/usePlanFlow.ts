@@ -66,9 +66,10 @@ export function usePlanFlow() {
   );
 
   /** Runs the plan shown. `resolution` settles its conflicts; a confirmation shown is consent.
-   * `deletePermanently` is the N the user typed in "delete N" (files on a drive without a Trash). */
+   * `deletePermanently` is the N the user typed in "delete N" (files on a drive without a
+   * Trash, or all of them with `insteadOfTrash`). */
   const apply = useCallback(
-    async (resolution: Resolution | null, deletePermanently: number | null = null) => {
+    async (resolution: Resolution | null, deletePermanently: number | null = null, insteadOfTrash = false) => {
       const id = planId.current;
       if (phase.kind !== "ready" || !id) return;
       const { plan, confirm } = phase;
@@ -82,7 +83,7 @@ export function usePlanFlow() {
         result = await commands.plansApply(
           id,
           resolution ? [{ operation: null, resolution }] : [],
-          confirm || deletePermanently !== null ? { confirmed: confirm !== null, delete_permanently: deletePermanently } : null,
+          confirm || deletePermanently !== null ? { confirmed: confirm !== null, delete_permanently: deletePermanently, instead_of_trash: insteadOfTrash } : null,
         );
       } catch {
         result = { status: "error", error: UNKNOWN };

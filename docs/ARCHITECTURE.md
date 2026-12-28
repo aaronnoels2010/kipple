@@ -466,6 +466,7 @@ v1 adds `similar_image`, `version_cluster`, `broken_link`, `dev_junk` and `os_ju
 | `SyncRoots` | iCloud Drive, File Provider domains | OneDrive/Dropbox sync roots (incl. Known Folder Move) | n/a |
 | `ProtectedPaths` & `Bundles` | `/System`, `/Library`, `/usr`, `/private`, `/opt/homebrew`, `~/Library`, bundle contents | `C:\Windows`, `Program Files*`, `ProgramData`, `AppData` | `/usr`, `/etc`, `/proc`, `/sys`, `/boot`, `~/.config`, `~/.local/share` |
 | `Volumes` (kind, ID, caps, online) | `statfs` + volume UUID | `GetVolumeInformation`, drive type, serial | `statfs` + `/proc/self/mountinfo` |
+| Apps screen (`app_details`, `folder_sizes`, `startup_items`; read-only) | app bundles, measured; Spotlight last use; LaunchAgents/Daemons that run at load | Uninstall keys (`EstimatedSize`, else `InstallLocation` measured); `Run` keys, Startup folders, `StartupApproved` | visible `.desktop` entries sized by dpkg, rpm, Snap file or Flatpak folder; XDG autostart |
 | `InstalledApps` | `/Applications` + `~/Applications` bundle IDs | Uninstall registry keys (HKLM + HKCU) | dpkg/rpm DB, flatpak, `.desktop` files |
 | `Screenshots` | `kMDItemIsScreenCapture` xattr | `Screenshots` known folder | Screenshots folders + localised GNOME/Spectacle names |
 | `LockInfo` | n/a | Restart Manager (`RmGetList`) | n/a |

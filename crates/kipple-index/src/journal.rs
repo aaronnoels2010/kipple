@@ -406,6 +406,16 @@ impl StateDb {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// The undo info of everything that went to the Trash and was not deleted for good, as stored.
+    pub fn trashed_undo_infos(&self) -> Result<Vec<String>, StateError> {
+        let mut stmt = self.conn().prepare(
+            "SELECT undo_json FROM journal_entry \
+             WHERE op_kind = 'trash' AND status = 'done' AND undo_json IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The entries of a batch in the order they run: by operation, then step.
     pub fn entries(&self, batch: BatchId) -> Result<Vec<EntryRow>, StateError> {
         let sql = format!(

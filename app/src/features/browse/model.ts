@@ -34,6 +34,8 @@ export interface BrowseState {
   search: string;
   /** A Location chosen in the sidebar; `undefined` shows every Location. */
   location?: number;
+  /** The folders opened one after the other, the one shown last. */
+  folders: { id: number; name: string }[];
   /** Whether the current search stays inside `location`. A new search looks everywhere. */
   searchHere: boolean;
   category: string;
@@ -48,6 +50,7 @@ export interface BrowseState {
 
 export const INITIAL_STATE: BrowseState = {
   search: "",
+  folders: [],
   searchHere: false,
   category: "any",
   size: "any",
@@ -69,9 +72,27 @@ export function shownLocation(state: BrowseState): number | undefined {
   return isSearching(state) && !state.searchHere ? undefined : state.location;
 }
 
-/** `state` with a change. Clearing the search also forgets that it stayed in one Location. */
+/** The folder the list shows; `undefined` for a whole Location. A search looks past it, and
+ * clearing the search comes back to it. */
+export function shownFolder(state: BrowseState): { id: number; name: string } | undefined {
+  return isSearching(state) ? undefined : state.folders.at(-1);
+}
+
+/** The change that opens a folder: one step deeper, or a new start from a search result. */
+export function openFolder(state: BrowseState, folder: Pick<ItemView, "id" | "name" | "location_id">): Partial<BrowseState> {
+  return {
+    search: "",
+    // The search may have found it in another Location than the chosen one.
+    location: state.location === undefined ? undefined : folder.location_id,
+    folders: [...(isSearching(state) ? [] : state.folders), { id: folder.id, name: folder.name }],
+  };
+}
+
+/** `state` with a change. Clearing the search also forgets that it stayed in one Location, and
+ * choosing a Location leaves the folder. */
 export function applyChange(state: BrowseState, change: Partial<BrowseState>): BrowseState {
   const next = { ...state, ...change };
+  if ("location" in change && !change.folders) next.folders = [];
   return next.searchHere && !isSearching(next) ? { ...next, searchHere: false } : next;
 }
 
@@ -93,6 +114,7 @@ export function buildFilter(state: BrowseState, now: number): ItemsFilter {
   const location = shownLocation(state);
   return {
     locations: location === undefined ? [] : [location],
+    folder: shownFolder(state)?.id ?? null,
     categories: state.category === "any" ? [] : [state.category],
     min_size: size[state.size][0],
     max_size: size[state.size][1],

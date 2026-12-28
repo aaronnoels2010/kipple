@@ -31,7 +31,7 @@ const ENTRIES: HistoryEntry[] = [
 ];
 
 const UNDONE: UndoReportView = {
-  report: { batch_id: 4, status: "completed", ops_total: 2, done: 2, skipped: 0, failed: 0, unknown: 0, bytes_done: 0, errors: [] },
+  report: { batch_id: 4, status: "completed", ops_total: 2, done: 2, deleted: 0, skipped: 0, failed: 0, unknown: 0, bytes_done: 0, errors: [] },
   skipped: [],
   changed: 0,
 };

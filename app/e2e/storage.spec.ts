@@ -8,6 +8,8 @@ test("storage: from all locations into a folder, and a big file to the Trash", a
   await openApp(page, "history");
   await goTo(page, "Storage");
   await expect(page.getByText("120 GB free of 500 GB")).toBeVisible();
+  await expect(page.getByText(/^In your folders: /)).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Open (Trash|Recycle Bin)$/ })).toBeVisible();
   const map = page.getByTestId("treemap");
   await expect(map.getByText("Pictures")).toBeVisible();
   await checkA11y(page, "storage: all locations");
@@ -36,4 +38,24 @@ test("storage: from all locations into a folder, and a big file to the Trash", a
   await page.getByRole("dialog").getByRole("button", { name: /^Move 1 file to the/ }).click();
   await expect.poll(() => files(page)).toContain("trash/IMG_0001.jpg");
   await expect(page.getByRole("button", { name: /^Move IMG_0001\.jpg to the/ })).toHaveCount(0);
+});
+
+test("storage: several big files deleted for good, after the typed count", async ({ page }) => {
+  await openApp(page, "history");
+  await goTo(page, "Storage");
+  const biggest = page.getByRole("region", { name: "Biggest files" });
+  await biggest.getByRole("checkbox", { name: "Select IMG_0001.jpg" }).check();
+  await biggest.getByRole("checkbox", { name: "Select IMG_0002.jpg" }).check();
+  await checkA11y(page, "storage: biggest files");
+  await biggest.getByRole("button", { name: "Delete…" }).click();
+  await page.getByRole("button", { name: "Delete permanently…" }).click();
+  const dialog = page.getByRole("alertdialog", { name: "Delete these 2 items permanently?" });
+  await expect(dialog.getByRole("button", { name: "Go back" })).toBeFocused();
+  await checkA11y(page, "storage: delete permanently");
+  await dialog.getByRole("textbox").fill("delete 2");
+  await dialog.getByRole("button", { name: /permanently$/ }).click();
+  await expect(page.getByText("Deleted 2 items permanently.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
+  await expect.poll(() => files(page)).not.toContain("trash/IMG_0001.jpg");
+  await expect(biggest.getByText("IMG_0001.jpg")).toHaveCount(0);
 });

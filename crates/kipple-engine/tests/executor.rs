@@ -508,8 +508,8 @@ impl FileOps for Reborn {
     fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
         NativeFileOps.remove_empty_dir(path)
     }
-    fn remove_permanently(&self, path: &Path) -> io::Result<()> {
-        NativeFileOps.remove_permanently(path)
+    fn remove_permanently(&self, path: &Path, keep: &dyn Fn(&Path) -> bool) -> io::Result<()> {
+        NativeFileOps.remove_permanently(path, keep)
     }
 }
 
@@ -700,6 +700,99 @@ fn with_consent_a_file_is_deleted_for_good_and_journaled_as_such() {
         assert_eq!(entry.status, EntryStatus::Done);
         assert!(entry.undo_json.unwrap().contains("permanently_deleted"));
     }
+}
+
+#[test]
+fn the_user_can_delete_for_good_instead_of_the_trash() {
+    let mut rig = Rig::new();
+    rig.file("a.txt", "one");
+    rig.file("b.txt", "two");
+    let plan = rig.plan(vec![rig.trash_op("a.txt"), rig.trash_op("b.txt")]);
+    // Fewer than there are was never agreed to: the Trash, which can be undone.
+    let all = |n| ApplyRequest {
+        permanent_delete_all: true,
+        ..consent(n)
+    };
+    let report = rig.try_apply(&plan, &all(1), &NoFaults).unwrap();
+    assert_eq!((report.done, report.deleted), (2, 0));
+    assert_eq!(rig.trash.backend().trashed().len(), 2);
+
+    let mut rig = Rig::new();
+    rig.file("a.txt", "one");
+    rig.file("b.txt", "two");
+    let plan = rig.plan(vec![rig.trash_op("a.txt"), rig.trash_op("b.txt")]);
+    let report = rig.try_apply(&plan, &all(2), &NoFaults).unwrap();
+    assert_eq!((report.done, rig.path("a.txt").exists()), (2, false));
+    assert!(rig.trash.backend().trashed().is_empty());
+    assert_eq!(report.deleted, 2);
+
+    // A rule can't, whatever it asks for.
+    let mut rig = Rig::new();
+    rig.file("a.txt", "one");
+    let plan = rig.plan(vec![rig.trash_op("a.txt")]);
+    let rule = ApplyRequest {
+        policy: ApplyPolicy::rule(),
+        ..all(1)
+    };
+    rig.try_apply(&plan, &rule, &NoFaults).unwrap();
+    assert_eq!(rig.trash.backend().trashed().len(), 1);
+}
+
+#[test]
+fn consent_covers_the_files_the_dry_run_offered_not_just_as_many() {
+    let mut rig = Rig::new();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        rig.file(name, name);
+    }
+    let ops = ["a.txt", "b.txt", "c.txt"]
+        .map(|n| rig.trash_op(n))
+        .to_vec();
+    let mut plan = rig.plan(ops);
+    // At the review c.txt was in use, so "delete 2" was about a.txt and b.txt.
+    rig.facts.locks.insert(rig.path("c.txt"), None);
+    rig.sync_facts();
+    plan.issues = kipple_engine::validator::validate(&plan.operations, &rig.facts);
+    plan.validated_at = Some(Timestamp(1));
+    assert_eq!(plan.issues.len(), 1);
+    // Now a.txt is in use and c.txt is free: still two.
+    rig.facts.locks.clear();
+    rig.facts.locks.insert(rig.path("a.txt"), None);
+    let request = ApplyRequest {
+        permanent_delete_all: true,
+        ..consent(2)
+    };
+    let report = rig.try_apply(&plan, &request, &NoFaults).unwrap();
+    assert_eq!((report.deleted, report.done, report.skipped), (1, 2, 1));
+    assert!(!rig.path("b.txt").exists());
+    assert_eq!(
+        rig.trash.backend().trashed().len(),
+        1,
+        "c.txt can come back"
+    );
+}
+
+#[test]
+fn a_folder_with_something_protected_in_it_is_never_deleted_for_good() {
+    let mut rig = Rig::new();
+    for (folder, inside) in [("held", ".Trashes"), ("project", ".git")] {
+        std::fs::create_dir_all(rig.path(folder).join("deep").join(inside)).unwrap();
+        std::fs::write(rig.path(folder).join("deep").join(inside).join("x"), "x").unwrap();
+    }
+    let plan = rig.plan(vec![rig.trash_op("held"), rig.trash_op("project")]);
+    let request = ApplyRequest {
+        permanent_delete_all: true,
+        ..consent(2)
+    };
+    let report = rig.try_apply(&plan, &request, &NoFaults).unwrap();
+    // The dry run never showed the protected folder, so it stays, and all around it. A repository
+    // may go as a whole.
+    assert_eq!((report.deleted, report.failed), (1, 1));
+    assert_eq!(
+        error_of(&rig.entries(report.batch)[0]),
+        ErrorCode::Protected
+    );
+    assert!(rig.path("held/deep/.Trashes/x").exists());
+    assert!(!rig.path("project").exists());
 }
 
 #[test]
@@ -1178,8 +1271,8 @@ impl FileOps for Recording {
         self.note("remove", path);
         NativeFileOps.remove_empty_dir(path)
     }
-    fn remove_permanently(&self, path: &Path) -> io::Result<()> {
-        NativeFileOps.remove_permanently(path)
+    fn remove_permanently(&self, path: &Path, keep: &dyn Fn(&Path) -> bool) -> io::Result<()> {
+        NativeFileOps.remove_permanently(path, keep)
     }
     fn sync_dir(&self, dir: &Path) -> io::Result<()> {
         self.note("sync", dir);

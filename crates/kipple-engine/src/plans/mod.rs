@@ -114,6 +114,9 @@ pub struct Consent {
     /// The number the user typed in "delete N": their per-batch consent to delete permanently
     /// from volumes without a Trash. It counts only if it equals the number of such operations.
     pub delete_permanently: Option<usize>,
+    /// The number covers everything in the plan, also what could go to the Trash: the user chose
+    /// to delete it for good. Only for a cleanup; a "replace" always goes to the Trash.
+    pub instead_of_trash: bool,
 }
 
 /// A plan as stored, with where it is in its life.
@@ -407,6 +410,7 @@ impl<'a> PlanStore<'a> {
             source_ref: None,
             confirmed: consent.confirmed,
             permanent_delete_consent: consent.delete_permanently,
+            permanent_delete_all: consent.instead_of_trash && plan.kind == PlanKind::Cleanup,
         };
         let result = Executor::new(
             self.db,

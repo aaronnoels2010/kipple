@@ -38,6 +38,8 @@ pub trait Facts {
     fn resolve_parent(&self, path: &Path) -> Option<PathBuf>;
     /// Whether Kipple must never change `path`.
     fn is_protected(&self, path: &Path) -> bool;
+    /// Whether `path` must stay even when a folder it is in is deleted as a whole.
+    fn is_off_limits(&self, path: &Path) -> bool;
     /// The volume holding `path`, or the nearest existing ancestor of it: a destination folder
     /// that an earlier operation of the plan creates is on its parent's volume. `None` if it
     /// can't be told, which the Validator treats as the worst case.

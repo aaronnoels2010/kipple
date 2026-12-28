@@ -16,6 +16,8 @@ use crate::plans::blocking;
 
 /// Blocks on the map; smaller ones are too small to see or click, so they are summed.
 const MAX_ENTRIES: usize = 40;
+/// Files in the "biggest files" list.
+const MAX_BIGGEST: usize = 50;
 
 /// Which level to show: every Location, one Location, or a folder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -67,6 +69,13 @@ pub struct StorageLevelView {
     pub rest: f64,
     pub rest_bytes: f64,
     pub categories: Vec<StorageShareView>,
+}
+
+/// One of the biggest files, with the name of its folder (never the path).
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct BigFileView {
+    pub folder: String,
+    pub entry: StorageEntryView,
 }
 
 /// A disk with Locations on it.
@@ -154,6 +163,29 @@ pub async fn storage_level(app: AppHandle, at: StorageAtInput) -> Result<Storage
             .with(|db| db.storage_level(at.into(), MAX_ENTRIES))?
             .map(StorageLevelView::from)
             .ok_or_else(|| Coded::new("storage_not_found"))
+    })
+    .await
+}
+
+/// The biggest files in a level, at any depth. `storage_not_found` as for `storage_level`.
+#[tauri::command]
+#[specta::specta]
+pub async fn storage_biggest(
+    app: AppHandle,
+    at: StorageAtInput,
+) -> Result<Vec<BigFileView>, Coded> {
+    blocking(move || {
+        let files = app
+            .state::<Browse>()
+            .with(|db| db.storage_biggest(at.into(), MAX_BIGGEST))?
+            .ok_or_else(|| Coded::new("storage_not_found"))?;
+        Ok(files
+            .into_iter()
+            .map(|f| BigFileView {
+                folder: f.folder,
+                entry: f.entry.into(),
+            })
+            .collect())
     })
     .await
 }

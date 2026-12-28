@@ -92,6 +92,8 @@ pub enum ItemStatus {
 /// `.DS_Store`…) are never listed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ItemFilter {
+    /// Only what is directly in this folder (nothing, if it isn't a folder in the index).
+    pub folder: Option<ItemId>,
     pub locations: Vec<LocationId>,
     pub categories: Vec<TypeCategory>,
     /// Inclusive, in bytes.
@@ -233,6 +235,16 @@ fn filter_terms(filter: &ItemFilter, indexed: bool, terms: &mut Terms) {
         }
     };
     terms.add("is_os_metadata = 0".into());
+    if let Some(folder) = filter.folder {
+        let id = terms.bind(folder.0);
+        // Both columns: they lead the `item_children` index.
+        for (column, of) in [("location_id", "location_id"), ("parent_path", "path")] {
+            terms.add(format!(
+                "{} = (SELECT f.{of} FROM item f WHERE f.id = {id} AND f.kind = 'dir')",
+                col(column)
+            ));
+        }
+    }
     terms.list(
         &col("location_id"),
         filter.locations.iter().map(|l| l.0),
@@ -410,8 +422,11 @@ impl IndexDb {
         // of it often holds none, and the failed window only adds to the time.
         // Items sharing a sort value (the same name, size or date) are few: the sort index
         // alone finds the rest of them. Only never-used Items share one value in bulk.
-        let few_ties = same && sort.key != SortKey::LastUsed;
-        if filtered && !few_ties && !(text.is_some() && sort.key == SortKey::Name) {
+        // Not in one folder: they may be many elsewhere (every empty file), and few there.
+        let few_ties = same && sort.key != SortKey::LastUsed && filter.folder.is_none();
+        // One folder holds few of all Items: its own index finds them at once.
+        let window = filter.folder.is_none() && !(text.is_some() && sort.key == SortKey::Name);
+        if filtered && !few_ties && window {
             // Most filters match plenty of Items, so the first page lies close to the start of
             // the sort order: look through a window of it. The planner would rather start from
             // the filter's index and sort everything that matches (100+ ms at 1M Items).
@@ -448,7 +463,9 @@ impl IndexDb {
         // Few Items match (or the list is nearly done): the filter's own index finds them and
         // a sort orders them. The planner would otherwise walk the whole sort index looking
         // for the few, so the sort and the seek are written in a form no index holds.
-        let sorter = if filtered && !few_ties {
+        // A folder's own index is in name order already.
+        let by_folder = filter.folder.is_some() && sort.key == SortKey::Name;
+        let sorter = if filtered && !few_ties && !by_folder {
             sort.key.sorter()
         } else {
             expr
@@ -624,6 +641,69 @@ mod tests {
             all(&db, &f, sort(SortKey::Modified, false)),
             ["gamma.png", "beta.pdf", "Alpha.jpg", "delta.mp4"]
         );
+    }
+
+    #[test]
+    fn a_folder_lists_only_what_is_directly_in_it() {
+        let folder = |location, name: &str| Item {
+            kind: ItemKind::Dir,
+            ..item(location, name, 0, 1)
+        };
+        let mut inside = item(1, "Films/b.mp4", 5, 2);
+        inside.category = TypeCategory::Videos;
+        let db = db_with(&[
+            folder(1, "Films"),
+            folder(1, "Films/Old"),
+            inside,
+            item(1, "Films/a.txt", 9, 3),
+            item(1, "Films/Old/deep.txt", 1, 4),
+            item(1, "beside.txt", 1, 5),
+            folder(2, "Films"),
+            item(2, "Films/other.txt", 1, 6),
+        ]);
+        let id = |path: &str| {
+            let page = db.query_items(&ItemFilter::default(), Sort::default(), None, 100);
+            page.unwrap()
+                .items
+                .into_iter()
+                .find(|i| i.path == std::path::Path::new(path))
+                .unwrap()
+                .id
+        };
+        let list = |path: &str, sort| {
+            let filter = ItemFilter {
+                folder: Some(id(path)),
+                ..Default::default()
+            };
+            all(&db, &filter, sort)
+        };
+        let paths = |path: &str| list(path, sort(SortKey::Size, true));
+        assert_eq!(paths("/r1/Films").len(), 3);
+        assert!(paths("/r1/Films")[0].ends_with("a.txt"));
+        assert_eq!(paths("/r1/Films/Old").len(), 1);
+        assert_eq!(paths("/r2/Films").len(), 1);
+        assert!(
+            paths("/r1/beside.txt").is_empty(),
+            "a file has nothing in it"
+        );
+
+        // Page by page, the same rows.
+        let filter = ItemFilter {
+            folder: Some(id("/r1/Films")),
+            ..Default::default()
+        };
+        let (mut seen, mut after) = (Vec::new(), None);
+        loop {
+            let page = db
+                .query_items(&filter, Sort::default(), after.as_ref(), 1)
+                .unwrap();
+            seen.extend(names(&page).into_iter().map(str::to_owned));
+            after = page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(seen, all(&db, &filter, Sort::default()));
     }
 
     #[test]

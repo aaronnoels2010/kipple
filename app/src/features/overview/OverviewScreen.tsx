@@ -2,11 +2,11 @@
 // Overview (K-5.6, DESIGN.md §10, design.html "OVERVIEW"): the kipple meter with "Review
 // cleanup", a card per detector, space saved with its sparkline (K-5.9), the Trash reminder and
 // the latest History. The recovery banner sits above every screen (App), so above this one too.
-import { Sparkles, Trash2, Undo2 } from "lucide-react";
+import { Sparkles, Undo2 } from "lucide-react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import type { CandidatesSummary, HistoryBatch } from "../../bindings";
-import { Banner, BUTTON_SM } from "../../components/Banner";
+import { BUTTON_SM } from "../../components/Banner";
 import { EmptyState } from "../../components/EmptyState";
 import { Hen } from "../../components/Hen";
 import { formatBytes, formatFiles, trashName } from "../../i18n/format";
@@ -16,7 +16,8 @@ import { useAnalysis, useCandidateSummary } from "../cleanup/useCleanup";
 import { useFeedback } from "../feedback/FeedbackProvider";
 import { batchIcon } from "../history/icons";
 import { canUndo } from "../history/model";
-import { dayKey, parseDay, partOfDay, savedSeries, useRecentHistory, useScanned, useStats, useTrashUsage } from "./useOverview";
+import { dayKey, parseDay, partOfDay, savedSeries, useRecentHistory, useScanned, useStats } from "./useOverview";
+import { TrashBanner } from "./TrashBanner";
 
 const CARD = "rounded-lg border border-border bg-surface shadow-1";
 const PRIMARY =
@@ -53,7 +54,7 @@ export function OverviewScreen({ onReview, onHistory }: OverviewProps) {
         </div>
         <div className="grid gap-4">
           <SavedCard />
-          <TrashReminderBanner />
+          <TrashBanner />
           <RecentHistory onHistory={onHistory} />
         </div>
       </div>
@@ -222,33 +223,6 @@ function SavedCard() {
       </span>
       {(bytes_reclaimed ?? 0) > 0 && <Sparkline points={series} />}
     </section>
-  );
-}
-
-/** DESIGN.md §9: what is in the Trash still takes space until the Trash is emptied. */
-function TrashReminderBanner() {
-  const intl = useIntl();
-  const usage = useTrashUsage();
-  const stats = useStats();
-  const trash = trashName(intl, currentOs());
-  const bytes = usage.data?.bytes;
-  const known = bytes !== null && bytes !== undefined;
-  // Without a size (macOS without Full Disk Access), only once Kipple has trashed something.
-  if (known ? bytes === 0 : (stats.data?.bytes_reclaimed ?? 0) === 0) return null;
-  return (
-    <Banner
-      kind="ok"
-      icon={Trash2}
-      title={
-        known ? (
-          <FormattedMessage id="overview.trash.title" values={{ size: formatBytes(intl, bytes), trash }} />
-        ) : (
-          <FormattedMessage id="overview.trash.unknown" values={{ trash }} />
-        )
-      }
-    >
-      <FormattedMessage id="overview.trash.body" values={{ trash }} />
-    </Banner>
   );
 }
 

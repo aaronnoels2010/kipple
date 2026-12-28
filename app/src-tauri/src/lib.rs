@@ -4,6 +4,7 @@
 
 mod analysis;
 mod appearance;
+mod apps;
 mod cleanup;
 mod diagnostics;
 mod history;
@@ -111,6 +112,8 @@ pub fn run() {
             app.manage(scans::Scans::from_app(app.handle(), &locations)?);
             app.manage(items::Browse::new(locations.index_path()));
             app.manage(open::OpenState::default());
+            app.manage(apps::Apps::default());
+            app.manage(apps::Running::default());
             let plans = plans::PlansState::from_app(app.handle(), &locations)?;
             // Before the first apply: batches a crash cut short become `interrupted` (K-4.7).
             if let Err(e) = plans.reconcile(&kipple_platform::NativeDirectories) {

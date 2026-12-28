@@ -3,7 +3,7 @@
 // at a time. The map is for the eye and the mouse; the list beside it has the same entries for
 // the keyboard and screen readers, with what can be done with each.
 import { ChevronRight, FolderSearch, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import type { LocationView, StorageAtInput, StorageDiskView, StorageEntryView, StorageLevelView } from "../../bindings";
@@ -19,7 +19,9 @@ import { ItemPreview } from "../browse/QuickLook";
 import { BackendError } from "../browse/useItems";
 import { useLocations } from "../browse/useLocations";
 import { useOpenItem } from "../browse/useOpenItem";
+import { TrashBanner } from "../overview/TrashBanner";
 import { TrashDialog } from "../plans/TrashDialog";
+import { BiggestFiles } from "./BiggestFiles";
 import { treemap } from "./treemap";
 import { useStorageDisks, useStorageLevel, useStorageRefresh } from "./useStorage";
 
@@ -81,13 +83,16 @@ export function StorageScreen() {
   const [path, setPath] = useState<Crumb[]>([]);
   const at = path.at(-1)?.at ?? ALL;
   const level = useStorageLevel(at);
+  // For the disks. It adds up every file, so inside a folder the last answer will do.
+  const all = useStorageLevel(ALL, path.length === 0);
   const disks = useStorageDisks();
   const locations = useLocations();
   useStorageRefresh();
   const opener = useOpenItem();
-  const [trashing, setTrashing] = useState<{ ids: number[]; name: string } | null>(null);
+  const [trashing, setTrashing] = useState<{ files: { id: number; name: string }[]; bytes: number } | null>(null);
   const [previewing, setPreviewing] = useState<{ id: number; name: string } | null>(null);
   const previewFrom = useRef<HTMLElement | null>(null);
+  const trashIds = useMemo(() => trashing?.files.map((f) => f.id) ?? null, [trashing]);
   const closeTrash = useCallback(() => setTrashing(null), []);
 
   // The folder on screen was moved, trashed or switched off: one level up.
@@ -125,12 +130,14 @@ export function StorageScreen() {
     const open = (block: Block) => {
       if (block.opens) return setPath([...path, { at: block.opens, name: block.name }]);
       const id = block.entry.item_id;
-      if (!previews(block) || id === null) return;
+      if (previews(block) && id !== null) preview(id, block.name);
+    };
+    const preview = (id: number, name: string) => {
       // The map isn't focusable, and WebKit doesn't focus a clicked button: then it is the path.
       const from = document.activeElement;
       previewFrom.current =
         from instanceof HTMLElement && from !== document.body ? from : document.querySelector<HTMLElement>('main [aria-current="location"]');
-      setPreviewing({ id, name: block.name });
+      setPreviewing({ id, name });
     };
     body = (
       <>
@@ -150,21 +157,29 @@ export function StorageScreen() {
             blocks={blocks}
             onOpen={open}
             onReveal={(id) => void opener.reveal(id)}
-            onTrash={(id, name) => setTrashing({ ids: [id], name })}
+            onTrash={(id, name, bytes) => setTrashing({ files: [{ id, name }], bytes })}
           />
         </div>
+        <BiggestFiles
+          key={JSON.stringify(at)}
+          at={at}
+          onPreview={preview}
+          onReveal={(id) => void opener.reveal(id)}
+          onDelete={(files) => setTrashing({ files, bytes: files.reduce((sum, f) => sum + f.bytes, 0) })}
+        />
       </>
     );
   }
 
   return (
     <div className="grid gap-4">
-      {disks.data && !disks.isError && locations.data && <Disks disks={disks.data} locations={locations.data} />}
+      {disks.data && !disks.isError && locations.data && <Disks disks={disks.data} locations={locations.data} sizes={all.data?.entries} />}
       {disks.isError && (
         <p role="status" className="text-muted">
           <FormattedMessage id="storage.disks.error" />
         </p>
       )}
+      <TrashBanner />
       {!empty && <Breadcrumbs path={path} onGo={(depth) => setPath(path.slice(0, depth))} />}
       {opener.error && (
         <p role="alert" className="flex items-center justify-between gap-3 rounded-md bg-comb-soft px-3 py-2 text-comb">
@@ -179,32 +194,53 @@ export function StorageScreen() {
         {previewing && <ItemPreview itemId={previewing.id} tall onOpenDefault={() => void opener.open(previewing.id)} />}
       </PreviewDrawer>
       <ConfirmOpenDialog request={opener.pending} onConfirm={opener.confirm} onCancel={opener.cancel} />
-      <TrashDialog itemIds={trashing?.ids ?? null} itemName={() => trashing?.name} onClose={closeTrash} />
+      <TrashDialog itemIds={trashIds} itemName={(id) => trashing?.files.find((f) => f.id === id)?.name} bytes={trashing?.bytes} onClose={closeTrash} />
     </div>
   );
 }
 
-/** How full each disk is. */
-function Disks({ disks, locations }: { disks: StorageDiskView[]; locations: LocationView[] }) {
+/** How full each disk is, and how much of that is in the folders Kipple looks at: often little,
+ * so cleaning those can't free much. */
+function Disks({ disks, locations, sizes }: { disks: StorageDiskView[]; locations: LocationView[]; sizes?: StorageEntryView[] }) {
   const intl = useIntl();
   return (
     <ul aria-label={intl.formatMessage({ id: "storage.disks" })} className="grid gap-2.5 sm:grid-cols-2">
       {disks.map((disk) => {
         const total = disk.total ?? 0;
         const free = disk.free ?? 0;
-        const used = total > 0 ? Math.round(((total - free) / total) * 100) : 0;
+        const used = Math.max(0, total - free);
+        const inside = sizes?.filter((e) => disk.location_ids.includes(e.location_id));
+        const yours = inside && Math.min(used, inside.reduce((sum, e) => sum + (e.bytes ?? 0), 0));
+        const taken =
+          yours === undefined
+            ? [{ id: "storage.disk.used", bytes: used, color: "bg-faint" }]
+            : [
+                { id: "storage.disk.yours", bytes: yours, color: "bg-yolk" },
+                { id: "storage.disk.other", bytes: used - yours, color: "bg-faint" },
+              ];
+        const parts = [...taken, { id: "storage.disk.rest", bytes: free, color: "bg-surface-3" }];
         const names = locations.filter((l) => disk.location_ids.includes(l.id)).map(locationName);
         return (
           <li key={disk.location_ids[0]} className={`${CARD} grid gap-1.5 p-3.5`}>
-            <b className="font-semibold">
+            <b className={`font-semibold ${total > 0 && used / total >= 0.9 ? "text-comb" : ""}`}>
               <FormattedMessage id="storage.disk.free" values={{ free: formatBytes(intl, free), total: formatBytes(intl, total) }} />
             </b>
-            <span aria-hidden="true" className="h-2 overflow-hidden rounded-full bg-surface-3">
-              <span className={`block h-full rounded-full ${used >= 90 ? "bg-comb" : "bg-yolk"}`} style={{ width: `${used}%` }} />
+            <span aria-hidden="true" className="flex h-2 overflow-hidden rounded-full bg-surface-3">
+              {taken.map((p) => (
+                <span key={p.id} className={p.color} style={{ width: `${total > 0 ? (p.bytes / total) * 100 : 0}%` }} />
+              ))}
             </span>
-            <span className="text-[12.5px] text-muted">
-              <FormattedMessage id="storage.disk.used" values={{ percent: used, folders: intl.formatList(names) }} />
-            </span>
+            <ul className="grid gap-0.5 text-[12.5px]">
+              {parts.map((p) => (
+                <li key={p.id} className="flex items-center gap-2">
+                  <span aria-hidden="true" className={`size-2.5 shrink-0 rounded-full border border-border ${p.color}`} />
+                  <span className="min-w-0 flex-1 text-muted">
+                    <FormattedMessage id={p.id} values={{ folders: intl.formatList(names) }} />
+                  </span>
+                  <span className="tabular-nums">{formatBytes(intl, p.bytes)}</span>
+                </li>
+              ))}
+            </ul>
           </li>
         );
       })}
@@ -323,7 +359,7 @@ function EntryList({
   blocks: Block[];
   onOpen: (block: Block) => void;
   onReveal: (id: number) => void;
-  onTrash: (id: number, name: string) => void;
+  onTrash: (id: number, name: string, bytes: number) => void;
 }) {
   const intl = useIntl();
   const trash = trashName(intl, currentOs());
@@ -366,7 +402,7 @@ function EntryList({
                   <IconButton
                     label={intl.formatMessage({ id: "storage.trash" }, { name: block.name, trash })}
                     icon={Trash2}
-                    onClick={() => onTrash(id, block.name)}
+                    onClick={() => onTrash(id, block.name, block.entry.bytes ?? 0)}
                   />
                 </>
               )}

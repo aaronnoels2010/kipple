@@ -60,6 +60,8 @@ pub struct SortSpec {
 pub struct ItemsFilter {
     #[serde(default)]
     pub locations: Vec<u32>,
+    /// The ID of a folder: only what is directly in it.
+    pub folder: Option<u32>,
     /// Type category codes (`images`, `pdfs`…).
     #[serde(default)]
     pub categories: Vec<String>,
@@ -282,6 +284,7 @@ fn filter_from(filter: &ItemsFilter) -> Result<ItemFilter, Coded> {
         })
     };
     Ok(ItemFilter {
+        folder: filter.folder.map(|id| ItemId(i64::from(id))),
         locations: filter
             .locations
             .iter()

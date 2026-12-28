@@ -28,7 +28,15 @@ export function useStats() {
   });
 }
 
+/** What the Trash holds, read again when the user comes back: maybe from emptying it. */
 export function useTrashUsage() {
+  const client = useQueryClient();
+  useEffect(() => {
+    // Not a second time next to a running one: it adds up every file in the Trash.
+    const back = () => void client.invalidateQueries({ queryKey: ["stats", "trash"] }, { cancelRefetch: false });
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, [client]);
   return useQuery({
     queryKey: ["stats", "trash"],
     queryFn: (): Promise<TrashUsageView> => data(commands.trashUsage()),

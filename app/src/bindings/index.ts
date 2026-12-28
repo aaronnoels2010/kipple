@@ -112,6 +112,8 @@ export const commands = {
 	confirmed: boolean,
 	/**  The N of "delete N permanently" for volumes without a Trash. */
 	delete_permanently: number | null,
+	/**  That N is everything in the plan: delete it for good instead of to the Trash. */
+	instead_of_trash?: boolean,
 } | null) => typedError<BatchReportView, Coded>(__TAURI_INVOKE("plans_apply", { planId, resolutions, consent })),
 	/**  The built-in presets, then the user's, in the order they were saved. */
 	renamePresetsList: () => typedError<PresetView[], Coded>(__TAURI_INVOKE("rename_presets_list")),
@@ -146,6 +148,11 @@ export const commands = {
 	statsSummary: (days: number) => typedError<StatsView, Coded>(__TAURI_INVOKE("stats_summary", { days })),
 	/**  How much the Trash holds now (it can take a while: it adds up the Trash's files). */
 	trashUsage: () => typedError<TrashUsageView, Coded>(__TAURI_INVOKE("trash_usage")),
+	/**
+	 *  Shows the Trash in the system's file manager. Emptying it is up to the user there. On Linux a
+	 *  desktop that can't show it goes unnoticed: `xdg-open` answers too late to wait for.
+	 */
+	trashOpen: () => typedError<null, Coded>(__TAURI_INVOKE("trash_open")),
 	/**  Files and bytes in the enabled, online Locations. */
 	scannedTotals: () => typedError<ScannedView, Coded>(__TAURI_INVOKE("scanned_totals")),
 	/**
@@ -153,8 +160,22 @@ export const commands = {
 	 *  switched off or offline.
 	 */
 	storageLevel: (at: StorageAtInput) => typedError<StorageLevelView, Coded>(__TAURI_INVOKE("storage_level", { at })),
+	/**  The biggest files in a level, at any depth. `storage_not_found` as for `storage_level`. */
+	storageBiggest: (at: StorageAtInput) => typedError<BigFileView[], Coded>(__TAURI_INVOKE("storage_biggest", { at })),
 	/**  How full the disks with Locations on them are. */
 	storageDisks: () => typedError<StorageDiskView[], Coded>(__TAURI_INVOKE("storage_disks")),
+	/**  The apps on this computer, with the sizes the system keeps. */
+	appsList: () => typedError<AppView[], Coded>(__TAURI_INVOKE("apps_list")),
+	/**  The sizes the system doesn't keep, measured now: it can take a while. */
+	appsSizes: () => typedError<AppSizeView[], Coded>(__TAURI_INVOKE("apps_sizes")),
+	/**  What starts with the computer, as far as the system shows it. */
+	appsStartup: () => typedError<StartupView[], Coded>(__TAURI_INVOKE("apps_startup")),
+	/**  Which apps use the most memory and processor time now. Asked only while the screen is open. */
+	appsActivity: () => typedError<ActivityView, Coded>(__TAURI_INVOKE("apps_activity")),
+	/**  Shows an app in the file manager. The path comes from the system's own list, by ID. */
+	appsReveal: (id: string) => typedError<null, Coded>(__TAURI_INVOKE("apps_reveal", { id })),
+	/**  The system screens this OS has: the UI hides the buttons of the others. */
+	appsOpenSettings: (pane: AppsPane) => typedError<null, Coded>(__TAURI_INVOKE("apps_open_settings", { pane })),
 	historyList: (before: number | null, sources: string[], limit: number) => typedError<HistoryPage, Coded>(__TAURI_INVOKE("history_list", { before, sources, limit })),
 	historyEntries: (batchId: number) => typedError<HistoryEntry[], Coded>(__TAURI_INVOKE("history_entries", { batchId })),
 	/**  Undoes a batch, or the operations of it the user picked (`operations`). */
@@ -198,6 +219,14 @@ export const events = {
 };
 
 /* Types */
+export type ActivityView = {
+	memory_total: number | null,
+	memory_used: number | null,
+	cpu: number | null,
+	/**  The apps that use the most memory, and those that use the most processor time. */
+	apps: AppUseView[],
+};
+
 export type AnalysisOutcome = "done" | "cancelled" | "failed";
 
 export type AnalysisPhase = 
@@ -216,6 +245,34 @@ export type AppInfo = {
 	os: string,
 };
 
+export type AppSizeView = {
+	id: string,
+	bytes: number | null,
+};
+
+/**  An app and its helpers, as they run now. */
+export type AppUseView = {
+	name: string,
+	memory: number | null,
+	/**  Percent of the whole processor. */
+	cpu: number | null,
+	processes: number,
+};
+
+export type AppView = {
+	id: string,
+	name: string,
+	version: string | null,
+	/**  `None`: not known (yet); see `measurable`. */
+	bytes: number | null,
+	/**  `apps_sizes` can tell its size. */
+	measurable: boolean,
+	/**  Unix milliseconds; `None` when the system doesn't keep it. */
+	last_used: number | null,
+	/**  `apps_reveal` can show it. */
+	can_reveal: boolean,
+};
+
 export type Appearance = {
 	preference: ThemePreference,
 	/**  The theme actually shown: the override, or what the OS uses when following it. */
@@ -226,6 +283,15 @@ export type Appearance = {
 export type AppearanceChanged = {
 	appearance: Appearance,
 };
+
+/**  The system screens the Apps screen can open. */
+export type AppsPane = 
+/**  Where the user switches startup apps on and off. */
+"startup" | 
+/**  Where the user uninstalls apps. */
+"installed" | 
+/**  The system's own process list, where the user can stop an app that hangs. */
+"activity";
 
 /**  Sent while a plan is applied, at most 10 times a second, and once more when it ends. */
 export type BatchProgress = {
@@ -245,12 +311,20 @@ export type BatchReportView = {
 	status: string,
 	ops_total: number | null,
 	done: number | null,
+	/**  Of `done`: deleted for good, not in the Trash. */
+	deleted: number | null,
 	skipped: number | null,
 	failed: number | null,
 	/**  Trashed, but where is unknown: Finder or Explorer's Put Back is the way. */
 	unknown: number | null,
 	bytes_done: number | null,
 	errors: ErrorCount[],
+};
+
+/**  One of the biggest files, with the name of its folder (never the path). */
+export type BigFileView = {
+	folder: string,
+	entry: StorageEntryView,
 };
 
 /**  One candidate: the Item, why, how sure, what trashing it frees. */
@@ -311,6 +385,8 @@ export type ConsentChoice = {
 	confirmed: boolean,
 	/**  The N of "delete N permanently" for volumes without a Trash. */
 	delete_permanently: number | null,
+	/**  That N is everything in the plan: delete it for good instead of to the Trash. */
+	instead_of_trash?: boolean,
 };
 
 export type DateSourceView = "created" | "modified" | "exif_date";
@@ -520,6 +596,8 @@ export type ItemView = {
  */
 export type ItemsFilter = {
 	locations?: number[],
+	/**  The ID of a folder: only what is directly in it. */
+	folder: number | null,
 	/**  Type category codes (`images`, `pdfs`…). */
 	categories?: string[],
 	min_size: number | null,
@@ -810,6 +888,14 @@ export type SortSpec = {
 	descending: boolean,
 };
 
+export type StartupView = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	/**  For every user of this computer. */
+	everyone: boolean,
+};
+
 export type StatsView = {
 	/**  Since the first day anything was counted. */
 	bytes_reclaimed: number | null,
@@ -929,10 +1015,15 @@ export type TidySkipView = {
 	names: string[],
 };
 
-/**  How much the Trash holds now. `None`: the OS won't say (macOS without Full Disk Access). */
+/**  How much the Trash holds now. `None`: it can't be told. */
 export type TrashUsageView = {
 	bytes: number | null,
 	items: number | null,
+	/**
+	 *  The OS won't show the Trash (macOS without Full Disk Access): this is only what Kipple put
+	 *  there and is still there, and a folder in it has no size.
+	 */
+	only_kipple: boolean,
 };
 
 /**  How an Undo or a rollback went. */

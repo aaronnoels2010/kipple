@@ -82,6 +82,10 @@ impl Facts for FakeFacts {
         self.protected.is_protected(path)
     }
 
+    fn is_off_limits(&self, path: &Path) -> bool {
+        self.protected.is_off_limits(path)
+    }
+
     fn volume_of(&self, path: &Path) -> Option<VolumeInfo> {
         self.volume_lookups.set(self.volume_lookups.get() + 1);
         self.volume(path)

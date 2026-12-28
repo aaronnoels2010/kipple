@@ -108,6 +108,16 @@ fn parse_mountinfo(text: &str) -> Vec<Mount> {
         .collect()
 }
 
+/// Whether `dir` (a real path) is a mount point or has one somewhere in it, bind mounts included.
+pub(crate) fn has_mount(dir: &Path) -> std::io::Result<bool> {
+    let table = std::fs::read_to_string("/proc/self/mountinfo")?;
+    Ok(mounted_in(&parse_mountinfo(&table), dir))
+}
+
+fn mounted_in(mounts: &[Mount], dir: &Path) -> bool {
+    mounts.iter().any(|m| m.mount_point.starts_with(dir))
+}
+
 /// The mount ID of the mount holding `path` (Linux 5.8+): unlike the device number, it also
 /// identifies btrfs subvolumes correctly.
 fn mount_id(path: &Path) -> Option<u64> {
@@ -322,7 +332,7 @@ impl NativeLastUsed {
 const LIST_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// A list as text; a cut inside a multi-byte character costs that character, not the list.
-fn read_text(path: &Path) -> Option<String> {
+pub(super) fn read_text(path: &Path) -> Option<String> {
     let bytes = super::recent_files::read_capped(path, LIST_LIMIT)?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -407,6 +417,10 @@ mod tests {
 40 22 0:51 / /mnt/share rw - cifs //nas/share rw,vers=3.0
 41 22 0:52 /@home /home rw shared:5 master:2 - btrfs /dev/sda2 ro,space_cache=v2";
         let mounts = parse_mountinfo(text);
+        for mount in &mounts {
+            assert!(mounted_in(&mounts, &mount.mount_point));
+        }
+        assert!(!mounted_in(&mounts, Path::new("/nothing/mounted/here")));
         assert_eq!(mounts.len(), 4);
         assert_eq!(mounts[0].dev, (259, 2));
         assert_eq!(mounts[0].id, 22);
@@ -474,53 +488,24 @@ impl NativeInstalledApps {
 
 /// How long `rpm -qa` may take: it reads the whole package database, which is quick, but a
 /// locked or broken database can make it hang.
-const RPM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-/// The most of its output read: a few thousand packages take well under this.
-const RPM_OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
+pub(super) const RPM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// The packages `rpm -qa` lists, or none if it fails or takes longer than `timeout` (then it is
 /// killed). The detector checks for a cancel right after the port answers, so a cancel waits at
 /// most this long.
 fn rpm_packages(timeout: std::time::Duration) -> Vec<InstalledApp> {
-    use std::io::Read;
-    let Ok(mut child) = std::process::Command::new("rpm")
-        .args(["-qa", "--qf", "%{NAME}\t%{VERSION}\n"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
-        return Vec::new();
-    };
-    // Read while it runs: a full pipe would make it wait for us forever.
-    let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(out) = stdout {
-            let _ = out.take(RPM_OUTPUT_LIMIT).read_to_end(&mut bytes);
-        }
-        bytes
-    });
-    let started = std::time::Instant::now();
-    let succeeded = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if started.elapsed() < timeout => {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-        }
-    };
-    let bytes = reader.join().unwrap_or_default();
-    if succeeded {
-        super::installed::parse_rpm_list(&String::from_utf8_lossy(&bytes))
-    } else {
-        Vec::new()
+    match rpm_output(&["-qa", "--qf", "%{NAME}\t%{VERSION}\n"], timeout) {
+        Some((true, text)) => super::installed::parse_rpm_list(&text),
+        _ => Vec::new(),
     }
+}
+
+/// What `rpm` answers, and whether it succeeded; `None` if it can't run.
+pub(super) fn rpm_output(
+    args: &[impl AsRef<std::ffi::OsStr>],
+    timeout: std::time::Duration,
+) -> Option<(bool, String)> {
+    super::command::output("rpm", args, timeout)
 }
 
 impl InstalledApps for NativeInstalledApps {

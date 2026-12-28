@@ -109,6 +109,8 @@ pub struct BatchReportView {
     pub status: String,
     pub ops_total: f64,
     pub done: f64,
+    /// Of `done`: deleted for good, not in the Trash.
+    pub deleted: f64,
     pub skipped: f64,
     pub failed: f64,
     /// Trashed, but where is unknown: Finder or Explorer's Put Back is the way.
@@ -132,6 +134,10 @@ pub struct ConsentChoice {
     pub confirmed: bool,
     /// The N of "delete N permanently" for volumes without a Trash.
     pub delete_permanently: Option<u32>,
+    /// That N is everything in the plan: delete it for good instead of to the Trash.
+    #[serde(default)]
+    #[specta(optional)]
+    pub instead_of_trash: bool,
 }
 
 /// One operation a batch didn't do.
@@ -247,6 +253,7 @@ pub(crate) fn report_view(report: &BatchReport) -> BatchReportView {
         status: report.status.code().to_string(),
         ops_total: f(report.ops_total),
         done: f(report.done),
+        deleted: f(report.deleted),
         skipped: f(report.skipped),
         failed: f(report.failed),
         unknown: f(report.unknown),
@@ -695,6 +702,7 @@ impl PlansState {
         let consent = Consent {
             confirmed: consent.confirmed,
             delete_permanently: consent.delete_permanently.map(|n| n as usize),
+            instead_of_trash: consent.instead_of_trash,
         };
         let mut db = self.db()?;
         let facts = self.facts(locations)?;

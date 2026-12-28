@@ -33,7 +33,7 @@ impl FileOps for OneEntry {
     fn remove_empty_dir(&self, _: &Path) -> std::io::Result<()> {
         unreachable!("undo only looks")
     }
-    fn remove_permanently(&self, _: &Path) -> std::io::Result<()> {
+    fn remove_permanently(&self, _: &Path, _: &dyn Fn(&Path) -> bool) -> std::io::Result<()> {
         unreachable!("undo only looks")
     }
 }

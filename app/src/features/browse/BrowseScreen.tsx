@@ -11,7 +11,8 @@ import { useBrowseState } from "./BrowseProvider";
 import { ConfirmOpenDialog } from "./ConfirmOpenDialog";
 import { QuickLook } from "./QuickLook";
 import { ItemGrid, ItemList } from "./ItemViews";
-import { isFiltered, isSearching, nextSort, shownLocation } from "./model";
+import { FolderPath, isFolderUp } from "./FolderPath";
+import { isFiltered, isSearching, nextSort, openFolder, shownFolder, shownLocation } from "./model";
 import { SearchScope } from "./SearchScope";
 import { ScanStatus } from "./ScanStatus";
 import { Toolbar } from "./Toolbar";
@@ -57,6 +58,20 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
 
   // The loaded pages only (at most MAX_PAGES): `offset` Items come before them.
   const items = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
+  const folder = shownFolder(state);
+  /** A folder opens here; anything else in its own app. */
+  const open = (id: number) => {
+    const item = items.find((i) => i.id === id);
+    if (item?.kind !== "dir") return void opener.open(id);
+    setSelectedId(undefined);
+    update(openFolder(state, item));
+  };
+  /** Back to the folder at `depth` (0 = the whole Location), with the one left selected. */
+  const goUp = (depth: number) => {
+    setSelectedId(state.folders[depth]?.id);
+    update({ folders: state.folders.slice(0, depth) });
+    focusFiles();
+  };
   const offset = query.data?.pageParams[0]?.start ?? 0;
   const { hasNextPage, isFetchingNextPage, fetchNextPage, hasPreviousPage, isFetchingPreviousPage, fetchPreviousPage } = query;
   const loadMore = useCallback(() => {
@@ -70,7 +85,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     items,
     selectedId,
     onSelect: setSelectedId,
-    onOpen: (id: number) => void opener.open(id),
+    onOpen: open,
     onReveal: (id: number) => void opener.reveal(id),
     onQuickLook: () => update({ preview: !state.preview }),
     offset,
@@ -91,6 +106,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     if (selected?.kind === "dir" && !selected.offline && !move?.clipboard.some((i) => i.id === selected.id)) {
       return { destination: { kind: "item", id: selected.id }, name: selected.name };
     }
+    if (folder && !move?.clipboard.some((i) => i.id === folder.id)) return { destination: { kind: "item", id: folder.id }, name: folder.name };
     const location = locations.data?.find((l) => l.id === shownLocation(state) && l.enabled && l.online);
     return location ? { destination: { kind: "location", id: location.id }, name: locationName(location) } : null;
   };
@@ -101,12 +117,20 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
   // When the selected file goes (trashed, moved), so do its action buttons: if one had the
   // focus, it goes back to the files rather than being lost to the page (K-8.5).
   const screenRef = useRef<HTMLDivElement>(null);
-  const files = () => screenRef.current?.querySelector<HTMLElement>('[role="listbox"], [role="grid"]');
+  // An empty folder has no list: the way back is the next best.
+  const files = () => screenRef.current?.querySelector<HTMLElement>('[role="listbox"], [role="grid"]') ?? screenRef.current?.querySelector<HTMLElement>("nav button");
   const focusFiles = () => files()?.focus();
   const hasSelection = selected !== undefined;
   useEffect(() => {
     if (!hasSelection) rescueFocus(files());
   }, [hasSelection]);
+  // A list goes away and comes back around an empty folder. Only once a folder was opened: the
+  // first list must not take the focus when the app starts.
+  const wentIn = useRef(false);
+  if (folder) wentIn.current = true;
+  useEffect(() => {
+    if (wentIn.current) rescueFocus(files());
+  }, [folder?.id, items.length]);
 
   let body;
   if (query.isError) {
@@ -129,7 +153,9 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
       ? { title: "empty.browse.title", body: "empty.browse.body" }
       : searching || isFiltered(state)
         ? { title: "browse.noMatches.title", body: "browse.noMatches.body" }
-        : { title: "browse.empty.title", body: "browse.empty.body" };
+        : folder
+          ? { title: "browse.emptyFolder.title", body: "browse.emptyFolder.body" }
+          : { title: "browse.empty.title", body: "browse.empty.body" };
     body = (
       <div className="grid flex-1 place-content-center">
         <EmptyState hen="nesting" title={<FormattedMessage id={empty.title} />} body={<FormattedMessage id={empty.body} />} />
@@ -150,6 +176,10 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
         const field = target.closest("input, textarea, select, .cm-editor");
         // Not when a player, the text view or a field is using Escape itself.
         if (e.key === "Escape" && state.preview && !e.defaultPrevented && !field && !target.closest("video, audio")) update({ preview: false });
+        if (folder && !field && isFolderUp(e.nativeEvent)) {
+          e.preventDefault();
+          goUp(state.folders.length - 1);
+        }
         // F2 renames the selected Item in place (K-6.5), wherever the focus is outside a field.
         if (e.key === "F2" && selectedId !== undefined && !field) {
           e.preventDefault();
@@ -175,6 +205,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     >
       <Toolbar />
       <SearchScope locations={locations.data ?? []} />
+      <FolderPath locations={locations.data ?? []} onGo={goUp} />
       <ScanStatus scans={scans} locations={locations.data ?? []} />
       <MoveNoticeBar />
       {opener.error && (
@@ -190,7 +221,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
         {state.preview && selected && (
           <QuickLook
             item={selected}
-            onOpenDefault={() => void opener.open(selected.id)}
+            onOpenDefault={() => open(selected.id)}
             onClose={() => {
               update({ preview: false });
               focusFiles();
@@ -203,7 +234,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
       )}
       {selectedId !== undefined && (
         <div role="toolbar" aria-label={intl.formatMessage({ id: "open.actions" })} className="flex gap-2">
-          <ActionButton icon={ExternalLink} label="open.action.open" keys="Enter" onClick={() => void opener.open(selectedId)} />
+          <ActionButton icon={ExternalLink} label="open.action.open" keys="Enter" onClick={() => open(selectedId)} />
           <ActionButton icon={FolderSearch} label="open.action.reveal" keys="R" onClick={() => void opener.reveal(selectedId)} />
           <ActionButton icon={PencilLine} label="rename.action.rename" keys="F2" onClick={() => startRename(selectedId)} />
           {move && selected && (

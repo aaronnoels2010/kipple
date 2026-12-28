@@ -40,13 +40,14 @@ interface Backend {
   scanned?: ScannedView;
   stats?: StatsView;
   trash?: TrashUsageView;
+  trashOpenFails?: boolean;
 }
 
 type Call = [string, any];
 
 function setup(world: Backend = {}) {
   const calls: Call[] = [];
-  const { summary = SUMMARY, scanned = { files: 9_000, bytes: 18_000_000_000 }, stats = STATS, trash = { bytes: 3_200_000_000, items: 142 } } = world;
+  const { summary = SUMMARY, scanned = { files: 9_000, bytes: 18_000_000_000 }, stats = STATS, trash = { bytes: 3_200_000_000, items: 142, only_kipple: false } } = world;
   mockIPC(
     (cmd, args) => {
       calls.push([cmd, args]);
@@ -59,13 +60,16 @@ function setup(world: Backend = {}) {
           return scanned;
         case "stats_summary":
           return stats;
+        case "trash_open":
+          if (world.trashOpenFails) throw { code: "open_failed", params: {} };
+          return null;
         case "trash_usage":
           return trash;
         case "history_list":
           return { batches: BATCHES, next: null };
         case "history_undo":
           return {
-            report: { batch_id: 8, status: "completed", ops_total: 142, done: 142, skipped: 0, failed: 0, unknown: 0, bytes_done: 0, errors: [] },
+            report: { batch_id: 8, status: "completed", ops_total: 142, done: 142, deleted: 0, skipped: 0, failed: 0, unknown: 0, bytes_done: 0, errors: [] },
             skipped: [],
             changed: 0,
           };
@@ -124,13 +128,43 @@ describe("Overview", () => {
     expect(screen.getByText("Space is freed once you empty the Trash.")).toBeInTheDocument();
   });
 
-  it("without the Trash's size, reminds only once Kipple trashed something", async () => {
-    setup({ trash: { bytes: null, items: null } });
-    expect(await screen.findByText("What Kipple cleaned up is in your Trash")).toBeInTheDocument();
+  it("opens the Trash, and says so when the system can't", async () => {
+    const world: Backend = { trashOpenFails: true };
+    const { calls } = setup(world);
+    const button = await screen.findByRole("button", { name: "Open Trash" });
+    fireEvent.click(button);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Your system couldn't open the Trash.");
+    world.trashOpenFails = false;
+    fireEvent.click(button);
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(calls.filter(([cmd]) => cmd === "trash_open")).toHaveLength(2);
+  });
+
+  it("measures the Trash again when the user comes back", async () => {
+    const { calls } = setup();
+    await screen.findByText("3.2 GB is now in your Trash");
+    fireEvent.focus(window);
+    await waitFor(() => expect(calls.filter(([cmd]) => cmd === "trash_usage")).toHaveLength(2));
+  });
+
+  it("in a Trash the system hides, says what Kipple put there that is still there", async () => {
+    setup({ trash: { bytes: 5_000_000, items: 3, only_kipple: true } });
+    expect(await screen.findByText("5 MB from Kipple is still in your Trash")).toBeInTheDocument();
+  });
+
+  it("counts items when only folders are left, which have no size", async () => {
+    setup({ trash: { bytes: 0, items: 2, only_kipple: true } });
+    expect(await screen.findByText("2 items from Kipple are still in your Trash")).toBeInTheDocument();
+  });
+
+  it("goes away when the Trash is empty, whatever Kipple moved there before", async () => {
+    setup({ trash: { bytes: 0, items: 0, only_kipple: true } });
+    expect(await screen.findByText("14.2 GB")).toBeInTheDocument();
+    expect(screen.queryByText(/in your Trash/)).toBeNull();
   });
 
   it("says nothing about the Trash before anything was done", async () => {
-    setup({ trash: { bytes: null, items: null }, stats: { bytes_reclaimed: 0, files_tidied: 0, since: null, days: [] } });
+    setup({ trash: { bytes: null, items: null, only_kipple: false }, stats: { bytes_reclaimed: 0, files_tidied: 0, since: null, days: [] } });
     expect(await screen.findByRole("heading", { name: "Space saved" })).toBeInTheDocument();
     expect(screen.getByText("0 files tidied")).toBeInTheDocument();
     expect(screen.queryByTestId("sparkline")).toBeNull();

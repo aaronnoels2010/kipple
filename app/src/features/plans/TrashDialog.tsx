@@ -12,16 +12,19 @@ import { usePlanFlow } from "./usePlanFlow";
 
 /**
  * Manual "Move to Trash" (K-4.10): the dry run of `plans_trash` for the Items in the shared plan
- * dialog (with its no-Trash consent), `plans_apply` with progress, then the toast with Undo.
+ * dialog (with its no-Trash consent, and "Delete permanently" for who wants the space at once),
+ * `plans_apply` with progress, then the toast with Undo.
  * `itemIds: null` = closed.
  */
 export function TrashDialog({
   itemIds,
   itemName,
+  bytes,
   onClose,
 }: {
   itemIds: number[] | null;
   itemName?: (id: number) => string | undefined;
+  bytes?: number;
   onClose: () => void;
 }) {
   const intl = useIntl();
@@ -40,6 +43,7 @@ export function TrashDialog({
     cancel();
     onClose();
     void client.invalidateQueries({ queryKey: ["items"] });
+    void client.invalidateQueries({ queryKey: ["storage"] });
   }, [phase, feedback, cancel, onClose, client]);
 
   return (
@@ -48,7 +52,9 @@ export function TrashDialog({
       title={<FormattedMessage id="trash.dialog.title" values={{ count: itemIds?.length ?? 0, trash }} />}
       applyLabel={(count) => <FormattedMessage id="trash.dialog.go" values={{ count, trash }} />}
       itemName={itemName}
-      onApply={(resolution, deletePermanently) => void apply(resolution, deletePermanently)}
+      canDelete
+      bytes={bytes}
+      onApply={(resolution, deletePermanently, insteadOfTrash) => void apply(resolution, deletePermanently, insteadOfTrash)}
       onCancel={() => {
         cancel();
         onClose();

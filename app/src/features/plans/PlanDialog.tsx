@@ -37,6 +37,8 @@ export function PlanDialog({
   applyLabel,
   itemName,
   details,
+  canDelete = false,
+  bytes,
   onApply,
   onCancel,
 }: {
@@ -48,15 +50,22 @@ export function PlanDialog({
   itemName?: (id: number) => string | undefined;
   /** More about the plan, under the summary (cleanup: a line per detector). */
   details?: (plan: PlanView) => ReactNode;
-  /** `deletePermanently` is the N of a typed `delete N`: those files are deleted for good. */
-  onApply: (resolution: Resolution | null, deletePermanently: number | null) => void;
+  /** Offers "Delete permanently" beside the Trash. */
+  canDelete?: boolean;
+  /** What the Items take, when the caller knows better than the plan (a folder with its files). */
+  bytes?: number;
+  /** `deletePermanently` is the N of a typed `delete N`: those files are deleted for good.
+   * `insteadOfTrash`: that is all of them, by the user's choice. */
+  onApply: (resolution: Resolution | null, deletePermanently: number | null, insteadOfTrash: boolean) => void;
   onCancel: () => void;
 }) {
   const intl = useIntl();
   const bodyId = useId();
   const [resolution, setResolution] = useState<Resolution>("keep_both");
   // The no-Trash step: shown, then what the user chose (`undefined` = not asked yet).
-  const [consenting, setConsenting] = useState(false);
+  // "all": the user chose to delete everything for good.
+  const [consenting, setConsenting] = useState<false | "no-trash" | "all">(false);
+  const [insteadOfTrash, setInsteadOfTrash] = useState(false);
   const [consent, setConsent] = useState<number | null | undefined>(undefined);
   const shownId = phase.kind === "ready" || phase.kind === "applying" ? phase.plan.id : null;
   // A new plan starts from the default choice again.
@@ -65,6 +74,7 @@ export function PlanDialog({
     setLastId(shownId);
     setResolution("keep_both");
     setConsenting(false);
+    setInsteadOfTrash(false);
     setConsent(undefined);
   }
   const open = phase.kind === "making" || phase.kind === "ready" || phase.kind === "applying" || phase.kind === "failed";
@@ -75,17 +85,22 @@ export function PlanDialog({
   const progress = phase.kind === "applying" ? phase.progress : null;
   const trash = trashName(intl, currentOs());
   const choice = summary?.conflicts ? resolution : null;
-  const run = (deletePermanently: number | null) => {
+  const run = (deletePermanently: number | null, instead = false) => {
     setConsent(deletePermanently);
+    setInsteadOfTrash(instead);
     setConsenting(false);
-    onApply(choice, deletePermanently);
+    onApply(choice, deletePermanently, instead);
   };
+  const all = consenting === "all";
+  // The plan has no size for a folder: say none rather than one that is too low.
+  const allBytes = bytes ?? (plan?.operations.every((op) => (op.size ?? 0) > 0) ? summary?.bytes : undefined);
+  const deletable = summary ? summary.runnable + summary.noTrash : 0;
   const go = () => {
-    if (summary && summary.noTrash > 0 && consent === undefined) setConsenting(true);
-    else run(consent ?? null);
+    if (summary && summary.noTrash > 0 && consent === undefined) setConsenting("no-trash");
+    else run(consent ?? null, insteadOfTrash);
   };
   // What the confirm button counts: with the consent given, the files deleted for good too.
-  const count = summary ? summary.runnable + (consent ?? 0) : 0;
+  const count = insteadOfTrash ? (consent ?? 0) : summary ? summary.runnable + (consent ?? 0) : 0;
 
   return (
     <Modal
@@ -99,13 +114,14 @@ export function PlanDialog({
     >
       {consenting && summary ? (
         <Consent
-          count={summary.noTrash}
-          bytes={summary.noTrashBytes}
-          others={summary.runnable}
+          all={all}
+          count={all ? deletable : summary.noTrash}
+          bytes={all ? allBytes : summary.noTrashBytes}
+          others={all ? 0 : summary.runnable}
           trash={trash}
           bodyId={bodyId}
-          onKeep={() => (summary.runnable > 0 ? run(null) : onCancel())}
-          onDelete={() => run(summary.noTrash)}
+          onKeep={() => (all ? setConsenting(false) : summary.runnable > 0 ? run(null) : onCancel())}
+          onDelete={() => (all ? run(deletable, true) : run(summary.noTrash))}
         />
       ) : (
         <>
@@ -124,7 +140,7 @@ export function PlanDialog({
         {plan && summary && (
           <>
             <p>
-              <FormattedMessage id="plan.dialog.summary" values={{ count: summary.files, size: formatBytes(intl, summary.bytes) }} />
+              <FormattedMessage id="plan.dialog.summary" values={{ count: summary.files, size: formatBytes(intl, bytes ?? summary.bytes) }} />
             </p>
             {details?.(plan)}
             <ul aria-label={intl.formatMessage({ id: "plan.dialog.files" })} className="grid max-h-40 gap-0.5 overflow-auto rounded-md border border-border bg-surface-2 px-3 py-2">
@@ -190,6 +206,12 @@ export function PlanDialog({
             {confirm && (
               <p role="alert" className="rounded-md bg-comb-soft px-3 py-2 text-comb">
                 <FormattedMessage id="plan.error.planNeedsConfirmation" values={confirm.params} />
+                {!!consent && (
+                  <>
+                    {" "}
+                    <FormattedMessage id="plan.dialog.confirmDelete" values={{ count: consent, trash }} />
+                  </>
+                )}
               </p>
             )}
             {applying && (
@@ -212,7 +234,12 @@ export function PlanDialog({
           </>
         )}
       </div>
-      <div className="mt-5 flex justify-end gap-2">
+      <div className="mt-5 flex flex-wrap justify-end gap-2">
+        {canDelete && !confirm && deletable > 0 && (
+          <button type="button" disabled={applying} onClick={() => setConsenting("all")} className={`${SECONDARY} me-auto text-comb`}>
+            <FormattedMessage id="plan.dialog.deleteInstead" />
+          </button>
+        )}
         <Dialog.Close disabled={applying} className={SECONDARY}>
           <FormattedMessage id={phase.kind === "failed" ? "plan.dialog.close" : "plan.dialog.cancel"} />
         </Dialog.Close>
@@ -220,11 +247,13 @@ export function PlanDialog({
           <button
             type="button"
             autoFocus
-            disabled={applying || summary.runnable + summary.noTrash === 0}
+            disabled={applying || deletable === 0}
             onClick={go}
-            className={PRIMARY}
+            className={confirm && insteadOfTrash ? DANGER : PRIMARY}
           >
-            {confirm ? (
+            {confirm && insteadOfTrash ? (
+              <FormattedMessage id="plan.consent.delete" values={{ count }} />
+            ) : confirm ? (
               <FormattedMessage id="plan.dialog.confirm" values={{ count }} />
             ) : count === 0 && summary.noTrash > 0 ? (
               <FormattedMessage id="plan.dialog.next" />
@@ -243,6 +272,7 @@ export function PlanDialog({
 /** The no-Trash consent (DESIGN.md §9): calm words, the count, a typed `delete N` (translated;
  * case and spaces don't matter, the number must be exact), and "Keep files" as the default focus. */
 function Consent({
+  all,
   count,
   bytes,
   others,
@@ -251,8 +281,11 @@ function Consent({
   onKeep,
   onDelete,
 }: {
+  /** The user chose this; otherwise the drive has no Trash. */
+  all: boolean;
   count: number;
-  bytes: number;
+  /** `undefined` when it isn't known. */
+  bytes?: number;
   /** Files that go to the Trash either way. */
   others: number;
   trash: string;
@@ -276,10 +309,10 @@ function Consent({
         <OctagonAlert size={20} strokeWidth={1.9} aria-hidden="true" className="mt-1 shrink-0 text-comb" />
         <div>
           <Dialog.Title className="font-display text-xl font-semibold font-soft">
-            <FormattedMessage id="plan.consent.title" values={{ trash }} />
+            <FormattedMessage id={all ? "plan.consent.all.title" : "plan.consent.title"} values={{ count, trash }} />
           </Dialog.Title>
           <p id={bodyId} className="text-muted">
-            <FormattedMessage id="plan.consent.body" values={{ count, size: formatBytes(intl, bytes), trash }} />
+            <FormattedMessage id={all ? "plan.consent.all.body" : "plan.consent.body"} values={{ count, sized: String(bytes !== undefined), size: formatBytes(intl, bytes ?? 0), trash }} />
           </p>
         </div>
       </header>
@@ -296,11 +329,11 @@ function Consent({
         className="h-[34px] w-full rounded-md border border-border bg-surface px-2 font-mono"
       />
       <p className="mt-2 text-[13px] text-muted">
-        <FormattedMessage id={others > 0 ? "plan.consent.keepOthers" : "plan.consent.tip"} values={{ count: others, trash }} />
+        <FormattedMessage id={all ? "plan.consent.all.tip" : others > 0 ? "plan.consent.keepOthers" : "plan.consent.tip"} values={{ count: others, trash }} />
       </p>
       <div className="mt-5 flex justify-end gap-2">
         <button ref={keep} type="button" onClick={onKeep} className={SECONDARY}>
-          <FormattedMessage id="plan.consent.keep" />
+          <FormattedMessage id={all ? "plan.consent.all.back" : "plan.consent.keep"} />
         </button>
         <button type="button" disabled={!matches} onClick={onDelete} className={DANGER}>
           <FormattedMessage id="plan.consent.delete" values={{ count }} />

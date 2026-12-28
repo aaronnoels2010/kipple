@@ -55,11 +55,10 @@ test("a drive without a Trash: nothing is deleted until the user types the phras
   await consent.getByRole("textbox").fill("Delete 1");
   await remove.click();
 
-  await expect(toast(page)).toContainText("Undo");
+  await expect(toast(page)).toContainText("Deleted 1 item permanently.");
   const now = await files(page);
   expect(now).not.toContain("downloads/invoice-2026-11.pdf");
   expect(now).not.toContain("trash/invoice-2026-11.pdf");
-  // Deleted for good: Undo can't bring it back, and says so.
-  await toast(page).getByRole("button", { name: "Undo" }).click();
-  await expect(toast(page)).toContainText("Put back 0 files. 1 couldn't be put back.");
+  // Deleted for good: no Undo that couldn't do anything.
+  await expect(toast(page).getByRole("button", { name: "Undo" })).toHaveCount(0);
 });

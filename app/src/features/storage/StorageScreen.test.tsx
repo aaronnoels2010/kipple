@@ -83,7 +83,7 @@ describe("Storage", () => {
           : level([entry({ item_id: 8, name: "trip.mp4", kind: "file", category: "videos" })]),
     );
     expect(await screen.findByText("50 B free of 1 KB")).toBeInTheDocument();
-    expect(screen.getByText("95% used · with Downloads")).toBeInTheDocument();
+    expect(screen.getByText("In your folders: Downloads")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("button", { name: /^Downloads/ }));
     const films = await screen.findByRole("button", { name: /^Films/ });
     films.focus();
@@ -120,6 +120,23 @@ describe("Storage", () => {
     renderStorage(() => level([], { bytes: 0, files: 0 }));
     expect(await screen.findByText("Nothing to map yet")).toBeInTheDocument();
     expect(await screen.findByText("50 B free of 1 KB")).toBeInTheDocument();
+  });
+
+  it("splits a disk in your folders, everything else and free", async () => {
+    renderStorage(() => level([entry({ location_id: 1, item_id: null, bytes: 150 })]));
+    const disks = within(await screen.findByRole("list", { name: "Disks" }));
+    expect((await disks.findByText("In your folders: Downloads")).closest("li")).toHaveTextContent("150 B");
+    expect(disks.getByText(/^Everything else/).closest("li")).toHaveTextContent("800 B");
+    expect(disks.getByText("Free").closest("li")).toHaveTextContent("50 B");
+  });
+
+  it("reads the free space again when the user comes back", async () => {
+    const calls = renderStorage(() => level([entry({})]));
+    await screen.findByText("50 B free of 1 KB");
+    const count = () => calls.filter(([cmd]) => cmd === "storage_disks").length;
+    const before = count();
+    fireEvent.focus(window);
+    await waitFor(() => expect(count()).toBe(before + 1));
   });
 
   it("says so when the free space can't be read", async () => {

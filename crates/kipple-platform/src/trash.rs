@@ -254,15 +254,19 @@ pub(crate) fn tree_size(path: &Path) -> u64 {
     })
 }
 
-/// (bytes, items) of what is directly in `dir`: each file or folder counts as one item.
+/// (bytes, items) of what is directly in `dir`: each file or folder counts as one item. Not the
+/// `.DS_Store` that Finder keeps there: a Trash with only that is empty.
 #[cfg_attr(windows, allow(dead_code))] // the Windows usage comes from the Shell
 pub(crate) fn folder_usage(dir: &Path) -> (u64, u64) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return (0, 0);
     };
-    entries.flatten().fold((0, 0), |(bytes, items), entry| {
-        (bytes + tree_size(&entry.path()), items + 1)
-    })
+    entries
+        .flatten()
+        .filter(|entry| entry.file_name() != ".DS_Store")
+        .fold((0, 0), |(bytes, items), entry| {
+            (bytes + tree_size(&entry.path()), items + 1)
+        })
 }
 
 impl From<(u64, u64)> for TrashUsage {

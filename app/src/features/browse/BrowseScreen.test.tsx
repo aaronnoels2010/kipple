@@ -310,6 +310,29 @@ describe("Browse", () => {
     await waitFor(() => expect(called(calls, "items_reveal")).toHaveLength(2));
   });
 
+  it("opens a folder in Kipple, not in the file manager, and goes back with the folder selected", async () => {
+    const page = { items: [item(5, "Films", { kind: "dir" }), item(6, "a.txt")], next: null };
+    const calls = backend({ pages: [page] });
+    renderBrowse();
+    fireEvent.click(await screen.findByRole("button", { name: /Downloads/ }));
+    await list();
+    fireEvent.doubleClick(rows()[0]!);
+    const path = await screen.findByRole("navigation", { name: "Folder path" });
+    expect(path).toHaveTextContent("DownloadsFilms");
+    await waitFor(() => expect(called(calls, "items_query").at(-1).filter).toMatchObject({ locations: [1], folder: 5 }));
+    expect(called(calls, "items_open")).toEqual([]);
+    fireEvent.click(within(path).getByRole("button", { name: "Back to the folder above" }));
+    expect(screen.queryByRole("navigation", { name: "Folder path" })).toBeNull();
+    // Each folder has its own list: no row of the folder before stays to click on.
+    await waitFor(() => expect(screen.getByRole("listbox", { name: "Files" })).toHaveAttribute("aria-activedescendant", "item-5"));
+    expect(await list()).toHaveFocus();
+    // The same with the keyboard.
+    fireEvent.keyDown(await list(), { key: "Enter" });
+    await screen.findByRole("navigation", { name: "Folder path" });
+    fireEvent.keyDown(await list(), { key: "ArrowUp", altKey: true });
+    expect(screen.queryByRole("navigation", { name: "Folder path" })).toBeNull();
+  });
+
   it("opens the Move to Trash dry run with Delete, but not for an online-only file", async () => {
     const calls = backend({ pages: [{ items: [item(1, "a.txt"), item(2, "cloud.txt", { is_placeholder: true })], next: null }] });
     renderBrowse();

@@ -3,6 +3,8 @@
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::has_mount;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -22,6 +24,10 @@ mod thumbnailer_files;
 #[cfg(target_os = "linux")]
 mod thumbnailers;
 
+mod activity;
+mod apps;
+#[cfg(unix)]
+mod command;
 mod handles;
 mod installed;
 mod io_priority;
@@ -37,6 +43,8 @@ mod trash_native;
 mod trashinfo;
 mod zone;
 
+pub use activity::{Activity, ActivityMonitor, AppUse};
+pub use apps::{AppDetails, StartupItem, app_details, folder_sizes, startup_items};
 pub use handles::{open_for_read, path_of_open_file};
 pub use io_priority::BackgroundIo;
 #[cfg(target_os = "linux")]

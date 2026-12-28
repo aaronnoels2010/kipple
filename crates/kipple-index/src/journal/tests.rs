@@ -300,3 +300,23 @@ fn history_counts_files_not_the_folders_made_or_removed_on_the_way() {
     let c = &page[0].counts;
     assert_eq!((c.files, c.done, c.pending), (2, 1, 1));
 }
+
+#[test]
+fn what_was_trashed_is_listed_once_it_is_done() {
+    let mut db = StateDb::open_in_memory().unwrap();
+    let trash = |seq| NewEntry {
+        op_kind: OpKind::Trash,
+        ..entry(seq, "")
+    };
+    let (_, ids) = db
+        .begin_batch(&batch(3), &[trash(0), trash(1), entry(2, "")])
+        .unwrap();
+    let with_undo = |id, undo: &str| EntryUpdate {
+        undo_json: Some(undo.into()),
+        ..done(id, 2_000)
+    };
+    // The second trash never ran; the third step is a move.
+    db.update_entries(&[with_undo(ids[0], "trashed"), with_undo(ids[2], "moved")])
+        .unwrap();
+    assert_eq!(db.trashed_undo_infos().unwrap(), ["trashed"]);
+}

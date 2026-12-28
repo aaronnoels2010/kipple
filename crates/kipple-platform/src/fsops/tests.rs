@@ -138,7 +138,7 @@ fn only_an_empty_folder_is_removed() {
 }
 
 #[test]
-fn permanent_removal_takes_files_and_empty_folders_and_never_follows_a_link() {
+fn permanent_removal_takes_a_folder_with_all_in_it_and_never_follows_a_link() {
     let tmp = dir();
     let (file, folder, target) = (
         tmp.path().join("f"),
@@ -148,25 +148,36 @@ fn permanent_removal_takes_files_and_empty_folders_and_never_follows_a_link() {
     fs::write(&file, "x").unwrap();
     fs::create_dir_all(folder.join("inner")).unwrap();
     fs::write(folder.join("inner").join("y"), "y").unwrap();
-    NativeFileOps.remove_permanently(&file).unwrap();
-    // Not a folder with something in it: that was added or left after the review.
-    assert!(NativeFileOps.remove_permanently(&folder).is_err());
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("keep"), "k").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, folder.join("inner").join("link")).unwrap();
+    NativeFileOps.remove_permanently(&file, &|_| false).unwrap();
+    // Something deep inside must stay: nothing at all is removed.
+    let keep = |p: &Path| p.ends_with("inner/y");
+    let refused = NativeFileOps
+        .remove_permanently(&folder, &keep)
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
     assert!(folder.join("inner").join("y").exists());
-    fs::remove_file(folder.join("inner").join("y")).unwrap();
-    fs::remove_dir(folder.join("inner")).unwrap();
-    NativeFileOps.remove_permanently(&folder).unwrap();
+    NativeFileOps
+        .remove_permanently(&folder, &|_| false)
+        .unwrap();
     assert!(!file.exists() && !folder.exists());
     #[cfg(unix)]
     {
-        fs::create_dir(&target).unwrap();
-        fs::write(target.join("keep"), "k").unwrap();
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        NativeFileOps.remove_permanently(&link).unwrap();
-        assert!(!link.exists() && target.join("keep").exists());
+        NativeFileOps.remove_permanently(&link, &|_| false).unwrap();
+        assert!(fs::symlink_metadata(&link).is_err());
+        // An empty folder that is itself another drive.
+        let empty = tmp.path().join("drive");
+        fs::create_dir(&empty).unwrap();
+        let volume = volume_of(&fs::metadata(&empty).unwrap());
+        assert!(check_tree(&empty, volume, &|_| false).is_ok());
+        assert!(check_tree(&empty, volume + 1, &|_| false).is_err());
     }
-    #[cfg(windows)]
-    let _ = target;
+    assert!(target.join("keep").exists());
 }
 
 #[test]

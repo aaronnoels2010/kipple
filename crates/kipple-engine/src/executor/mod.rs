@@ -25,7 +25,7 @@ mod classify;
 mod faults;
 mod undo;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -122,6 +122,10 @@ pub struct ApplyRequest {
     /// number of operations that would be deleted for good, and only if the policy allows it
     /// (never for rules). Otherwise those operations are skipped as `no_trash_on_volume`.
     pub permanent_delete_consent: Option<usize>,
+    /// The user chose "delete permanently" for the whole batch, also where there is a Trash.
+    /// The consent above then covers every Trash operation that can run, up to its number:
+    /// fewer can be left by now, and they are all ones the user saw.
+    pub permanent_delete_all: bool,
 }
 
 impl ApplyRequest {
@@ -131,6 +135,7 @@ impl ApplyRequest {
             source_ref: None,
             confirmed: false,
             permanent_delete_consent: None,
+            permanent_delete_all: false,
         }
     }
 }
@@ -174,6 +179,8 @@ pub struct BatchReport {
     pub status: BatchStatus,
     pub ops_total: usize,
     pub done: usize,
+    /// Of `done`: deleted for good, so there is no undo.
+    pub deleted: usize,
     pub skipped: usize,
     pub failed: usize,
     /// Trashed, but where is unknown (not restorable by Kipple).
@@ -320,6 +327,8 @@ pub struct Executor<'a> {
     /// When the plan being run was made: what its sources were seen by, where their stamps
     /// don't say. `None` for an inverse plan.
     plan_made: Option<Timestamp>,
+    /// Files and folders this apply deleted for good.
+    deleted: usize,
 }
 
 impl std::fmt::Debug for Executor<'_> {
@@ -357,6 +366,7 @@ impl<'a> Executor<'a> {
             last_flush: Timestamp(0),
             last_event: None,
             plan_made: None,
+            deleted: 0,
         }
     }
 
@@ -418,7 +428,8 @@ impl<'a> Executor<'a> {
         let bytes: u64 = steps.iter().map(Step::bytes).sum();
         self.check_policy(steps.len(), bytes, request)?;
         self.plan_made = Some(plan.created_at);
-        self.run_batch(&plan.id.0, plan.kind, &steps, request, None)
+        let reviewed = plan.validated_at.map(|_| plan.issues.as_slice());
+        self.run_batch(&plan.id.0, plan.kind, &steps, request, None, reviewed)
     }
 
     /// Runs what is left of an **interrupted** batch (K-4.7), in the same batch: the steps that
@@ -459,6 +470,7 @@ impl<'a> Executor<'a> {
             &steps,
             request,
             Some(Resume { batch, entries }),
+            None,
         )
     }
 
@@ -482,7 +494,7 @@ impl<'a> Executor<'a> {
             ..request.clone()
         };
         self.plan_made = None;
-        self.run_batch(&plan.id, PlanKind::Undo, &steps, &request, None)
+        self.run_batch(&plan.id, PlanKind::Undo, &steps, &request, None, None)
     }
 
     /// Puts back what an interrupted batch did (K-4.7): the inverse of its `done` steps, built
@@ -629,6 +641,7 @@ impl<'a> Executor<'a> {
         steps: &[Step<'_>],
         request: &ApplyRequest,
         resume: Option<Resume>,
+        reviewed: Option<&[Issue]>,
     ) -> Result<BatchReport, ExecutorError> {
         let now = self.now();
         let bytes_total: u64 = steps.iter().map(Step::bytes).sum();
@@ -655,7 +668,7 @@ impl<'a> Executor<'a> {
                     .push(issue);
             }
         }
-        let permanent = permanent_deletes(steps, &blocking_by_step, request);
+        let permanent = permanent_deletes(steps, &blocking_by_step, request, reviewed);
 
         let mut prepared = Vec::with_capacity(steps.len());
         let mut entries = Vec::new();
@@ -725,6 +738,7 @@ impl<'a> Executor<'a> {
         self.volume_cache.borrow_mut().clear();
         self.last_flush = now;
         self.last_event = None;
+        self.deleted = 0;
         let mut tally = Tally::default();
         let direction = self.stat_direction(kind, request)?;
         let mut stats = StatDelta::default();
@@ -745,7 +759,7 @@ impl<'a> Executor<'a> {
         // A crash here leaves a batch whose entries are all final but possibly not yet written.
         self.fault(prepared.len(), "", Phase::Before)?;
         self.flush()?;
-        let report = tally.report(batch, files);
+        let report = tally.report(batch, files, self.deleted);
         let end = BatchEnd {
             status: report.status,
             finished_at: self.now(),
@@ -1315,12 +1329,27 @@ impl<'a> Executor<'a> {
         }
         let path = target.path().to_owned();
         if p.permanent {
-            // The user consented to this, per batch, for a volume with no Trash. Irreversible,
+            // The user consented to this, per batch (no Trash, or they chose it). Irreversible,
             // so it is journaled at once.
             let parent: Vec<&Path> = path.parent().into_iter().collect();
+            // The scan leaves protected files out, so the dry run never showed them: a folder
+            // that holds one stays.
+            let facts = self.facts;
+            let held = Cell::new(false);
+            let keep = |path: &Path| {
+                held.set(facts.is_off_limits(path));
+                held.get()
+            };
+            // Without links in it, so that what is inside is judged by its real path.
+            let Some(real) = facts.resolve_parent(&path) else {
+                return self.fail(p, ErrorInfo::new(ErrorCode::Protected));
+            };
             let outcome = self.step_io(p.index, "", PathRole::Source, &parent, |f| {
-                f.remove_permanently(&path)
+                f.remove_permanently(&real, &keep)
             })?;
+            if held.get() {
+                return self.fail(p, ErrorInfo::new(ErrorCode::Protected));
+            }
             return match outcome {
                 Ok(()) => {
                     self.record(
@@ -1330,6 +1359,7 @@ impl<'a> Executor<'a> {
                         None,
                         true,
                     )?;
+                    self.deleted += 1;
                     Ok(OpResult::done())
                 }
                 Err(info) => self.fail(p, info),
@@ -1410,27 +1440,42 @@ impl<'a> Executor<'a> {
 }
 
 /// The steps that will be deleted for good: a Trash whose only blocking Issue is
-/// `NoTrashOnVolume`, when the policy allows it and the user consented to exactly this many.
+/// `NoTrashOnVolume`, when the policy allows it and the user consented to exactly this many. With
+/// `permanent_delete_all`, every Trash that nothing else blocks. The count alone could match other
+/// files than the user saw, so a step that the dry run (`reviewed`) didn't offer for this is left
+/// out, whatever changed since.
 fn permanent_deletes(
     steps: &[Step<'_>],
     blocking_by_step: &HashMap<usize, Vec<&Issue>>,
     request: &ApplyRequest,
+    reviewed: Option<&[Issue]>,
 ) -> HashSet<usize> {
+    let no_trash = |issue: &Issue| matches!(issue.kind, IssueKind::NoTrashOnVolume);
+    let offered = |index: usize| {
+        let Some(issues) = reviewed else { return true };
+        let mut blocking = issues
+            .iter()
+            .filter(|i| i.operation == Some(index) && i.severity() == Severity::Blocking)
+            .peekable();
+        (request.permanent_delete_all || blocking.peek().is_some()) && blocking.all(no_trash)
+    };
     let candidates: HashSet<usize> = steps
         .iter()
         .enumerate()
         .filter(|(index, step)| {
             matches!(step, Step::Op(Operation::Trash { .. }))
-                && blocking_by_step.get(index).is_some_and(|blocking| {
-                    blocking
-                        .iter()
-                        .all(|i| matches!(i.kind, IssueKind::NoTrashOnVolume))
-                })
+                && match blocking_by_step.get(index) {
+                    Some(blocking) => blocking.iter().all(|i| no_trash(i)),
+                    None => request.permanent_delete_all,
+                }
+                && offered(*index)
         })
         .map(|(index, _)| index)
         .collect();
     let consented = request.policy.allow_permanent_delete
-        && request.permanent_delete_consent == Some(candidates.len());
+        && request.permanent_delete_consent.is_some_and(|n| {
+            n == candidates.len() || (request.permanent_delete_all && n > candidates.len())
+        });
     if consented {
         candidates
     } else {
@@ -1561,7 +1606,7 @@ impl Tally {
         }
     }
 
-    fn report(self, batch: BatchId, ops_total: usize) -> BatchReport {
+    fn report(self, batch: BatchId, ops_total: usize, deleted: usize) -> BatchReport {
         BatchReport {
             batch,
             status: if self.done == ops_total && !self.folder_left {
@@ -1571,6 +1616,7 @@ impl Tally {
             },
             ops_total,
             done: self.done,
+            deleted,
             skipped: self.skipped,
             failed: self.failed,
             unknown: self.unknown,

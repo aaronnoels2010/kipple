@@ -29,7 +29,7 @@ const NO_TRASH: PlanView = {
   issues: [1, 2].map((operation) => ({ operation, code: "no_trash_on_volume", severity: "blocking", params: {} })),
 };
 
-const REPORT: BatchReportView = { batch_id: 7, status: "completed", ops_total: 2, done: 2, skipped: 0, failed: 0, unknown: 0, bytes_done: 2000, errors: [] };
+const REPORT: BatchReportView = { batch_id: 7, status: "completed", ops_total: 2, done: 2, deleted: 0, skipped: 0, failed: 0, unknown: 0, bytes_done: 2000, errors: [] };
 
 type Call = [string, any];
 
@@ -95,7 +95,7 @@ describe("Move to Trash", () => {
     expect(await screen.findByText(/This is a big change/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Confirm 2 files" }));
     await waitFor(() => expect(called(calls, "plans_apply")).toHaveLength(2));
-    expect(called(calls, "plans_apply")[1].consent).toEqual({ confirmed: true, delete_permanently: null });
+    expect(called(calls, "plans_apply")[1].consent).toEqual({ confirmed: true, delete_permanently: null, instead_of_trash: false });
   });
 
   it("needs the typed `delete N` before deleting files on a drive without a Trash", async () => {
@@ -117,7 +117,56 @@ describe("Move to Trash", () => {
     expect(remove).toBeEnabled();
     fireEvent.click(remove);
     await waitFor(() => expect(called(calls, "plans_apply")).toHaveLength(1));
-    expect(called(calls, "plans_apply")[0].consent).toEqual({ confirmed: false, delete_permanently: 2 });
+    expect(called(calls, "plans_apply")[0].consent).toEqual({ confirmed: false, delete_permanently: 2, instead_of_trash: false });
+  });
+
+  it("deletes everything for good when the user chooses that and types it, without Undo", async () => {
+    const { calls } = setup(PLAN, () => ({ ...REPORT, deleted: 2 }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete permanently…" }));
+    expect(await screen.findByRole("alertdialog", { name: "Delete these 2 items permanently?" })).toHaveTextContent("2 KB");
+    // Back to the dry run: nothing happened, and the Trash is still the default.
+    fireEvent.click(screen.getByRole("button", { name: "Go back" }));
+    expect(await screen.findByRole("button", { name: "Move 2 files to the Trash" })).toBeInTheDocument();
+    expect(called(calls, "plans_apply")).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Delete permanently…" }));
+    fireEvent.change(await screen.findByLabelText("Type delete 2 to confirm"), { target: { value: "delete 2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2 files permanently" }));
+    expect(await screen.findByText("Deleted 2 items permanently.")).toBeInTheDocument();
+    expect(called(calls, "plans_apply")[0].consent).toEqual({ confirmed: false, delete_permanently: 2, instead_of_trash: true });
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  const deleteTwo = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Delete permanently…" }));
+    fireEvent.change(await screen.findByLabelText("Type delete 2 to confirm"), { target: { value: "delete 2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2 files permanently" }));
+  };
+
+  it("says what really happened: the Trash after all, with Undo", async () => {
+    setup(PLAN, () => ({ ...REPORT, deleted: 0 }));
+    await deleteTwo();
+    expect(await screen.findByText("Moved 2 files to the Trash.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
+  });
+
+  it("a second yes for a big plan still says that it is permanent", async () => {
+    let first = true;
+    const { calls } = setup(PLAN, () => {
+      if (!first) return { ...REPORT, deleted: 2 };
+      first = false;
+      throw { code: "plan_needs_confirmation", params: { ops: 2000, bytes: 1 } };
+    });
+    await deleteTwo();
+    expect(await screen.findByRole("alert")).toHaveTextContent("2 files will be deleted permanently, not moved to the Trash.");
+    fireEvent.click(screen.getByRole("button", { name: "Delete 2 files permanently" }));
+    await waitFor(() => expect(called(calls, "plans_apply")).toHaveLength(2));
+    expect(called(calls, "plans_apply")[1].consent).toEqual({ confirmed: true, delete_permanently: 2, instead_of_trash: true });
+  });
+
+  it("names no size when a folder is in the plan", async () => {
+    setup({ ...PLAN, operations: [op(0, "folder", 0), op(1, "b.dmg")] });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete permanently…" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("This skips the Trash. A folder goes with everything in it.");
   });
 
   it("keeps the files on a drive without a Trash and still trashes the others", async () => {
