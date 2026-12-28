@@ -104,6 +104,9 @@ function ThresholdField({ label, value, onCommit }: { label: string; value: numb
   );
 }
 
+/** From how many GB to clean up Kipple says so. */
+const CLEAN_LIMITS = [5, 10, 20, 50, 100];
+
 export function PreferencesCard() {
   const intl = useIntl();
   const languageId = useId();
@@ -111,6 +114,8 @@ export function PreferencesCard() {
   if (!settings) return null;
   const login = intl.formatMessage({ id: "settings.launchAtLogin" });
   const tray = intl.formatMessage({ id: "settings.keepInTray" }, { bar: intl.formatMessage({ id: "settings.trayBar" }, { os: currentOs() }) });
+  const clean = intl.formatMessage({ id: "watch.setting" });
+  const limit = intl.formatMessage({ id: "watch.limit" });
   const updates = intl.formatMessage({ id: "settings.updateCheck" });
   return (
     <Card title={<FormattedMessage id="settings.preferences" />}>
@@ -145,6 +150,31 @@ export function PreferencesCard() {
         </Row>
         <p className="mb-1 text-xs text-muted">
           <FormattedMessage id="settings.keepInTrayNote" />
+        </p>
+        <Row label={clean}>
+          <Switch label={clean} checked={settings.keep_clean} onChange={(on) => change({ keep_clean: on })} />
+        </Row>
+        {settings.keep_clean && (
+          <Row label={limit}>
+            <select
+              aria-label={limit}
+              value={settings.clean_limit_gb}
+              onChange={(e) => change({ clean_limit_gb: Number(e.target.value) })}
+              className={FIELD}
+            >
+              {/* One from the settings file that isn't in the list stays. */}
+              {[...new Set([...CLEAN_LIMITS, settings.clean_limit_gb])]
+                .sort((a, b) => a - b)
+                .map((count) => (
+                  <option key={count} value={count}>
+                    {intl.formatMessage({ id: "watch.limitGb" }, { count })}
+                  </option>
+                ))}
+            </select>
+          </Row>
+        )}
+        <p className="mb-1 text-xs text-muted">
+          <FormattedMessage id="watch.note" />
         </p>
         <Row label={updates}>
           <Switch

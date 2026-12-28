@@ -12,6 +12,7 @@ import { IconButton } from "../../components/IconButton";
 import { formatBytes } from "../../i18n/format";
 import { formatDate, locationName } from "../browse/format";
 import { BackendError } from "../browse/useItems";
+import { ContainersCard } from "./ContainersCard";
 import { CleanDialog, SPACE_KEY, totalBytes as sum } from "./CleanDialog";
 
 const CARD = "grid gap-2 rounded-lg border border-border bg-surface p-3.5 shadow-1";
@@ -71,6 +72,7 @@ export function WhyFull({ locations }: { locations: LocationView[] }) {
   const ready = removable.filter((c) => !c.in_use);
   return (
     <div className="grid gap-4">
+      <ContainersCard />
       <section aria-labelledby="space-caches" className={CARD}>
         <div className="flex flex-wrap items-center gap-2">
           <h2 id="space-caches" className="me-auto font-semibold">

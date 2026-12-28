@@ -5,7 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { DiskView, LocationView, PlanView, SpaceView, StorageAtInput, StorageEntryView, StorageLevelView } from "../../bindings";
+import type { ContainersView, DiskView, LocationView, PlanView, SpaceView, StorageAtInput, StorageEntryView, StorageLevelView } from "../../bindings";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { FeedbackProvider } from "../feedback/FeedbackProvider";
 import { StorageScreen } from "./StorageScreen";
@@ -61,6 +61,21 @@ const disk: DiskView = {
   smaller: 1e9,
   unseen: 2e9,
 };
+const containers: ContainersView = {
+  engines: [
+    {
+      id: "e1",
+      name: "Colima",
+      build_cache: 3e9,
+      unnamed_images: { count: 2, bytes: 1e9 },
+      cache_volumes: [{ name: "shop-gocache", bytes: 1e9 }],
+      build_volumes: [{ name: "shop-target", bytes: 7e9 }],
+      other_volumes: { count: 1, bytes: 5e7 },
+      unused_images: { count: 0, bytes: 0 },
+    },
+  ],
+  stopped: [],
+};
 const plan: PlanView = { id: "p", kind: "cleanup", expires_at: 0, operations: [], issues: [], skipped: [], bytes: 0 };
 
 function renderStorage(answer: (at: StorageAtInput) => StorageLevelView, disksFail = false, view = "Map of your folders") {
@@ -74,6 +89,8 @@ function renderStorage(answer: (at: StorageAtInput) => StorageLevelView, disksFa
       if (cmd === "storage_disks") return [{ location_ids: [1], total: 1000, free: 50 }];
       if (cmd === "preview_open" || cmd === "items_get") throw { code: "preview_unsupported", params: {} };
       if (cmd === "space_overview") return space;
+      if (cmd === "containers_look") return containers;
+      if (cmd === "containers_clean") return { bytes: 5e9, incomplete: true };
       if (cmd === "space_disk") return { ...disk, used: (args as { again: boolean }).again ? 5e11 : 4e11 };
       if (cmd === "plans_caches") return { ...plan, id: "p1" };
       if (cmd === "storage_level") return answer((args as { at: StorageAtInput }).at);
@@ -111,6 +128,24 @@ describe("Storage", () => {
     await waitFor(() => expect(calls).toContainEqual(["space_disk_reveal", { part: "containers:Colima" }]));
     fireEvent.click(within(region).getByRole("button", { name: "Measure the disk again" }));
     expect(await screen.findByRole("region", { name: /500 GB of 1 TB/ })).toBeInTheDocument();
+  });
+
+  it("cleans up containers only after a yes, and only what was picked and shown", async () => {
+    const calls = renderStorage(() => level([]), false, "Why is my disk full?");
+    const card = await screen.findByRole("region", { name: "Containers in Colima" });
+    const sent = () => calls.filter(([cmd]) => cmd === "containers_clean").map(([, args]) => args);
+    // Build output is known by its name only: not picked beforehand.
+    expect(within(card).getByRole("checkbox", { name: "1 volume with build output" })).not.toBeChecked();
+    fireEvent.click(within(card).getByRole("checkbox", { name: "2 old images without a name" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Clean up 4 GB…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Clean up 4 GB in Colima?" });
+    expect(within(dialog).getAllByRole("listitem").map((l) => l.textContent)).toEqual(["Build cache", "shop-gocache"]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(sent()).toEqual([]);
+    fireEvent.click(within(card).getByRole("button", { name: "Clean up 4 GB…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove for good" }));
+    expect(await screen.findByText(/^About 5 GB removed from Colima\. Some of it is still there/)).toBeInTheDocument();
+    expect(sent()).toEqual([{ pick: { engine: "e1", build_cache: true, unnamed_images: false, volumes: ["shop-gocache"] } }]);
   });
 
   it("opens a Location and a folder by ID, and never sends a path", async () => {

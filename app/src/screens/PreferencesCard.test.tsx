@@ -15,11 +15,11 @@ function setup({ portable = false, setError }: { portable?: boolean; setError?: 
   mockIPC((cmd, args) => {
     if (cmd === "get_locale") return "en";
     if (cmd === "settings_get")
-      return { language: "system", launch_at_login: false, keep_in_tray: false, update_check: false, thresholds: THRESHOLDS, portable };
+      return { language: "system", launch_at_login: false, keep_in_tray: false, keep_clean: false, clean_limit_gb: 20, update_check: false, thresholds: THRESHOLDS, portable };
     if (cmd === "settings_set") {
       sets.push((args as { patch: unknown }).patch);
       if (setError) throw { code: setError, params: {} };
-      return { language: "nl", launch_at_login: true, keep_in_tray: false, update_check: false, thresholds: THRESHOLDS, portable };
+      return { language: "nl", launch_at_login: true, keep_in_tray: false, keep_clean: false, clean_limit_gb: 20, update_check: false, thresholds: THRESHOLDS, portable };
     }
     return null;
   });
@@ -36,7 +36,7 @@ describe("Preferences", () => {
     const sets = setup();
     fireEvent.click(await screen.findByRole("switch", { name: "Start Kipple when I log in" }));
     await waitFor(() => expect(sets).toHaveLength(1));
-    expect(sets[0]).toEqual({ language: null, launch_at_login: true, keep_in_tray: null, update_check: null, thresholds: null, onboarding: null, keep_rule: null });
+    expect(sets[0]).toEqual({ language: null, launch_at_login: true, keep_in_tray: null, keep_clean: null, clean_limit_gb: null, update_check: null, thresholds: null, onboarding: null, keep_rule: null });
   });
 
   it("turns the menu bar or tray icon on, and says so when the system can't show one", async () => {
@@ -46,6 +46,14 @@ describe("Preferences", () => {
     expect(await screen.findByText(/Your system couldn't show the icon/)).toBeInTheDocument();
     expect(sets[0]).toMatchObject({ keep_in_tray: true, launch_at_login: null });
     expect(tray).not.toBeChecked();
+  });
+
+  it("switches Keep my disk clean on, without a limit to choose before that", async () => {
+    const sets = setup();
+    const clean = await screen.findByRole("switch", { name: "Keep my disk clean" });
+    expect(screen.queryByRole("combobox", { name: "Tell me from" })).toBeNull();
+    fireEvent.click(clean);
+    await waitFor(() => expect(sets[0]).toMatchObject({ keep_clean: true, keep_in_tray: null, clean_limit_gb: null }));
   });
 
   it("sends a changed threshold on blur, with the others unchanged", async () => {

@@ -92,16 +92,16 @@ export function OutlookCard() {
             </>
           )}
         </p>
-        {settings && !settings.keep_in_tray && (
+        {settings && !(settings.keep_clean && settings.keep_in_tray) && (
           <p className="text-[12.5px] text-muted">
             <button
               type="button"
-              onClick={() => void change({ keep_in_tray: true })}
+              onClick={() => void change({ keep_clean: true, keep_in_tray: true })}
               className="rounded-sm font-semibold text-yolk-ink underline-offset-2 hover:underline"
             >
-              <FormattedMessage id="outlook.keep" values={{ bar: intl.formatMessage({ id: "settings.trayBar" }, { os: currentOs() }) }} />
+              <FormattedMessage id="watch.offer" />
             </button>{" "}
-            <FormattedMessage id="settings.keepInTrayNote" />
+            <FormattedMessage id="watch.offerNote" values={{ bar: intl.formatMessage({ id: "settings.trayBar" }, { os: currentOs() }) }} />
           </p>
         )}
         {error && (

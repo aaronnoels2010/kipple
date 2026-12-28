@@ -101,9 +101,9 @@ function backend(answers: Record<string, (args: any) => unknown> = {}) {
           return { ...g, copies: g.copies.map((c) => ({ ...c, keep: c.item.id === args.itemId })) };
         }
         case "settings_get":
-          return { language: "system", launch_at_login: false, keep_in_tray: false, update_check: false, thresholds: {}, keep_rule: "in_documents", portable: false, onboarding: "done" };
+          return { language: "system", launch_at_login: false, keep_in_tray: false, keep_clean: false, clean_limit_gb: 20, update_check: false, thresholds: {}, keep_rule: "in_documents", portable: false, onboarding: "done" };
         case "settings_set":
-          return { language: "system", launch_at_login: false, keep_in_tray: false, update_check: false, thresholds: {}, keep_rule: args.patch.keep_rule, portable: false, onboarding: "done" };
+          return { language: "system", launch_at_login: false, keep_in_tray: false, keep_clean: false, clean_limit_gb: 20, update_check: false, thresholds: {}, keep_rule: args.patch.keep_rule, portable: false, onboarding: "done" };
         default:
           return null;
       }

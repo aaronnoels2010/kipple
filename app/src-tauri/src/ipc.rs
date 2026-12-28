@@ -113,6 +113,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::storage::storage_biggest,
             crate::storage::storage_disks,
             crate::space::space_overview,
+            crate::containers::containers_look,
+            crate::containers::containers_clean,
             crate::disk::space_disk,
             crate::disk::space_disk_reveal,
             crate::space::plans_caches,

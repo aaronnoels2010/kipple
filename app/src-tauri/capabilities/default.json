@@ -59,6 +59,8 @@
     "allow-storage-biggest",
     "allow-storage-disks",
     "allow-space-overview",
+    "allow-containers-look",
+    "allow-containers-clean",
     "allow-space-disk",
     "allow-space-disk-reveal",
     "allow-plans-caches",

@@ -70,7 +70,7 @@ function setup(world: Backend = {}) {
           if (!world.outlook) throw { code: "space_unavailable", params: {} };
           return world.outlook;
         case "settings_get":
-          return { keep_in_tray: false };
+          return { keep_in_tray: false, keep_clean: false };
         case "settings_set":
           throw { code: "settings_tray_failed", params: {} };
         case "history_list":
@@ -137,12 +137,12 @@ describe("Overview", () => {
     expect(within(card).queryByRole("button", { name: /^Free up/ })).toBeNull();
   });
 
-  it("offers to keep watching from the menu bar, and says so when that fails", async () => {
+  it("offers to keep the disk clean, and says so when that fails", async () => {
     const { calls } = setup({ outlook });
     const card = await screen.findByRole("region", { name: "200 GB free of 500 GB" });
-    fireEvent.click(await within(card).findByRole("button", { name: /^Keep watching in the (menu bar|system tray)$/ }));
+    fireEvent.click(await within(card).findByRole("button", { name: "Keep my disk clean" }));
     expect(await within(card).findByText(/Your system couldn't show the icon/)).toBeInTheDocument();
-    expect(calls.find(([cmd]) => cmd === "settings_set")?.[1]).toMatchObject({ patch: { keep_in_tray: true } });
+    expect(calls.find(([cmd]) => cmd === "settings_set")?.[1]).toMatchObject({ patch: { keep_clean: true, keep_in_tray: true } });
   });
 
   it("has a card per detector that found something, each opening its chip", async () => {

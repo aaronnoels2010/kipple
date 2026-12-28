@@ -44,7 +44,7 @@ function backend(step: OnboardingStep, start: Partial<World> = {}) {
   const settings = () => ({
     language: "system",
     launch_at_login: false,
-    keep_in_tray: false,
+    keep_in_tray: false, keep_clean: false, clean_limit_gb: 20,
     update_check: false,
     thresholds: {},
     portable: false,

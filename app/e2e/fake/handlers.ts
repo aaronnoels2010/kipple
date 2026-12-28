@@ -345,6 +345,25 @@ export function makeHandlers(world: World): Handlers {
       const shown = world.locations.filter((l) => l.enabled && l.online);
       return shown.length ? [{ location_ids: shown.map((l) => l.id), total: 500_000_000_000, free: 120_000_000_000 }] : [];
     },
+    containersLook: () => ({
+      engines: [
+        {
+          id: "engine",
+          name: "Colima",
+          build_cache: world.containersCleaned ? 0 : 37_700_000_000,
+          unnamed_images: world.containersCleaned ? { count: 0, bytes: 0 } : { count: 134, bytes: 3_500_000_000 },
+          cache_volumes: world.containersCleaned ? [] : [{ name: "shop-gocache", bytes: 2_000_000_000 }],
+          build_volumes: [{ name: "shop-target", bytes: 5_000_000_000 }],
+          other_volumes: { count: 50, bytes: 3_400_000_000 },
+          unused_images: { count: 88, bytes: 17_700_000_000 },
+        },
+      ],
+      stopped: ["Docker Desktop"],
+    }),
+    containersClean: () => {
+      world.containersCleaned = true;
+      return { bytes: 43_200_000_000, incomplete: false };
+    },
     spaceDisk: () => ({
       measured_at: Date.now(),
       used: 440_000_000_000,

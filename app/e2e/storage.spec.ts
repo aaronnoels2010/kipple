@@ -78,6 +78,16 @@ test("storage: why the disk is full, and a cache cleaned up through the dry run"
   await expect(page.getByText("+11 GB")).toBeVisible();
   await checkA11y(page, "storage: why");
 
+  // Containers have no Trash: what goes is confirmed first, and what can hold data isn't offered.
+  const containers = page.getByRole("region", { name: "Containers in Colima" });
+  await expect(containers.getByRole("checkbox", { name: "1 volume with build output" })).not.toBeChecked();
+  await expect(containers.getByText(/leaves 50 other unused volumes/)).toBeVisible();
+  await containers.getByRole("button", { name: "Clean up 43.2 GB…" }).click();
+  const confirm = page.getByRole("dialog", { name: "Clean up 43.2 GB in Colima?" });
+  await checkA11y(page, "storage: clean up containers");
+  await confirm.getByRole("button", { name: "Remove for good" }).click();
+  await expect(page.getByText(/^About 43.2 GB removed from Colima/)).toBeVisible();
+
   await caches.getByRole("button", { name: "Clean up npm…" }).click();
   const dialog = page.getByRole("dialog", { name: "Clean up npm?" });
   await expect(dialog.getByRole("button", { name: /^Move to the/ })).toBeEnabled();

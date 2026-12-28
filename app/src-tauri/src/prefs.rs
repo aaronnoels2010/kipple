@@ -32,6 +32,9 @@ pub struct SettingsView {
     pub launch_at_login: bool,
     /// Stay in the menu bar / tray when the window closes.
     pub keep_in_tray: bool,
+    /// Say when there is much to clean up, or the disk gets full.
+    pub keep_clean: bool,
+    pub clean_limit_gb: u32,
     pub update_check: bool,
     pub thresholds: Thresholds,
     pub keep_rule: KeepRulePreference,
@@ -47,6 +50,8 @@ pub struct SettingsPatch {
     pub language: Option<LanguagePreference>,
     pub launch_at_login: Option<bool>,
     pub keep_in_tray: Option<bool>,
+    pub keep_clean: Option<bool>,
+    pub clean_limit_gb: Option<u32>,
     pub update_check: Option<bool>,
     pub thresholds: Option<Thresholds>,
     pub onboarding: Option<OnboardingStep>,
@@ -73,6 +78,8 @@ impl SettingsView {
             language: settings.language,
             launch_at_login: settings.launch_at_login && !portable,
             keep_in_tray: settings.keep_in_tray,
+            keep_clean: settings.keep_clean,
+            clean_limit_gb: settings.clean_limit(),
             update_check: settings.update_check && !portable,
             thresholds: settings.thresholds,
             keep_rule: settings.keep_rule,
@@ -95,6 +102,12 @@ fn apply(settings: &mut Settings, patch: &SettingsPatch, portable: bool) -> Resu
     }
     if let Some(on) = patch.keep_in_tray {
         settings.keep_in_tray = on;
+    }
+    if let Some(on) = patch.keep_clean {
+        settings.keep_clean = on;
+    }
+    if let Some(limit) = patch.clean_limit_gb {
+        settings.clean_limit_gb = limit.clamp(1, 1000);
     }
     if let Some(on) = patch.update_check {
         settings.update_check = on;
@@ -242,8 +255,15 @@ pub async fn settings_set(app: AppHandle, patch: SettingsPatch) -> Result<Settin
         if let Some(on) = patch.keep_in_tray
             && !crate::tray::set(&app, on)
         {
-            let _ = settings::update(&dirs.settings_file(), |s| s.keep_in_tray = !on);
+            let _ = settings::update(&dirs.settings_file(), |s| {
+                s.keep_in_tray = !on;
+                // Asked for together: neither happened.
+                s.keep_clean &= patch.keep_clean != Some(true);
+            });
             return Err(Coded::new("settings_tray_failed"));
+        }
+        if patch.keep_clean == Some(true) {
+            crate::keep_clean::started(&app, saved.clean_limit());
         }
         if patch.language.is_some() {
             crate::tray::refresh(&app);

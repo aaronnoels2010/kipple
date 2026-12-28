@@ -120,7 +120,7 @@ pub fn refresh_later(app: &AppHandle) {
     tauri::async_runtime::spawn_blocking(move || refresh(&app));
 }
 
-fn locale(app: &AppHandle) -> Locale {
+pub(crate) fn locale(app: &AppHandle) -> Locale {
     Locale::from_tag(&crate::prefs::locale_tag(app).unwrap_or_default())
 }
 
@@ -144,7 +144,7 @@ fn menu(app: &AppHandle, locale: Locale, view: Option<&OutlookView>) -> tauri::R
 }
 
 /// A test formats every key, so none is ever missing.
-fn text(locale: Locale, key: &str, args: &[(&str, Arg)]) -> String {
+pub(crate) fn text(locale: Locale, key: &str, args: &[(&str, Arg)]) -> String {
     format(locale, key, args).unwrap_or_default()
 }
 
@@ -153,7 +153,7 @@ fn text(locale: Locale, key: &str, args: &[(&str, Arg)]) -> String {
     clippy::cast_sign_loss,
     reason = "small, not negative"
 )]
-fn whole(n: f64) -> Arg<'static> {
+pub(crate) fn whole(n: f64) -> Arg<'static> {
     Arg::Number(n.round() as u64)
 }
 

@@ -74,6 +74,12 @@ impl DiskState {
             .then_some(view)
     }
 
+    /// Something big went: measure again at the next look.
+    pub(crate) fn forget(&self) {
+        #[expect(clippy::disallowed_methods, reason = "Kipple's own file")]
+        let _ = std::fs::remove_file(&self.file);
+    }
+
     fn keep(&self, view: &DiskView) {
         let saved = serde_json::to_vec(view)
             .map_err(std::io::Error::other)

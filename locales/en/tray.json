@@ -6,5 +6,14 @@
   "tray.fullDays": "Full in about {count, plural, one {# day} other {# days}}",
   "tray.fullWeeks": "Full in about {count, plural, one {# week} other {# weeks}}",
   "tray.fullMonths": "Full in about {count, plural, one {# month} other {# months}}",
-  "tray.clean": "Free up about {size} GB…"
+  "tray.clean": "Free up about {size} GB…",
+  "notify.onTitle": "Kipple keeps an eye on your disk",
+  "notify.onBody": "You get a message when {limit} GB or more can be cleaned up, or when the disk is almost full.",
+  "notify.fullTitle": "Your disk is almost full",
+  "notify.fullBody": "{free} GB is free. Open Kipple to see what can go.",
+  "notify.cleanTitle": "About {size} GB can be cleaned up",
+  "notify.cleanBody": "Your limit is {limit} GB. Open Storage in Kipple to look at it first.",
+  "notify.grewTitle": "Something grew {size} GB in the last days",
+  "notify.grewBody": "Open Storage in Kipple to see what it is.",
+  "notify.soonTitle": "{count, plural, one {Your disk is full in about # day} other {Your disk is full in about # days}}"
 }

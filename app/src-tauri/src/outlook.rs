@@ -171,6 +171,9 @@ pub fn watch(app: &AppHandle) {
                 if ready && let Err(e) = crate::space::background_look(&app, due) {
                     tracing::warn!(code = %e.code, "couldn't look at the space");
                 }
+                if ready {
+                    crate::keep_clean::check(&app);
+                }
                 crate::tray::refresh(&app);
                 std::thread::sleep(CHECK_EVERY);
             }

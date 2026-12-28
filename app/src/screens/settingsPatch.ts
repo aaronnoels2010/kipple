@@ -7,6 +7,8 @@ export function settingsPatch(change: Partial<SettingsPatch>): SettingsPatch {
     language: null,
     launch_at_login: null,
     keep_in_tray: null,
+    keep_clean: null,
+    clean_limit_gb: null,
     update_check: null,
     thresholds: null,
     onboarding: null,

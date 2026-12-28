@@ -27,8 +27,8 @@ mod thumbnailers;
 mod activity;
 mod apps;
 mod caches;
-#[cfg(unix)]
 mod command;
+mod containers;
 mod disk_parts;
 mod handles;
 mod installed;
@@ -50,6 +50,10 @@ pub use apps::{
     AppDetails, StartupItem, app_details, folder_sizes, folder_sizes_without, startup_items,
 };
 pub use caches::{CacheEffect, KnownCache, cache_folders, known_caches, running_programs};
+pub use containers::{
+    ContainerCleanup, Containers, ContainersCleaned, Engine, Several, Volume, clean_containers,
+    containers,
+};
 pub use disk_parts::{DiskPart, PartKind, disk_parts};
 pub use handles::{open_for_read, path_of_open_file};
 pub use io_priority::BackgroundIo;

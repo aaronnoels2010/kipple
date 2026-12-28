@@ -131,6 +131,8 @@ export class World {
     language: "en",
     launch_at_login: false,
     keep_in_tray: false,
+    keep_clean: false,
+    clean_limit_gb: 20,
     update_check: true,
     thresholds: {},
     portable: false,
@@ -149,6 +151,7 @@ export class World {
   marks: Mark[] = [];
   /** Known caches that were cleaned up, by ID. */
   cleanedCaches = new Set<string>();
+  containersCleaned = false;
   /** Apps that Kipple closed. */
   closedApps = new Set<string>();
   /** The copy each group of duplicates keeps, by content tag, when the user chose one. */

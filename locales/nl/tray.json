@@ -6,5 +6,14 @@
   "tray.fullDays": "Vol over ongeveer {count, plural, one {# dag} other {# dagen}}",
   "tray.fullWeeks": "Vol over ongeveer {count, plural, one {# week} other {# weken}}",
   "tray.fullMonths": "Vol over ongeveer {count, plural, one {# maand} other {# maanden}}",
-  "tray.clean": "Maak ongeveer {size} GB vrij…"
+  "tray.clean": "Maak ongeveer {size} GB vrij…",
+  "notify.onTitle": "Kipple houdt je schijf in de gaten",
+  "notify.onBody": "Je krijgt een bericht als er {limit} GB of meer kan worden opgeruimd, of als de schijf bijna vol is.",
+  "notify.fullTitle": "Je schijf is bijna vol",
+  "notify.fullBody": "Er is {free} GB vrij. Open Kipple om te zien wat weg kan.",
+  "notify.cleanTitle": "Er kan ongeveer {size} GB worden opgeruimd",
+  "notify.cleanBody": "Je grens is {limit} GB. Open Opslag in Kipple om het eerst te bekijken.",
+  "notify.grewTitle": "Iets is de laatste dagen {size} GB gegroeid",
+  "notify.grewBody": "Open Opslag in Kipple om te zien wat het is.",
+  "notify.soonTitle": "{count, plural, one {Je schijf is over ongeveer # dag vol} other {Je schijf is over ongeveer # dagen vol}}"
 }

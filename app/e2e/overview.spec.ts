@@ -29,7 +29,7 @@ test("Overview: the kipple meter, space saved, the Trash reminder and recent His
   await page.getByRole("dialog", { name: /^Clean up npm and JetBrains IDEs/ }).getByRole("button", { name: /^Move to the/ }).click();
   await expect(outlook.getByRole("button", { name: /^Free up/ })).toHaveCount(0);
   // One click keeps Kipple measuring with its window closed; then there is nothing left to offer.
-  await outlook.getByRole("button", { name: /^Keep watching in the (menu bar|system tray)$/ }).click();
+  await outlook.getByRole("button", { name: "Keep my disk clean" }).click();
   await expect(outlook.getByRole("button")).toHaveCount(0);
 
   const cards = page.getByRole("region", { name: "What Kipple found" });

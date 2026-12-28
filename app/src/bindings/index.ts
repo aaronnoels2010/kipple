@@ -166,6 +166,10 @@ export const commands = {
 	storageDisks: () => typedError<StorageDiskView[], Coded>(__TAURI_INVOKE("storage_disks")),
 	/**  What the caches take, and what changed. Measured now: it can take a while. */
 	spaceOverview: () => typedError<SpaceView, Coded>(__TAURI_INVOKE("space_overview")),
+	/**  What the container engines on this computer keep. Asks them: it can take some seconds. */
+	containersLook: () => typedError<ContainersView, Coded>(__TAURI_INVOKE("containers_look")),
+	/**  Removes what the user confirmed, for good. What is in use or not safe any more stays. */
+	containersClean: (pick: ContainersPick) => typedError<ContainersCleanedView, Coded>(__TAURI_INVOKE("containers_clean", { pick })),
 	/**
 	 *  What fills the disk with the home folder. What was measured less than a day ago is good
 	 *  enough, unless the user asks `again`: measuring can take a minute.
@@ -422,6 +426,27 @@ export type ConsentChoice = {
 	instead_of_trash?: boolean,
 };
 
+export type ContainersCleanedView = {
+	bytes: number | null,
+	/**  Something of it is still there. */
+	incomplete: boolean,
+};
+
+/**  What the user confirmed, for one engine. */
+export type ContainersPick = {
+	engine: string,
+	build_cache: boolean,
+	unnamed_images: boolean,
+	/**  By name, as they were shown. */
+	volumes: string[],
+};
+
+export type ContainersView = {
+	engines: EngineView[],
+	/**  Names of engines that don't run now. */
+	stopped: string[],
+};
+
 export type DateSourceView = "created" | "modified" | "exif_date";
 
 /**  One day's counts. Numbers are `f64`: specta has no 64-bit integers. */
@@ -528,6 +553,20 @@ export type DuplicateGroupsPage = {
 	groups: DuplicateGroupView[],
 	/**  Pass it back as `after` for the next page. */
 	next: number | null,
+};
+
+export type EngineView = {
+	/**  `containers_clean` takes it. */
+	id: string,
+	name: string,
+	build_cache: number | null,
+	unnamed_images: SeveralView,
+	cache_volumes: VolumeView[],
+	/**  Build output by their name only: the user looks first. */
+	build_volumes: VolumeView[],
+	/**  Shown, never offered. */
+	other_volumes: SeveralView,
+	unused_images: SeveralView,
 };
 
 export type ErrorCount = {
@@ -922,6 +961,8 @@ export type SettingsPatch = {
 	language: LanguagePreference | null,
 	launch_at_login: boolean | null,
 	keep_in_tray: boolean | null,
+	keep_clean: boolean | null,
+	clean_limit_gb: number | null,
 	update_check: boolean | null,
 	thresholds: Thresholds | null,
 	onboarding: OnboardingStep | null,
@@ -934,6 +975,9 @@ export type SettingsView = {
 	launch_at_login: boolean,
 	/**  Stay in the menu bar / tray when the window closes. */
 	keep_in_tray: boolean,
+	/**  Say when there is much to clean up, or the disk gets full. */
+	keep_clean: boolean,
+	clean_limit_gb: number,
 	update_check: boolean,
 	thresholds: Thresholds,
 	keep_rule: KeepRulePreference,
@@ -941,6 +985,11 @@ export type SettingsView = {
 	portable: boolean,
 	/**  The onboarding step to show; `done` once finished or skipped. */
 	onboarding: OnboardingStep,
+};
+
+export type SeveralView = {
+	count: number,
+	bytes: number | null,
 };
 
 /**  One operation a batch didn't do. */
@@ -1158,6 +1207,11 @@ export type UndoSkipView = {
 	operation: number,
 	code: string,
 	name: string,
+};
+
+export type VolumeView = {
+	name: string,
+	bytes: number | null,
 };
 
 /* Tauri Specta runtime */

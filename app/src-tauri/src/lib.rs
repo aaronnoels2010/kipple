@@ -6,12 +6,14 @@ mod analysis;
 mod appearance;
 mod apps;
 mod cleanup;
+mod containers;
 mod diagnostics;
 mod disk;
 mod history;
 mod ipc;
 mod item_access;
 mod items;
+mod keep_clean;
 mod locations;
 mod locations_store;
 mod logging;
@@ -74,6 +76,8 @@ pub fn run() {
         // Rust opens the native folder dialog itself (ADR-0007); the webview gets no dialog
         // permission, so it can't open one, let alone pass a path.
         .plugin(tauri_plugin_dialog::init())
+        // Only Rust sends messages (keep_clean.rs); the webview gets no permission for it.
+        .plugin(tauri_plugin_notification::init())
         // The login entry is set from Rust (prefs.rs); the webview gets no autostart permission.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -121,6 +125,7 @@ pub fn run() {
             app.manage(open::OpenState::default());
             app.manage(space::Looks::new(&app.path().app_data_dir()?));
             app.manage(disk::DiskState::new(&app.path().app_data_dir()?));
+            app.manage(containers::ContainersState::default());
             app.manage(apps::Apps::default());
             app.manage(apps::Running::default());
             let plans = plans::PlansState::from_app(app.handle(), &locations)?;

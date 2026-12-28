@@ -56,6 +56,8 @@ const COMMAND_NAMES: &[&str] = &[
     "storage_biggest",
     "storage_disks",
     "space_overview",
+    "containers_look",
+    "containers_clean",
     "space_disk",
     "space_disk_reveal",
     "plans_caches",

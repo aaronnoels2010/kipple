@@ -156,6 +156,12 @@ pub struct Settings {
     /// Keep a menu bar / tray icon, and stay there when the window closes.
     #[serde(default, deserialize_with = "lenient")]
     pub keep_in_tray: bool,
+    /// "Keep my disk clean": say when there is much to clean up or the disk gets full.
+    #[serde(default, deserialize_with = "lenient")]
+    pub keep_clean: bool,
+    /// In GB; 0 is the default. Read it with [`Settings::clean_limit`].
+    #[serde(default, deserialize_with = "lenient")]
+    pub clean_limit_gb: u32,
     /// Check for a new version (v1 wires the updater; until then this is only stored). Off by
     /// default, and never on in portable mode.
     #[serde(default, deserialize_with = "lenient")]
@@ -170,6 +176,16 @@ pub struct Settings {
     /// Keys this version doesn't know (e.g. written by a newer Kipple); preserved on save.
     #[serde(flatten)]
     other: Map<String, Value>,
+}
+
+impl Settings {
+    /// From how many GB that can be cleaned up Kipple says so.
+    pub fn clean_limit(&self) -> u32 {
+        match self.clean_limit_gb {
+            0 => 20,
+            limit => limit.min(1000),
+        }
+    }
 }
 
 /// An invalid value becomes the default instead of failing the whole file.
