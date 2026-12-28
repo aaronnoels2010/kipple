@@ -4,7 +4,7 @@ Thanks for helping fight the kipple! This guide explains how to work on Kipple a
 
 ## Before you start
 
-- **Check the plan.** The scope is in [docs/FUNCTIONAL_PLAN.md](docs/FUNCTIONAL_PLAN.md), including the **non-goals** (Kipple is *not* a system cleaner). The build plan is in [docs/MVP_TASKS.md](docs/MVP_TASKS.md), where every task has an ID such as `K-2.6`.
+- **Check the plan.** The scope is in [docs/FUNCTIONAL_PLAN.md](docs/FUNCTIONAL_PLAN.md), including the **non-goals** (Kipple gives insight into PC performance from v1, but is *not* a "PC booster"). The build plan is in [docs/MVP_TASKS.md](docs/MVP_TASKS.md), where every task has an ID such as `K-2.6`.
 - **For anything bigger than a small fix, open an issue first** so we can agree on the approach.
 - **Learn the words.** [docs/CONTEXT.md](docs/CONTEXT.md) defines the domain terms (Plan, Batch, Journal, Candidate…). Use them in code, commits and UI copy.
 - **Set up your machine** with [docs/DEVELOPING.md](docs/DEVELOPING.md).

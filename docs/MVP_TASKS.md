@@ -623,4 +623,4 @@ The safety foundation. **This slice gets the most thorough tests.**
 
 ## After the MVP (v1 backlog, not broken down yet)
 
-Rules engine + recommended rules + review inbox · watch mode · similar images · versions check · holding area · cross-drive moves (copy → verify → trash) · storage treemap · tray + schedules + notifications · tags · quick triage · archive previews, extract & compress · right-click menu integration (spike S7) · network drives / NAS · hidden-files toggle · smart folders · built-in help · "What's new" · **auto-update** · high-contrast theme.
+Rules engine + recommended rules + review inbox · watch mode · similar images · versions check · holding area · cross-drive moves (copy → verify → trash) · storage treemap · tray + schedules + notifications · tags · quick triage · archive previews, extract & compress · right-click menu integration (spike S7) · network drives / NAS · hidden-files toggle · smart folders · built-in help · "What's new" · **auto-update** · high-contrast theme · **PC performance** (FUNCTIONAL_PLAN §9a, ADR-0009): disk space & forecast, app storage, app leftovers, app caches, startup apps, heavy apps.

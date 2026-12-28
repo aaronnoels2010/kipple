@@ -17,9 +17,10 @@ Priority tags: **[MVP]** first release · **[v1]** full product · **[Later]** n
 7. **Free for everyone.** No paid tiers, licence keys or ads.
 
 ### Non-goals [MVP]
-To keep the scope clear and the app trustworthy, this is **not a system cleaner**:
-- No registry cleaning, and no app, browser or system cache cleaning
-- No "speed up your PC", RAM boosting or startup-item management
+The MVP manages files only. PC performance follows in v1 and is about **insight and control** (§9a, [ADR-0009](adr/0009-pc-performance-insight.md)). Never planned, in any version:
+- No registry cleaning, no RAM boosting, and no "your PC is 43% slower" claims
+- No changes to startup items, processes or system settings by Kipple itself: it shows the facts and opens the right system screen
+- No automatic cache cleaning
 - No touching of system folders, application bundles or other apps' internal data
 - No secure-erase / shredding (unreliable on SSDs; users should rely on OS disk encryption)
 
@@ -219,7 +220,7 @@ A rule pipeline with a **live before → after preview table** and conflict high
 | Feature | Priority |
 |---|---|
 | File browser with list, grid and column views, plus sorting and filtering | MVP |
-| Instant search by name, with filters for type, size, date range, category and tag | MVP |
+| Instant search by name in **all folders** (or only the one chosen in the sidebar), with filters for type, size, date range, category and tag | MVP |
 | **Storage visualisation**: treemap or sunburst of space per folder and type | v1 |
 | **Smart folders / saved searches**, e.g. "PDFs from last month" | v1 |
 | Desktop clutter score + weekly trend ("Downloads grew by 2.1 GB this week") | v1 |
@@ -268,6 +269,25 @@ A rule pipeline with a **live before → after preview table** and conflict high
 - **Layouts tolerate longer text.** Dutch strings are often longer than English ones, so no fixed-width buttons or truncated labels.
 - **Quality checks in CI:** missing or unused keys fail the build, and a **pseudo-localisation** mode (e.g. `[Ŧíďý Ðéšķţöþ!!!]`) makes untranslated or truncated text visible during testing.
 - [Later] Community translations through a free open-source plan on Weblate or Crowdin, and right-to-left layout support.
+
+---
+
+## 9a. PC performance [v1]
+
+**Decision (2026-12-28):** Kipple also helps people understand and control what makes their computer full or slow ([ADR-0009](adr/0009-pc-performance-insight.md)). It shows measured facts, explains them, and leaves the choice to the user. In order of priority:
+
+| Feature | What the user gets | Priority |
+|---|---|---|
+| **Disk space & forecast** | Free space per drive, the folders that grow fastest, and "full in about 6 weeks" once there is enough history | v1 |
+| **App storage** | Space per installed app: the app, its data and its caches. Read-only, except the two rows below | v1 |
+| **App leftovers** | Data of apps that are no longer installed, as cleanup candidates with a confidence level | v1 |
+| **App caches** | Caches of apps that aren't running and that the app rebuilds, as opt-in candidates from a tested list of known apps | v1 |
+| **Startup apps** | What starts with the computer, with a button to the system's own settings screen | v1 |
+| **Heavy apps** | Which apps use the most memory and processor time now, grouped per app. Kipple never stops a process | v1 |
+
+- Everything that removes files goes through the same review, Trash, journal and undo as other cleanup (§3).
+- Measuring must not slow the computer down: apps are only sampled while the screen is open, and the memory target in §0 still holds.
+- All numbers stay on the computer (privacy promise, §0).
 
 ---
 
@@ -354,6 +374,7 @@ Platform: English + Dutch with full translation readiness, user folders + custom
 
 **v1.0: "Keep it clean automatically"**
 Rules engine + watch mode (opt-in only), recommended rules library (off by default), similar-image detection, versions check, quarantine, storage treemap, tray app, schedules and notifications, tags, quick triage mode, archive previews, extract archives, right-click menu integration, network drives / NAS, hidden-files toggle, "space saved" counter, smart folders, built-in help, "What's new" screen, auto-update.
+PC performance (§9a): disk space & forecast, app storage, app leftovers and caches, startup apps, heavy apps.
 
 **Later: "Understand my files"**
 AI categorisation and rename, OCR, full-text search, natural-language rules and search.
@@ -370,6 +391,7 @@ AI categorisation and rename, OCR, full-text search, natural-language rules and 
 | Code signing | No budget, so unsigned releases with a guided first launch | §11 |
 | Scope | User folders by default, plus any folder or drive the user adds | §1 |
 | Automation | Rules may run automatically, but only when created or explicitly enabled by the user. Recommended rules are off by default | §6 |
+| PC performance | In scope from v1 as insight and control, not as a "PC booster". The MVP stays files only | §9a |
 | Languages | English + Dutch at launch, translation-ready | §9 |
 | Name | **Kipple** (see "Brand" below) | — |
 | Licence | **GPL-3.0-or-later**, open source in a public GitHub repo. Every fork and redistribution must stay open source under the same licence. This enables free Windows signing via SignPath (§11), free Weblate/Crowdin plans (§9), and free CI minutes and attestations | §11 |
