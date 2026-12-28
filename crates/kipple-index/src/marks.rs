@@ -12,7 +12,7 @@ use kipple_core::detect::DetectorId;
 use kipple_core::identity::{FileId, Identity, VolumeId};
 use kipple_core::marks::{Mark, MarkId, MarkKind, MarkTarget};
 use kipple_core::time::Timestamp;
-use rusqlite::{OptionalExtension, Result, Row, params};
+use rusqlite::{OptionalExtension, Result, Row, TransactionBehavior, params};
 
 use crate::path_bytes;
 use crate::state::StateDb;
@@ -27,7 +27,9 @@ impl StateDb {
         at: Timestamp,
     ) -> Result<MarkId> {
         let (path, file, volume, detector) = columns(target);
-        let tx = self.conn_mut().transaction()?;
+        let tx = self
+            .conn_mut()
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let existing: Option<i64> = tx
             .query_row(
                 "SELECT id FROM mark WHERE kind = ?1 AND scope = ?2 \

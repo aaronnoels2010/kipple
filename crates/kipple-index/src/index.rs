@@ -12,7 +12,7 @@ use kipple_core::location::{
     Location, LocationId, LocationKind, StorageKind, TrashSupport, VolumeCaps,
 };
 use kipple_core::time::Timestamp;
-use rusqlite::{Connection, OptionalExtension, Result, Row, ToSql, params};
+use rusqlite::{Connection, OptionalExtension, Result, Row, ToSql, TransactionBehavior, params};
 
 use crate::conn::sibling;
 use crate::path_bytes;
@@ -176,23 +176,28 @@ impl IndexDb {
             // through triggers whose search table may already be gone. (Ignored inside a
             // transaction, so set before it.)
             conn.pragma_update(None, "foreign_keys", false)?;
-            let tx = conn.transaction()?;
-            // Dropping a table also drops its indexes and triggers, and an FTS table its shadow
-            // tables, so ask again after each drop.
-            while let Some((kind, name)) = tx
-                .query_row(
-                    "SELECT type, name FROM sqlite_master \
-                     WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' \
-                     ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC LIMIT 1",
-                    [],
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?
-            {
-                tx.execute_batch(&format!("DROP {kind} \"{}\"", name.replace('"', "\"\"")))?;
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            // Again, now under the lock: another connection may have rebuilt it while this one
+            // waited, and rebuilding once more would drop what it wrote since.
+            let version: i32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+            if version != SCHEMA_VERSION {
+                // Dropping a table also drops its indexes and triggers, and an FTS table its shadow
+                // tables, so ask again after each drop.
+                while let Some((kind, name)) = tx
+                    .query_row(
+                        "SELECT type, name FROM sqlite_master \
+                         WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' \
+                         ORDER BY sql LIKE 'CREATE VIRTUAL%' DESC LIMIT 1",
+                        [],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+                {
+                    tx.execute_batch(&format!("DROP {kind} \"{}\"", name.replace('"', "\"\"")))?;
+                }
+                tx.execute_batch(DDL)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             }
-            tx.execute_batch(DDL)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
         conn.pragma_update(None, "foreign_keys", true)?;
@@ -290,7 +295,9 @@ impl IndexDb {
     }
 
     fn upsert(&mut self, items: &[Item], scanned_at: Timestamp, ids: bool) -> Result<Vec<ItemId>> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute("DELETE FROM item_stage", [])?;
         {
             let mut stage = tx.prepare_cached(&format!(
@@ -482,7 +489,9 @@ impl IndexDb {
     /// Deletes these Items (not what's inside them: see [`IndexDb::delete_under`]).
     /// Returns how many there were.
     pub fn delete_items(&mut self, ids: &[ItemId]) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut deleted = 0;
         {
             let mut delete = tx.prepare_cached("DELETE FROM item WHERE id = ?1")?;
@@ -546,7 +555,9 @@ impl IndexDb {
     /// ever moves forward: the newest signal is kept, whoever gave it. Returns how many
     /// were stored.
     pub fn apply_enrichment(&mut self, enrichments: &[Enrichment], at: Timestamp) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut applied = 0;
         {
             let mut update = tx.prepare_cached(
@@ -1803,5 +1814,121 @@ mod tests {
             .unwrap();
         assert_eq!(paths(&found), [format!("{ROOT}/Sub/a.pdf")], "one row");
         assert_eq!(names(&db.search("a.pdf", None, 10).unwrap()), ["a.pdf"]);
+    }
+
+    #[test]
+    fn concurrent_scan_and_enrich_connections_wait_instead_of_failing_busy() {
+        use std::sync::{Arc, Barrier, Mutex};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        {
+            let mut db = IndexDb::open(&path).unwrap();
+            db.put_location(&location()).unwrap();
+            let seeds: Vec<_> = (0..20)
+                .map(|i| item(&format!("seed-{i}.txt"), i + 1))
+                .collect();
+            db.upsert_items(&seeds, Timestamp(1)).unwrap();
+        }
+        let failures = Arc::new(Mutex::new(Vec::<String>::new()));
+        let threads = 6;
+        let barrier = Arc::new(Barrier::new(threads));
+        let mut handles = Vec::new();
+        for t in 0..threads {
+            let path = path.clone();
+            let failures = Arc::clone(&failures);
+            let barrier = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                for i in 0..20 {
+                    let record = |op: &str, e: rusqlite::Error| {
+                        failures
+                            .lock()
+                            .unwrap()
+                            .push(format!("{op}: {e:?} at {t}/{i}"));
+                    };
+                    let mut db = match IndexDb::open_for_scan(&path) {
+                        Ok(db) => db,
+                        Err(e) => {
+                            record("open_for_scan", e);
+                            continue;
+                        }
+                    };
+                    if let Err(e) = db.items_in(LocationId(1), Path::new(ROOT)) {
+                        record("items_in", e);
+                    }
+                    let batch: Vec<_> = (0..32)
+                        .map(|j| item(&format!("t{t}-i{i}-j{j}.txt"), (i * 100 + j + 1) as u64))
+                        .collect();
+                    if let Err(e) = db.upsert_scanned(&batch, Timestamp(10 + i as i64)) {
+                        record("upsert_scanned", e);
+                    }
+                    if let Ok(items) = db.items_in(LocationId(1), Path::new(ROOT))
+                        && let Some(first) = items.first()
+                        && let Err(e) =
+                            db.apply_enrichment(&[enrichment(first)], Timestamp(20 + i as i64))
+                    {
+                        record("apply_enrichment", e);
+                    }
+                    if let Ok(items) = db.items_in(LocationId(1), Path::new(ROOT))
+                        && let Some(first) = items.first()
+                        && let Err(e) = db.delete_items(&[first.id.unwrap()])
+                    {
+                        record("delete_items", e);
+                    }
+                    if let Err(e) = db.delete_under(LocationId(1), &Path::new(ROOT).join("sub")) {
+                        record("delete_under", e);
+                    }
+                    if i % 8 == 0
+                        && let Err(e) = db.optimize()
+                    {
+                        record("optimize", e);
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let failures = failures.lock().unwrap();
+        assert!(
+            failures.is_empty(),
+            "{:#?}",
+            &failures[..failures.len().min(20)]
+        );
+    }
+
+    #[test]
+    fn an_open_that_waited_for_another_ones_rebuild_keeps_what_it_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        drop(IndexDb::open(&path).unwrap());
+        // An older version's index, being rebuilt by `first` while `second` opens.
+        let mut first = Connection::open(&path).unwrap();
+        first.pragma_update(None, "user_version", 0).unwrap();
+        let tx = first
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let second = std::thread::spawn({
+            let path = path.clone();
+            move || IndexDb::open(&path).unwrap()
+        });
+        // Long enough for `second` to read the old version and wait for the lock.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        tx.execute_batch("CREATE TABLE rebuilt (x)").unwrap();
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+            .unwrap();
+        tx.commit().unwrap();
+
+        let second = second.join().unwrap();
+        let kept: i64 = second
+            .conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'rebuilt'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 1, "the second open rebuilt the index again");
     }
 }

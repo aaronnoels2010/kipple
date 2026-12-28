@@ -15,7 +15,9 @@ use kipple_core::identity::{FileId, VolumeId};
 use kipple_core::item::{Item, ItemId, ItemKind};
 use kipple_core::location::LocationId;
 use kipple_core::time::Timestamp;
-use rusqlite::{OptionalExtension, Result, Row as SqlRow, params};
+use rusqlite::{
+    OptionalExtension, Result, Row as SqlRow, Transaction, TransactionBehavior, params,
+};
 
 use super::{ITEM_COLUMN_COUNT, ITEM_COLUMNS, IndexDb, code, normal, read_item};
 use crate::path_bytes;
@@ -283,7 +285,7 @@ impl IndexDb {
     /// Adds candidates to the staging table. Nothing is visible until
     /// [`IndexDb::replace_candidates`].
     pub fn stage_candidates(&self, candidates: &[Candidate], at: Timestamp) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         {
             let mut insert = tx.prepare_cached(STAGE_INSERT)?;
             for c in candidates {
@@ -301,7 +303,7 @@ impl IndexDb {
         groups: &[DuplicateGroupWrite],
         at: Timestamp,
     ) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         {
             let mut next: i64 = tx.query_row(
                 "SELECT max(coalesce((SELECT max(id) FROM duplicate_group), 0),                    coalesce((SELECT max(id) FROM duplicate_group_stage), 0))",
@@ -335,7 +337,9 @@ impl IndexDb {
     /// Items a scan removed meanwhile are dropped. For duplicates, the staged groups are
     /// published too, and groups nothing refers to any more are dropped.
     pub fn replace_candidates(&mut self, detector: DetectorId, scope: &[LocationId]) -> Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
             &format!(
                 "DELETE FROM candidate WHERE detector = ?1 AND item_id IN \
@@ -375,7 +379,7 @@ impl IndexDb {
 
     /// Drops what a run staged but never published (it was cancelled or failed).
     pub fn discard_staged_candidates(&self, detector: DetectorId) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         tx.execute(
             "DELETE FROM candidate_stage WHERE detector = ?1",
             [detector.code()],
@@ -573,7 +577,9 @@ impl IndexDb {
     /// copy kept so far becomes a candidate in its place, with the same reason. `false` when
     /// `keep` isn't a candidate of that group (nothing changes).
     pub fn set_group_keep(&mut self, id: GroupId, keep: ItemId, at: Timestamp) -> Result<bool> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let Some(old) = tx
             .query_row(
                 "SELECT suggested_keep_item_id FROM duplicate_group WHERE id = ?1",
@@ -735,7 +741,9 @@ impl IndexDb {
     /// gone, or whose ID or content stamp changed since the hash job read it, is skipped (its
     /// hashes were cleared by the rescan that saw the change). Returns how many were stored.
     pub fn store_hashes(&mut self, hashes: &[HashUpdate], at: Timestamp) -> Result<usize> {
-        let tx = self.conn.transaction()?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let mut stored = 0;
         {
             let mut update = tx.prepare_cached(
