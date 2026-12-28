@@ -810,5 +810,13 @@
   "space.dialog.note": "De ruimte komt vrij als je de {trash} leegt, of meteen met “Definitief verwijderen”.",
   "plan.error.cacheNotFound": "Deze cache is er niet meer, of Kipple kan die niet opruimen. Meet opnieuw.",
   "plan.error.cacheInUse": "Sluit eerst {app} en probeer het opnieuw.",
-  "plan.error.cacheProgramsUnknown": "Kipple kan niet zien welke apps actief zijn en laat de caches daarom met rust. Probeer het opnieuw."
+  "plan.error.cacheProgramsUnknown": "Kipple kan niet zien welke apps actief zijn en laat de caches daarom met rust. Probeer het opnieuw.",
+  "outlook.almost": "Je schijf is bijna vol: nog {free}",
+  "outlook.full": "In dit tempo is je schijf vol over ongeveer {unit, select, days {{count, plural, one {# dag} other {# dagen}}} weeks {{count, plural, one {# week} other {# weken}}} other {{count, plural, one {# maand} other {# maanden}}}}",
+  "outlook.free": "{free} vrij van {total}",
+  "outlook.pace": "{free} vrij van {total}.",
+  "outlook.learning": "Kipple heeft nog {days, plural, one {ongeveer # dag} other {ongeveer # dagen}} nodig om te zeggen wanneer je schijf vol is. Kipple meet twee keer per dag zolang het open is.",
+  "outlook.steady": "In dit tempo raakt die niet vol binnen een jaar.",
+  "outlook.grew": "{name} groeide het meest: +{size} sinds {date}.",
+  "outlook.clean": "Maak ongeveer {size} vrij…"
 }

@@ -17,6 +17,7 @@ import { useFeedback } from "../feedback/FeedbackProvider";
 import { batchIcon } from "../history/icons";
 import { canUndo } from "../history/model";
 import { dayKey, parseDay, partOfDay, savedSeries, useRecentHistory, useScanned, useStats } from "./useOverview";
+import { OutlookCard } from "./OutlookCard";
 import { TrashBanner } from "./TrashBanner";
 
 const CARD = "rounded-lg border border-border bg-surface shadow-1";
@@ -47,6 +48,7 @@ export function OverviewScreen({ onReview, onHistory }: OverviewProps) {
       <p className="font-display text-[20px] font-semibold tracking-[-0.01em] font-soft">
         <FormattedMessage id="overview.greeting" values={{ part: partOfDay(new Date().getHours()) }} />
       </p>
+      <OutlookCard />
       <div className="grid items-start gap-4 lg:grid-cols-[1.55fr_1fr]">
         <div className="grid gap-4">
           <Hero summary={summary.data} scannedBytes={scanned.data?.bytes ?? 0} scannedFiles={scanned.data?.files ?? 0} analysing={analysing} onReview={() => onReview(null)} />

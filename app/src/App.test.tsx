@@ -286,6 +286,7 @@ describe("App shell", () => {
         "recovery_list",
         "scanned_totals",
         "settings_get",
+        "space_outlook",
         "stats_summary",
         "trash_usage",
       ]),

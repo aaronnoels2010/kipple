@@ -356,6 +356,17 @@ export function makeHandlers(world: World): Handlers {
       other_rest: 40_000_000,
       since: { since: Date.now() - 7 * 86_400_000, used: 12_000_000_000, changes: [{ location_id: null, name: "Docker", bytes: 11_000_000_000 }] },
     }),
+    spaceOutlook: () => ({
+      total: 500_000_000_000,
+      free: 60_000_000_000,
+      forecast: { kind: "full", days: 41 },
+      grew: { location_id: null, name: "Docker", bytes: 11_000_000_000 },
+      since: Date.now() - 7 * 86_400_000,
+      ready: [
+        { id: "npm", name: "npm", effect: "downloaded", bytes: 17_000_000_000, in_use: false },
+        { id: "jetbrains", name: "JetBrains IDEs", effect: "rebuilt", bytes: 7_000_000_000, in_use: false },
+      ].filter((c) => !world.cleanedCaches.has(c.id)),
+    }),
     plansCaches: (ids) =>
       world.plan(
         "cleanup",

@@ -95,9 +95,12 @@ describe("PreviewPane", () => {
     backend(opened("video"));
     const onOpenDefault = vi.fn();
     const { container } = renderPane({ onOpenDefault });
-    await waitFor(() => expect(container.querySelector("video")).not.toBeNull());
-    fireEvent.error(container.querySelector("video")!);
-    expect(await screen.findByText("This video can't be played here.")).toBeInTheDocument();
+    // On the current element until it lands, as for the image above.
+    await waitFor(() => {
+      const video = container.querySelector("video");
+      if (video) fireEvent.error(video);
+      expect(screen.getByText("This video can't be played here.")).toBeInTheDocument();
+    });
     fireEvent.click(screen.getByRole("button", { name: "Open in default app" }));
     expect(onOpenDefault).toHaveBeenCalledOnce();
   });
@@ -106,11 +109,14 @@ describe("PreviewPane", () => {
     backend(opened("audio"));
     const onMeta = vi.fn();
     const { container } = renderPane({ onMeta });
-    await waitFor(() => expect(container.querySelector("audio")).not.toBeNull());
-    const audio = container.querySelector("audio")!;
-    Object.defineProperty(audio, "duration", { value: 61.4 });
-    fireEvent.loadedMetadata(audio);
-    expect(onMeta).toHaveBeenCalledWith({ durationSeconds: 61 }, URL);
+    await waitFor(() => {
+      const audio = container.querySelector("audio");
+      if (audio) {
+        Object.defineProperty(audio, "duration", { value: 61.4, configurable: true });
+        fireEvent.loadedMetadata(audio);
+      }
+      expect(onMeta).toHaveBeenCalledWith({ durationSeconds: 61 }, URL);
+    });
   });
 
   it("shows the start of a text file as read-only code, asking for the first KB only", async () => {

@@ -640,7 +640,12 @@ The safety foundation. **This slice gets the most thorough tests.**
 
 - [x] **Why is my disk full?, and any folder from the sidebar** (ADR-0009, FUNCTIONAL_PLAN §9a) · M
   - **Done when:** Storage opens on the known caches with their size and what happens without them; one or all go through the dry run to the Trash (or are deleted permanently), with Undo; caches that Kipple doesn't know, or that only their own app can clean up, are shown without a button; what grew since an earlier look is listed; "Add folder…" is in the sidebar.
-  - **Notes:** `crates/kipple-platform/src/os/caches.rs` (the rules), `app/src-tauri/src/space.rs` (`space_overview`, `plans_caches`), `PlansState::reach` (the exception), `space.json` in the app data dir (looks at least 12 hours apart, 60 kept). **Known limits:** Docker on macOS isn't shown (macOS asks before an app may look in another app's container); command-line tools such as npm aren't seen while they run; caches moved with an environment variable aren't found; Windows has no list of unknown caches; a look is only kept when the screen is opened.
+  - **Notes:** `crates/kipple-platform/src/os/caches.rs` (the rules), `app/src-tauri/src/space.rs` (`space_overview`, `plans_caches`), `PlansState::reach` (the exception), `space.json` in the app data dir (looks at least 12 hours apart). **Known limits:** Docker on macOS isn't shown (macOS asks before an app may look in another app's container); command-line tools such as npm aren't seen while they run; caches moved with an environment variable aren't found; Windows has no list of unknown caches.
+
+- [x] **Your disk never gets full again, part 1** (ADR-0006, ADR-0009, FUNCTIONAL_PLAN §9a) · M
+  - **Done when:** Kipple measures twice a day while it runs; Overview says when the disk is full at this pace (or that it can't know yet), what grew most, and has the known caches that can go now ready for the dry run.
+  - **Notes:** `app/src-tauri/src/outlook.rs` (`space_outlook`, `forecast`: what was used a day over the last 60 days without the large clean-ups (over 1% of the disk between two looks), from 7 days and 5 looks on; `watch`: the clock is checked every 15 minutes, a missed look is made up once, one folder at a time at background I/O priority, not before onboarding is done, and it stops when the user opens Storage), `space.json` (180 looks), `OutlookCard.tsx`. **Known limits:** nothing is measured or said while Kipple is closed; only the disk with the home folder has a forecast; a large file that comes and goes counts as use, so the date can be too early.
+  - **Part 2:** a menu bar / tray icon so Kipple can stay in the background (opt-in), and a weekly notification.
 
 ## After the MVP (v1 backlog, not broken down yet)
 

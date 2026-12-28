@@ -16,6 +16,7 @@ mod locations_store;
 mod logging;
 mod navigation;
 mod open;
+mod outlook;
 mod own_data;
 mod own_files;
 mod permissions;
@@ -136,6 +137,7 @@ pub fn run() {
                 // Kipple was closed.
                 scans::start(&locations, None);
             });
+            outlook::watch(app.handle());
             appearance::init(&window, &state);
             let (handle, observed) = (app.handle().clone(), window.clone());
             window.on_window_event(move |event| {

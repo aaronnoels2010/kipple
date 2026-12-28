@@ -168,6 +168,8 @@ export const commands = {
 	spaceOverview: () => typedError<SpaceView, Coded>(__TAURI_INVOKE("space_overview")),
 	/**  Makes a cleanup plan of known caches, by ID. `cache_in_use` while one of their apps runs. */
 	plansCaches: (ids: string[]) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_caches", { ids })),
+	/**  How the disk does, and what can go. From the last look: this reads no cache. */
+	spaceOutlook: () => typedError<OutlookView, Coded>(__TAURI_INVOKE("space_outlook")),
 	/**  The apps on this computer, with the sizes the system keeps. */
 	appsList: () => typedError<AppView[], Coded>(__TAURI_INVOKE("apps_list")),
 	/**  The sizes the system doesn't keep, measured now: it can take a while. */
@@ -496,6 +498,13 @@ export type ErrorCount = {
 	count: number | null,
 };
 
+/**  When the disk is full, at the pace of the last weeks. */
+export type Forecast = 
+/**  Not enough looks yet: this many more days. */
+{ kind: "learning"; days: number | null } | 
+/**  Not within a year. */
+{ kind: "steady" } | { kind: "full"; days: number | null };
+
 export type HistoryBatch = {
 	id: number | null,
 	/**  `manual`, `cleanup`, `rename`, `move`, `tidy`, `rule`, `undo` or `retry`. */
@@ -721,6 +730,19 @@ export type OperationView = {
 export type OtherCacheView = {
 	name: string,
 	bytes: number | null,
+};
+
+/**  The disk with the home folder, now and soon. */
+export type OutlookView = {
+	total: number | null,
+	free: number | null,
+	forecast: Forecast,
+	/**  What grew most since about a week ago. */
+	grew: SpaceChangeView | null,
+	/**  Unix milliseconds of the look `grew` is compared with. */
+	since: number | null,
+	/**  The known caches that can go now, with their size at the last look; biggest first. */
+	ready: CacheView[],
 };
 
 /**  One page of a list: the cursor of the previous page (as the backend gave it), and a size. */

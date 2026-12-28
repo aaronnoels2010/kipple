@@ -2,27 +2,23 @@
 // "Why is my disk full?" (FUNCTIONAL_PLAN §9a, ADR-0009): what apps keep that they can make
 // again, what happens when it goes, and what grew. Only caches Kipple knows can be cleaned up;
 // the others are shown, and Kipple says that it doesn't know them.
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { type CacheView, commands, type LocationView, type SpaceSinceView } from "../../bindings";
 import { IconButton } from "../../components/IconButton";
-import { formatBytes, trashName } from "../../i18n/format";
-import { currentOs } from "../../shell/platform";
+import { formatBytes } from "../../i18n/format";
 import { formatDate, locationName } from "../browse/format";
 import { BackendError } from "../browse/useItems";
-import { useFeedback } from "../feedback/FeedbackProvider";
-import { PlanDialog } from "../plans/PlanDialog";
-import { usePlanFlow } from "../plans/usePlanFlow";
+import { CleanDialog, SPACE_KEY, totalBytes as sum } from "./CleanDialog";
 
 const CARD = "grid gap-2 rounded-lg border border-border bg-surface p-3.5 shadow-1";
 const BUTTON =
   "inline-flex h-[34px] shrink-0 items-center rounded-md border border-border bg-surface px-3 font-semibold shadow-1 hover:bg-surface-2 disabled:opacity-50";
 /** Measuring reads every cache: not on every visit. */
 const FRESH_MS = 10 * 60_000;
-const SPACE_KEY = ["space"] as const;
 
 const EFFECTS: Record<string, string> = {
   rebuilt: "space.effect.rebuilt",
@@ -37,14 +33,12 @@ const OWN_TOOL: Record<string, string> = {
   playwright: "space.own.playwright",
 };
 
-const sum = (list: { bytes: number | null }[]) => list.reduce((total, c) => total + (c.bytes ?? 0), 0);
-
 export function WhyFull({ locations }: { locations: LocationView[] }) {
   const intl = useIntl();
   const [cleaning, setCleaning] = useState<CacheView[] | null>(null);
   const close = useCallback(() => setCleaning(null), []);
   const space = useQuery({
-    queryKey: SPACE_KEY,
+    queryKey: [...SPACE_KEY, "overview"],
     queryFn: async () => {
       const result = await commands.spaceOverview();
       if (result.status === "error") throw new BackendError(result.error.code);
@@ -209,48 +203,5 @@ function Changes({ since, locations }: { since: SpaceSinceView | null; locations
         ))}
       </ul>
     </section>
-  );
-}
-
-/** The dry run of `plans_caches`, through the plan dialog like every other change. */
-function CleanDialog({ caches, onClose }: { caches: CacheView[] | null; onClose: () => void }) {
-  const intl = useIntl();
-  const client = useQueryClient();
-  const feedback = useFeedback();
-  const { phase, start, apply, cancel } = usePlanFlow();
-  const trash = trashName(intl, currentOs());
-  const apps = intl.formatList(caches?.map((c) => c.name) ?? []);
-
-  useEffect(() => {
-    if (caches) void start(() => commands.plansCaches(caches.map((c) => c.id)));
-  }, [caches, start]);
-
-  useEffect(() => {
-    if (phase.kind !== "done") return;
-    feedback.applied(phase.report, "cleanup");
-    cancel();
-    onClose();
-    void client.invalidateQueries({ queryKey: SPACE_KEY });
-    void client.invalidateQueries({ queryKey: ["storage"] });
-  }, [phase, feedback, cancel, onClose, client]);
-
-  return (
-    <PlanDialog
-      phase={caches ? phase : { kind: "idle" }}
-      title={<FormattedMessage id="space.dialog.title" values={{ apps }} />}
-      applyLabel={() => <FormattedMessage id="space.dialog.go" values={{ trash }} />}
-      details={() => (
-        <p className="text-muted">
-          <FormattedMessage id="space.dialog.note" values={{ trash }} />
-        </p>
-      )}
-      canDelete
-      bytes={sum(caches ?? [])}
-      onApply={(resolution, deletePermanently, insteadOfTrash) => void apply(resolution, deletePermanently, insteadOfTrash)}
-      onCancel={() => {
-        cancel();
-        onClose();
-      }}
-    />
   );
 }

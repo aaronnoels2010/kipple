@@ -278,7 +278,7 @@ A rule pipeline with a **live before → after preview table** and conflict high
 
 | Feature | What the user gets | Priority |
 |---|---|---|
-| **Disk space & forecast** | Free space per drive (built, with the storage map in §7), the folders that grow fastest, and "full in about 6 weeks" once there is enough history | v1 |
+| **Disk space & forecast** | Free space per drive (built, with the storage map in §7), the folders that grow fastest, and "full in about 6 weeks" once there is enough history (built before v0.1.0, on Overview, with the safe clean-up ready beside it) | v1 |
 | **App storage** | Space per installed app and its last use where the system knows it (built before v0.1.0: the Apps screen, app folders only); its data and caches follow. Read-only, except the two rows below | v1 |
 | **App leftovers** | Data of apps that are no longer installed, as cleanup candidates with a confidence level | v1 |
 | **App caches** | Caches of apps that aren't running and that the app rebuilds, as opt-in candidates from a tested list of known apps (built before v0.1.0, as "Why is my disk full?" in Storage: each cache with what happens without it, the ones only their own app can clean up, the ones Kipple doesn't know, and what grew since about a week ago) | v1 |

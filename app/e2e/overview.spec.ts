@@ -22,6 +22,13 @@ test("Overview: the kipple meter, space saved, the Trash reminder and recent His
   await expect(history.getByRole("listitem").first()).toContainText(/Moved 1 file to the (Trash|Recycle Bin)/);
   await checkA11y(page, "overview: with stats");
 
+  // The forecast, and the safe clean-up through the dry run; nothing left to free up after it.
+  const outlook = page.getByRole("region", { name: "At this pace your disk is full in about 6 weeks" });
+  await expect(outlook.getByText(/Docker grew most: \+11 GB since/)).toBeVisible();
+  await outlook.getByRole("button", { name: "Free up about 24 GB…" }).click();
+  await page.getByRole("dialog", { name: /^Clean up npm and JetBrains IDEs/ }).getByRole("button", { name: /^Move to the/ }).click();
+  await expect(outlook.getByRole("button")).toHaveCount(0);
+
   const cards = page.getByRole("region", { name: "What Kipple found" });
   const first = cards.getByRole("button").first();
   const name = (await first.locator("b").first().textContent())!;

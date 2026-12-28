@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use kipple_core::time::Timestamp;
 
@@ -78,22 +78,31 @@ const MEASURERS: usize = 4;
 
 /// The space each folder takes, in the same order; `None` for one that can't be read at all.
 pub fn folder_sizes(folders: &[PathBuf]) -> Vec<Option<u64>> {
-    folder_sizes_without(folders, &HashSet::new())
+    folder_sizes_without(folders, &HashSet::new(), None)
 }
 
-/// [`folder_sizes`] without the folders `skip` inside them, which aren't read either.
-pub fn folder_sizes_without(folders: &[PathBuf], skip: &HashSet<PathBuf>) -> Vec<Option<u64>> {
+/// [`folder_sizes`] without the folders `skip` inside them, which aren't read either. With
+/// `give_way` it is background work: one folder at a time at low I/O priority, and it stops, with
+/// `None` for what is left, once the flag is set.
+pub fn folder_sizes_without(
+    folders: &[PathBuf],
+    skip: &HashSet<PathBuf>,
+    give_way: Option<&AtomicBool>,
+) -> Vec<Option<u64>> {
+    let measurers = if give_way.is_some() { 1 } else { MEASURERS };
     let next = AtomicUsize::new(0);
     let sizes = Mutex::new(vec![None; folders.len()]);
     std::thread::scope(|scope| {
-        for _ in 0..MEASURERS.min(folders.len()) {
+        for _ in 0..measurers.min(folders.len()) {
             scope.spawn(|| {
+                // Per thread, so not in the caller.
+                let _io = give_way.map(|_| super::BackgroundIo::begin());
                 loop {
                     let i = next.fetch_add(1, Ordering::Relaxed);
                     let Some(folder) = folders.get(i) else {
                         break;
                     };
-                    let size = folder_size(folder, skip);
+                    let size = folder_size(folder, skip, give_way);
                     if let Ok(mut sizes) = sizes.lock() {
                         sizes[i] = size;
                     }
@@ -105,12 +114,19 @@ pub fn folder_sizes_without(folders: &[PathBuf], skip: &HashSet<PathBuf>) -> Vec
 }
 
 /// Everything in `folder`, links not followed. What can't be read inside it is left out.
-fn folder_size(folder: &Path, skip: &HashSet<PathBuf>) -> Option<u64> {
+fn folder_size(
+    folder: &Path,
+    skip: &HashSet<PathBuf>,
+    give_way: Option<&AtomicBool>,
+) -> Option<u64> {
     let mut total = 0u64;
     let mut entries = std::fs::read_dir(folder).ok()?;
     // Paths, not open folders: an app with many folders would run out of file handles.
     let mut pending = Vec::new();
     loop {
+        if give_way.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+            return None;
+        }
         for entry in entries.flatten() {
             let Ok(kind) = entry.file_type() else {
                 continue;

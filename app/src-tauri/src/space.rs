@@ -6,14 +6,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use kipple_core::identity::{ContentStamp, Identity};
 use kipple_core::item::ItemKind;
 use kipple_core::plan::{Operation, PlanKind, Source};
 use kipple_index::StorageAt;
 use kipple_platform::{
-    EntryKind, KnownCache, cache_folders, disk_space, folder_sizes, folder_sizes_without,
-    known_caches,
+    EntryKind, KnownCache, cache_folders, disk_space, folder_sizes_without, known_caches,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -30,12 +30,13 @@ const MAX_OTHER: usize = 8;
 const MAX_CHANGES: usize = 6;
 /// A smaller difference is noise.
 const MIN_CHANGE: f64 = 50_000_000.0;
-const HOUR_MS: f64 = 3_600_000.0;
+pub(crate) const HOUR_MS: f64 = 3_600_000.0;
 /// Looks are kept at least this far apart, and compared only then.
-const LOOK_EVERY_MS: f64 = 12.0 * HOUR_MS;
+pub(crate) const LOOK_EVERY_MS: f64 = 12.0 * HOUR_MS;
 /// "Since last week": the newest look that is at least this old.
 const WEEK_MS: f64 = 6.5 * 24.0 * HOUR_MS;
-const MAX_LOOKS: usize = 60;
+/// About three months.
+const MAX_LOOKS: usize = 180;
 
 /// A cache Kipple knows.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
@@ -90,11 +91,24 @@ pub struct SpaceView {
 
 /// What everything took at one moment. Keys: `cache:<id>`, `other:<folder>`, `location:<id>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-struct Look {
-    at: f64,
-    free: Option<f64>,
+pub(crate) struct Look {
+    pub(crate) at: f64,
+    /// Free on the disk with the home folder.
+    pub(crate) free: Option<f64>,
     /// `None`: it was there but couldn't be read.
-    sizes: BTreeMap<String, Option<f64>>,
+    pub(crate) sizes: BTreeMap<String, Option<f64>>,
+}
+
+impl CacheView {
+    pub(crate) fn of(cache: &KnownCache, bytes: Option<f64>, in_use: bool) -> Self {
+        Self {
+            id: cache.id.into(),
+            name: cache.name.into(),
+            effect: cache.effect.code().into(),
+            bytes,
+            in_use,
+        }
+    }
 }
 
 /// The earlier looks, in `space.json`: a convenience, so one that can't be read starts again.
@@ -102,6 +116,8 @@ pub struct Looks {
     file: PathBuf,
     /// One measurement at a time: it reads every cache.
     lock: Mutex<()>,
+    /// The user waits for a look: one in the background stops.
+    wanted: AtomicBool,
 }
 
 impl Looks {
@@ -109,10 +125,11 @@ impl Looks {
         Self {
             file: data_dir.join("space.json"),
             lock: Mutex::default(),
+            wanted: AtomicBool::default(),
         }
     }
 
-    fn load(&self) -> Vec<Look> {
+    pub(crate) fn load(&self) -> Vec<Look> {
         let Ok(text) = std::fs::read(&self.file) else {
             return Vec::new();
         };
@@ -121,25 +138,26 @@ impl Looks {
             .unwrap_or_default()
     }
 
-    /// What changed since an earlier look, and keeps this one if the last is old enough.
+    /// What changed since an earlier look, and keeps this one: beside the last, or instead of it
+    /// when that was itself made soon after the one before. So the newest is always there.
     fn add(&self, now: Look, name: impl Fn(&str) -> String) -> Option<SpaceSinceView> {
         let mut looks = self.load();
         // A clock that was set back must not keep looks from the future.
         looks.retain(|l| l.at <= now.at);
         let since = earlier(&looks, now.at).map(|then| compare(then, &now, name));
-        if looks
-            .last()
-            .is_none_or(|last| now.at - last.at >= LOOK_EVERY_MS)
+        if let [.., before, last] = looks.as_slice()
+            && last.at - before.at < LOOK_EVERY_MS
         {
-            looks.push(now);
-            let old = looks.len().saturating_sub(MAX_LOOKS);
-            looks.drain(..old);
-            let saved = serde_json::to_vec(&looks)
-                .map_err(std::io::Error::other)
-                .and_then(|text| write_atomic(&self.file, &text, Access::Private));
-            if let Err(e) = saved {
-                tracing::warn!(error = %e, "couldn't keep what the caches take");
-            }
+            looks.pop();
+        }
+        looks.push(now);
+        let old = looks.len().saturating_sub(MAX_LOOKS);
+        looks.drain(..old);
+        let saved = serde_json::to_vec(&looks)
+            .map_err(std::io::Error::other)
+            .and_then(|text| write_atomic(&self.file, &text, Access::Private));
+        if let Err(e) = saved {
+            tracing::warn!(error = %e, "couldn't keep what the caches take");
         }
         since
     }
@@ -151,6 +169,19 @@ fn earlier(looks: &[Look], now: f64) -> Option<&Look> {
         .iter()
         .rfind(|l| now - l.at >= WEEK_MS)
         .or_else(|| looks.first().filter(|l| now - l.at >= LOOK_EVERY_MS))
+}
+
+/// What changed between the newest look and about a week before it.
+pub(crate) fn compare_newest(looks: &[Look], known: &[KnownCache]) -> Option<SpaceSinceView> {
+    let (now, before) = looks.split_last()?;
+    earlier(before, now.at).map(|then| compare(then, now, cache_name(known)))
+}
+
+fn cache_name(known: &[KnownCache]) -> impl Fn(&str) -> String {
+    move |id| {
+        let cache = known.iter().find(|c| c.id == id);
+        cache.map_or_else(|| id.to_owned(), |c| c.name.to_owned())
+    }
 }
 
 fn compare(then: &Look, now: &Look, name: impl Fn(&str) -> String) -> SpaceSinceView {
@@ -203,9 +234,13 @@ type NamedSize = (String, Option<u64>);
 
 /// What each known cache takes, and each of `folders` without the known caches in it; `None` for
 /// what can't be read. Reads every one of them, once.
-fn measure(known: &[KnownCache], folders: &[PathBuf]) -> (Vec<Option<u64>>, Vec<NamedSize>) {
+fn measure(
+    known: &[KnownCache],
+    folders: &[PathBuf],
+    give_way: Option<&AtomicBool>,
+) -> (Vec<Option<u64>>, Vec<NamedSize>) {
     let inside: Vec<PathBuf> = known.iter().flat_map(|c| c.folders.clone()).collect();
-    let mut sizes = folder_sizes(&inside).into_iter();
+    let mut sizes = folder_sizes_without(&inside, &HashSet::new(), give_way).into_iter();
     let caches = known
         .iter()
         // A part that can't be read makes the whole unknown.
@@ -222,14 +257,14 @@ fn measure(known: &[KnownCache], folders: &[PathBuf]) -> (Vec<Option<u64>>, Vec<
         .collect();
     let mut other: Vec<_> = folders
         .iter()
-        .zip(folder_sizes_without(&folders, &skip))
+        .zip(folder_sizes_without(&folders, &skip, give_way))
         .filter_map(|(folder, size)| Some((folder.file_name()?.to_string_lossy().into(), size)))
         .collect();
     other.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
     (caches, other)
 }
 
-fn now_ms() -> f64 {
+pub(crate) fn now_ms() -> f64 {
     number(u64::try_from(crate::locations::now().0 / 1_000_000).unwrap_or(0))
 }
 
@@ -239,83 +274,103 @@ fn now_ms() -> f64 {
 pub async fn space_overview(app: AppHandle) -> Result<SpaceView, Coded> {
     blocking(move || {
         let looks = app.state::<Looks>();
+        looks.wanted.store(true, Ordering::Relaxed);
         let _one = looks
             .lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let plans = app.state::<PlansState>();
-        let (os, home) = (plans.machine.os, &plans.machine.home);
-        let known = known_caches(os, home);
-        // Kipple's own folder isn't something to wonder about.
-        let own = &app.config().identifier;
-        let folders: Vec<_> = cache_folders(os, home)
-            .into_iter()
-            .filter(|f| f.file_name().is_some_and(|n| n != own.as_str()))
-            .collect();
-        // Can't look: the plan says so, not a wrong "close it first" here.
-        let programs = (plans.machine.programs)().unwrap_or_default();
-        let (cache_sizes, other) = measure(&known, &folders);
-
-        let bytes = |size: Option<u64>| size.map(number);
-        let mut sizes: BTreeMap<String, Option<f64>> = BTreeMap::new();
-        for (cache, size) in known.iter().zip(&cache_sizes) {
-            sizes.insert(format!("cache:{}", cache.id), bytes(*size));
-        }
-        for (name, size) in &other {
-            sizes.insert(format!("other:{name}"), bytes(*size));
-        }
-        let level = app
-            .state::<Browse>()
-            .with(|db| db.storage_level(StorageAt::All, usize::MAX))?;
-        for entry in level.into_iter().flat_map(|l| l.entries) {
-            let key = format!("location:{}", entry.location.0);
-            sizes.insert(key, Some(number(entry.bytes)));
-        }
-        let look = Look {
-            at: now_ms(),
-            free: disk_space(home).ok().map(|space| number(space.free)),
-            sizes,
-        };
-        let since = looks.add(look, |id| {
-            let cache = known.iter().find(|c| c.id == id);
-            cache.map_or_else(|| id.to_owned(), |c| c.name.to_owned())
-        });
-
-        let mut caches: Vec<_> = known
-            .iter()
-            .zip(cache_sizes)
-            .filter(|(_, size)| *size != Some(0))
-            .map(|(cache, size)| CacheView {
-                id: cache.id.into(),
-                name: cache.name.into(),
-                effect: cache.effect.code().into(),
-                bytes: bytes(size),
-                in_use: cache.in_use(&programs),
-            })
-            .collect();
-        caches.sort_by(|a, b| {
-            b.bytes
-                .partial_cmp(&a.bytes)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let mut other = other
-            .into_iter()
-            .filter_map(|(name, size)| Some((name, size.filter(|b| *b > 0)?)));
-        Ok(SpaceView {
-            caches,
-            other: other
-                .by_ref()
-                .take(MAX_OTHER)
-                .map(|(name, size)| OtherCacheView {
-                    name,
-                    bytes: number(size),
-                })
-                .collect(),
-            other_rest: number(other.map(|(_, size)| size).sum()),
-            since,
-        })
+        looks.wanted.store(false, Ordering::Relaxed);
+        look(&app, &looks, None)?.ok_or_else(|| Coded::new("space_unavailable"))
     })
     .await
+}
+
+/// A look nobody waits for, if one is `due`. It stops when the user wants one.
+pub(crate) fn background_look(
+    app: &AppHandle,
+    due: impl Fn(&[Look], f64) -> bool,
+) -> Result<(), Coded> {
+    let looks = app.state::<Looks>();
+    let Ok(_one) = looks.lock.try_lock() else {
+        return Ok(());
+    };
+    if due(&looks.load(), now_ms()) {
+        look(app, &looks, Some(&looks.wanted))?;
+    }
+    Ok(())
+}
+
+/// Measures everything and keeps the look; `None` if it gave way. The caller holds the lock.
+fn look(
+    app: &AppHandle,
+    looks: &Looks,
+    give_way: Option<&AtomicBool>,
+) -> Result<Option<SpaceView>, Coded> {
+    let plans = app.state::<PlansState>();
+    let (os, home) = (plans.machine.os, &plans.machine.home);
+    let known = known_caches(os, home);
+    // Kipple's own folder isn't something to wonder about.
+    let own = &app.config().identifier;
+    let folders: Vec<_> = cache_folders(os, home)
+        .into_iter()
+        .filter(|f| f.file_name().is_some_and(|n| n != own.as_str()))
+        .collect();
+    // Can't look: the plan says so, not a wrong "close it first" here.
+    let programs = (plans.machine.programs)().unwrap_or_default();
+    let (cache_sizes, other) = measure(&known, &folders, give_way);
+    if give_way.is_some_and(|stop| stop.load(Ordering::Relaxed)) {
+        return Ok(None);
+    }
+
+    let bytes = |size: Option<u64>| size.map(number);
+    let mut sizes: BTreeMap<String, Option<f64>> = BTreeMap::new();
+    for (cache, size) in known.iter().zip(&cache_sizes) {
+        sizes.insert(format!("cache:{}", cache.id), bytes(*size));
+    }
+    for (name, size) in &other {
+        sizes.insert(format!("other:{name}"), bytes(*size));
+    }
+    let level = app
+        .state::<Browse>()
+        .with(|db| db.storage_level(StorageAt::All, usize::MAX))?;
+    for entry in level.into_iter().flat_map(|l| l.entries) {
+        let key = format!("location:{}", entry.location.0);
+        sizes.insert(key, Some(number(entry.bytes)));
+    }
+    let look = Look {
+        at: now_ms(),
+        free: disk_space(home).ok().map(|space| number(space.free)),
+        sizes,
+    };
+    let since = looks.add(look, cache_name(&known));
+
+    let mut caches: Vec<_> = known
+        .iter()
+        .zip(cache_sizes)
+        .filter(|(_, size)| *size != Some(0))
+        .map(|(cache, size)| CacheView::of(cache, bytes(size), cache.in_use(&programs)))
+        .collect();
+    caches.sort_by(|a, b| {
+        b.bytes
+            .partial_cmp(&a.bytes)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut other = other
+        .into_iter()
+        .filter_map(|(name, size)| Some((name, size.filter(|b| *b > 0)?)));
+    Ok(Some(SpaceView {
+        caches,
+        other: other
+            .by_ref()
+            .take(MAX_OTHER)
+            .map(|(name, size)| OtherCacheView {
+                name,
+                bytes: number(size),
+            })
+            .collect(),
+        other_rest: number(other.map(|(_, size)| size).sum()),
+        since,
+    }))
 }
 
 /// `cache_in_use`, with the name of the app to close.
@@ -597,7 +652,7 @@ mod tests {
         let known = known_caches(f.plans.machine.os, &f.base);
         std::fs::write(pip.join("big"), vec![1u8; 9000]).unwrap();
         let parent = pip.parent().unwrap().to_path_buf();
-        let (caches, other) = measure(&known, &[pip, parent.clone()]);
+        let (caches, other) = measure(&known, &[pip, parent.clone()], None);
         assert!(caches.len() == 1 && caches[0].unwrap() >= 9000);
         // Only the user's own file beside it.
         assert_eq!(other.len(), 1);
@@ -630,8 +685,14 @@ mod tests {
             ("cache:pip", -1.0), // couldn't be read
         ];
         assert_eq!(looks.add(look(100.0, 50.0 * GB, &first), name), None);
-        assert_eq!(looks.add(look(100.1, 50.0 * GB, &first), name), None);
-        assert_eq!(looks.load().len(), 1, "too soon for another");
+        assert_eq!(looks.add(look(100.1, 51.0 * GB, &first), name), None);
+        assert_eq!(looks.add(look(100.2, 52.0 * GB, &first), name), None);
+        let kept: Vec<_> = looks.load().iter().map(|l| l.free).collect();
+        assert_eq!(
+            kept,
+            [Some(50.0 * GB), Some(52.0 * GB)],
+            "the newest instead of the one before"
+        );
         let later = [
             ("cache:npm", 4.0 * GB),
             ("location:1", 3.0 * GB),
@@ -659,5 +720,16 @@ mod tests {
         std::fs::write(&looks.file, "not json").unwrap();
         assert_eq!(looks.add(look(120.0, 1.0, &[]), name), None);
         assert_eq!(looks.load().len(), 1);
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test fixture
+    fn a_look_in_the_background_stops_when_the_user_wants_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "text").unwrap();
+        let folders = [dir.path().to_path_buf()];
+        let size = |wanted| measure(&[], &folders, Some(&AtomicBool::new(wanted))).1[0].1;
+        assert!(size(false).is_some());
+        assert_eq!(size(true), None);
     }
 }

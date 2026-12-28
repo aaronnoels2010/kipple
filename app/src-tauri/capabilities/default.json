@@ -60,6 +60,7 @@
     "allow-storage-disks",
     "allow-space-overview",
     "allow-plans-caches",
+    "allow-space-outlook",
     "allow-apps-list",
     "allow-apps-sizes",
     "allow-apps-startup",

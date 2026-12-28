@@ -4,7 +4,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CandidatesSummary, HistoryBatch, ScannedView, StatsView, TrashUsageView } from "../../bindings";
+import type { CandidatesSummary, HistoryBatch, OutlookView, ScannedView, StatsView, TrashUsageView } from "../../bindings";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { FeedbackProvider } from "../feedback/FeedbackProvider";
 import { OverviewScreen } from "./OverviewScreen";
@@ -41,6 +41,7 @@ interface Backend {
   stats?: StatsView;
   trash?: TrashUsageView;
   trashOpenFails?: boolean;
+  outlook?: OutlookView;
 }
 
 type Call = [string, any];
@@ -65,6 +66,9 @@ function setup(world: Backend = {}) {
           return null;
         case "trash_usage":
           return trash;
+        case "space_outlook":
+          if (!world.outlook) throw { code: "space_unavailable", params: {} };
+          return world.outlook;
         case "history_list":
           return { batches: BATCHES, next: null };
         case "history_undo":
@@ -103,6 +107,30 @@ describe("Overview", () => {
     expect(screen.getByTestId("meter-arc")).toHaveAttribute("stroke-dasharray", "58.6 263.9");
     fireEvent.click(screen.getByRole("button", { name: /Review cleanup/ }));
     expect(onReview).toHaveBeenCalledWith(null);
+  });
+
+  const outlook: OutlookView = { total: 500e9, free: 200e9, forecast: { kind: "steady" }, grew: null, since: null, ready: [] };
+
+  it("says when the disk is full, what grew, and has the clean-up ready", async () => {
+    setup({
+      outlook: {
+        ...outlook,
+        forecast: { kind: "full", days: 30 },
+        grew: { location_id: null, name: "Docker", bytes: 11e9 },
+        since: Date.UTC(2026, 11, 20, 12),
+        ready: [{ id: "npm", name: "npm", effect: "downloaded", bytes: 17e9, in_use: false }],
+      },
+    });
+    const card = await screen.findByRole("region", { name: "At this pace your disk is full in about 4 weeks" });
+    expect(card).toHaveTextContent("200 GB free of 500 GB. Docker grew most: +11 GB since Dec 20, 2026.");
+    expect(within(card).getByRole("button", { name: "Free up about 17 GB…" })).toBeInTheDocument();
+  });
+
+  it("gives no date it can't know, and warns about little space without one", async () => {
+    setup({ outlook: { ...outlook, free: 10e9, forecast: { kind: "learning", days: 5 } } });
+    const card = await screen.findByRole("region", { name: "Your disk is almost full: 10 GB left" });
+    expect(card).toHaveTextContent("Kipple needs about 5 more days");
+    expect(within(card).queryByRole("button")).toBeNull();
   });
 
   it("has a card per detector that found something, each opening its chip", async () => {

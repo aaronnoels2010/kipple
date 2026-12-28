@@ -810,5 +810,13 @@
   "space.dialog.note": "The space comes free when you empty the {trash}, or at once with “Delete permanently”.",
   "plan.error.cacheNotFound": "This cache is no longer there, or Kipple can't clean it up. Measure again.",
   "plan.error.cacheInUse": "Close {app} first, then try again.",
-  "plan.error.cacheProgramsUnknown": "Kipple can't see which apps are running, so it leaves the caches alone. Try again."
+  "plan.error.cacheProgramsUnknown": "Kipple can't see which apps are running, so it leaves the caches alone. Try again.",
+  "outlook.almost": "Your disk is almost full: {free} left",
+  "outlook.full": "At this pace your disk is full in about {unit, select, days {{count, plural, one {# day} other {# days}}} weeks {{count, plural, one {# week} other {# weeks}}} other {{count, plural, one {# month} other {# months}}}}",
+  "outlook.free": "{free} free of {total}",
+  "outlook.pace": "{free} free of {total}.",
+  "outlook.learning": "Kipple needs {days, plural, one {about # more day} other {about # more days}} to say when your disk is full. It looks twice a day while it's open.",
+  "outlook.steady": "At this pace it doesn't fill up within a year.",
+  "outlook.grew": "{name} grew most: +{size} since {date}.",
+  "outlook.clean": "Free up about {size}…"
 }
