@@ -51,6 +51,8 @@ const COMMAND_NAMES: &[&str] = &[
     "stats_summary",
     "trash_usage",
     "scanned_totals",
+    "storage_level",
+    "storage_disks",
     "history_list",
     "history_entries",
     "history_undo",

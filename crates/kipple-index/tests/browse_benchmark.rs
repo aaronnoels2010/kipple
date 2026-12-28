@@ -13,7 +13,7 @@ use kipple_core::location::{
     Location, LocationId, LocationKind, StorageKind, TrashSupport, UserFolder, VolumeCaps,
 };
 use kipple_core::time::Timestamp;
-use kipple_index::{IndexDb, ItemFilter, ItemStatus, Sort, SortKey};
+use kipple_index::{IndexDb, ItemFilter, ItemStatus, Sort, SortKey, StorageAt};
 
 const ITEMS: u64 = 1_000_000;
 const PAGE: usize = 100;
@@ -25,6 +25,9 @@ const BUDGET: Duration = Duration::from_millis(100);
 const WALK_BUDGET: Duration = Duration::from_millis(400);
 /// A name search sorted by name with a very common word has to sort every match.
 const SEARCH_BUDGET: Duration = Duration::from_millis(400);
+
+/// A level of the storage map adds up every file in it: a moment, behind "Adding up sizes…".
+const STORAGE_BUDGET: Duration = Duration::from_secs(3);
 
 const WORDS: &[&str] = &[
     "report",
@@ -74,15 +77,16 @@ fn item(n: u64, seed: &mut u64) -> Item {
         word(seed),
         next(seed) % 100_000
     );
+    let location = if n.is_multiple_of(50) { 2 } else { 1 };
     let path = PathBuf::from(format!(
-        "/Users/zoe/Documents/folder {:04}/{name}",
+        "/Users/zoe/Documents{location}/folder {:04}/{name}",
         n % 2000
     ));
     let hidden = next(seed).is_multiple_of(100);
     let placeholder = next(seed).is_multiple_of(100);
     Item {
         id: None,
-        location: LocationId(if n.is_multiple_of(50) { 2 } else { 1 }),
+        location: LocationId(location),
         kind: ItemKind::File,
         category: TypeCategory::of(ItemKind::File, &name, false),
         identity: Identity {
@@ -137,6 +141,19 @@ fn browse_pages_stay_fast_at_1m_items() {
         db = IndexDb::open(&path).unwrap();
     }
     queries(&db);
+    storage_map(&db);
+}
+
+fn storage_map(db: &IndexDb) {
+    for at in [StorageAt::All, StorageAt::Location(LocationId(1))] {
+        let (took, entries) = time(|| {
+            let level = db.storage_level(at, 40).unwrap().unwrap();
+            assert!(level.bytes > 0);
+            level.entries.len()
+        });
+        println!("storage map {at:?}: {took:.1?} ({entries} entries)");
+        assert!(took < STORAGE_BUDGET, "{at:?} took {took:?}");
+    }
 }
 
 fn fill(db: &mut IndexDb, path: &std::path::Path) {

@@ -11,6 +11,9 @@ import {
   type RenamePreview,
   type RenameRowView,
   type StepView,
+  type StorageAtInput,
+  type StorageEntryView,
+  type StorageLevelView,
   type TidyFolderView,
 } from "../../src/bindings";
 import { candidates, DETECTORS, groups, groupView } from "./cleanup";
@@ -327,11 +330,58 @@ export function makeHandlers(world: World): Handlers {
       });
       return { files: files.length, bytes: files.reduce((sum, i) => sum + i.size, 0) };
     },
+    storageLevel: (at) => storageLevel(world, at),
+    storageDisks: () => {
+      const shown = world.locations.filter((l) => l.enabled && l.online);
+      return shown.length ? [{ location_ids: shown.map((l) => l.id), total: 500_000_000_000, free: 120_000_000_000 }] : [];
+    },
     trashUsage: () => ({ bytes: world.trash.reduce((sum, i) => sum + i.size, 0), items: world.trash.length }),
     detectorsRun: () => {
       void events.detectorsProgress.emit({ phase: "detecting", done: 0, total: DETECTORS.length });
       setTimeout(detected, world.scanTickMs);
     },
+  };
+}
+
+/** The storage map's levels, added up like the backend does. */
+function storageLevel(world: World, at: StorageAtInput): StorageLevelView {
+  const shown = (id: number) => world.locations.some((l) => l.id === id && l.enabled && l.online);
+  const folder = at.kind === "item" ? world.items.find((i) => i.id === at.id && i.kind === "dir") : undefined;
+  const locationId = at.kind === "location" ? at.id : folder?.locationId;
+  if (at.kind !== "all" && (locationId === undefined || !shown(locationId))) throw coded("storage_not_found");
+  const dir = folder ? [folder.dir, folder.name].filter(Boolean).join("/") : "";
+  const inside = (i: Item) => locationId === undefined || (i.locationId === locationId && (!dir || i.dir === dir || i.dir.startsWith(`${dir}/`)));
+  const files = world.items.filter((i) => i.kind !== "dir" && shown(i.locationId) && inside(i));
+  const entries = new Map<string, StorageEntryView>();
+  const types = new Map<string, { category: string; bytes: number; files: number }>();
+  for (const i of files) {
+    const size = i.placeholder ? 0 : i.size;
+    const below = dir ? i.dir.slice(dir.length + 1) : i.dir;
+    const name = locationId === undefined ? "" : below.split("/")[0] || i.name;
+    const key = locationId === undefined ? String(i.locationId) : name;
+    let entry = entries.get(key);
+    if (!entry) {
+      const own = locationId === undefined ? undefined : world.items.find((o) => o.locationId === locationId && o.dir === dir && o.name === name);
+      const kind = locationId === undefined || below ? "dir" : i.kind;
+      entry = { location_id: i.locationId, item_id: own?.id ?? null, name, kind, category: kind === "dir" ? "other" : categoryOf(i), bytes: 0, files: 0 };
+      entries.set(key, entry);
+    }
+    entry.bytes! += size;
+    entry.files! += 1;
+    const type = types.get(categoryOf(i)) ?? { category: categoryOf(i), bytes: 0, files: 0 };
+    type.bytes += size;
+    type.files += 1;
+    types.set(type.category, type);
+  }
+  const ranked = [...entries.values()].sort((a, b) => b.bytes! - a.bytes!);
+  const big = ranked.filter((e) => e.bytes! > 0);
+  return {
+    bytes: ranked.reduce((sum, e) => sum + e.bytes!, 0),
+    files: files.length,
+    entries: big,
+    rest: ranked.length - big.length,
+    rest_bytes: 0,
+    categories: [...types.values()].filter((t) => t.bytes > 0).sort((a, b) => b.bytes - a.bytes),
   };
 }
 

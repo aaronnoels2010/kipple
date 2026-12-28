@@ -148,6 +148,13 @@ export const commands = {
 	trashUsage: () => typedError<TrashUsageView, Coded>(__TAURI_INVOKE("trash_usage")),
 	/**  Files and bytes in the enabled, online Locations. */
 	scannedTotals: () => typedError<ScannedView, Coded>(__TAURI_INVOKE("scanned_totals")),
+	/**
+	 *  One level of the storage map. `storage_not_found` when the Location or folder is gone,
+	 *  switched off or offline.
+	 */
+	storageLevel: (at: StorageAtInput) => typedError<StorageLevelView, Coded>(__TAURI_INVOKE("storage_level", { at })),
+	/**  How full the disks with Locations on them are. */
+	storageDisks: () => typedError<StorageDiskView[], Coded>(__TAURI_INVOKE("storage_disks")),
 	historyList: (before: number | null, sources: string[], limit: number) => typedError<HistoryPage, Coded>(__TAURI_INVOKE("history_list", { before, sources, limit })),
 	historyEntries: (batchId: number) => typedError<HistoryEntry[], Coded>(__TAURI_INVOKE("history_entries", { batchId })),
 	/**  Undoes a batch, or the operations of it the user picked (`operations`). */
@@ -829,6 +836,46 @@ export type StepErrorView = {
  *  presets and plans store).
  */
 export type StepView = { type: "replace"; find: string; with: string; regex?: boolean; match_case?: boolean; scope?: ScopeView } | { type: "set"; text: string; scope?: ScopeView } | { type: "remove"; chars: string; scope?: ScopeView } | { type: "prefix"; text: string } | { type: "suffix"; text: string } | { type: "sequence"; start: number; by: number; digits: number; position?: PositionView; separator: string } | { type: "case"; style: CaseStyleView; scope?: ScopeView } | { type: "date"; source: DateSourceView; format: string; position?: PositionView; separator: string } | { type: "trim" } | { type: "normalise"; mode: NormaliseModeView } | { type: "extension"; to: string };
+
+/**  Which level to show: every Location, one Location, or a folder. */
+export type StorageAtInput = { kind: "all" } | { kind: "location"; id: number } | { kind: "item"; id: number };
+
+/**  A disk with Locations on it. */
+export type StorageDiskView = {
+	location_ids: number[],
+	total: number | null,
+	free: number | null,
+};
+
+export type StorageEntryView = {
+	location_id: number,
+	/**  `None` for a Location, or a folder the index has no row for right now. */
+	item_id: number | null,
+	/**  Empty for a Location: the UI has its name. */
+	name: string,
+	/**  `file`, `dir` or `bundle`. */
+	kind: string,
+	category: string,
+	bytes: number | null,
+	files: number | null,
+};
+
+export type StorageLevelView = {
+	bytes: number | null,
+	files: number | null,
+	/**  Biggest first. */
+	entries: StorageEntryView[],
+	/**  How many smaller or empty entries were left out, and their bytes. */
+	rest: number | null,
+	rest_bytes: number | null,
+	categories: StorageShareView[],
+};
+
+export type StorageShareView = {
+	category: string,
+	bytes: number | null,
+	files: number | null,
+};
 
 export type Theme = "light" | "dark";
 

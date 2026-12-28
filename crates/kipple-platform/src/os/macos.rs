@@ -93,15 +93,29 @@ fn uuid_string(b: [u8; 16]) -> String {
     )
 }
 
+fn stat_fs(c: &std::ffi::CStr) -> PortResult<libc::statfs> {
+    // SAFETY: an all-zero statfs is a valid value for this plain C struct.
+    let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a NUL-terminated path and `st` a valid out-pointer.
+    if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(st)
+}
+
+pub(crate) fn disk_space(path: &Path) -> PortResult<crate::DiskSpace> {
+    let st = stat_fs(&c_path(path)?)?;
+    let block = u64::from(st.f_bsize);
+    Ok(crate::DiskSpace {
+        total: st.f_blocks.saturating_mul(block),
+        free: st.f_bavail.saturating_mul(block),
+    })
+}
+
 impl Volumes for NativeVolumes {
     fn volume_of(&self, path: &Path) -> PortResult<VolumeInfo> {
         let c = c_path(path)?;
-        // SAFETY: an all-zero statfs is a valid value for this plain C struct.
-        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
-        // SAFETY: `c` is a NUL-terminated path and `st` a valid out-pointer.
-        if unsafe { libc::statfs(c.as_ptr(), &mut st) } != 0 {
-            return Err(io::Error::last_os_error().into());
-        }
+        let st = stat_fs(&c)?;
         let mount_bytes = c_chars(&st.f_mntonname);
         let mount_point = PathBuf::from(OsStr::from_bytes(mount_bytes));
         let fs_type = String::from_utf8_lossy(c_chars(&st.f_fstypename)).into_owned();

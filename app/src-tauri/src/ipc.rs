@@ -108,6 +108,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::stats::stats_summary,
             crate::stats::trash_usage,
             crate::stats::scanned_totals,
+            crate::storage::storage_level,
+            crate::storage::storage_disks,
             crate::history::history_list,
             crate::history::history_entries,
             crate::history::history_undo,

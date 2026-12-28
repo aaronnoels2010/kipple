@@ -29,6 +29,27 @@ impl NativeVolumes {
     }
 }
 
+#[allow(
+    clippy::unnecessary_cast,
+    clippy::useless_conversion,
+    reason = "these C types are 32-bit on some targets"
+)]
+pub(crate) fn disk_space(path: &Path) -> PortResult<crate::DiskSpace> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(io::Error::from)?;
+    // SAFETY: an all-zero statvfs is a valid value for this plain C struct.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a NUL-terminated path and `st` a valid out-pointer.
+    if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let block = st.f_frsize as u64;
+    Ok(crate::DiskSpace {
+        total: (st.f_blocks as u64).saturating_mul(block),
+        free: (st.f_bavail as u64).saturating_mul(block),
+    })
+}
+
 /// One line of /proc/self/mountinfo.
 #[derive(Debug)]
 struct Mount {

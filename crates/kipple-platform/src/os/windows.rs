@@ -24,7 +24,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_GENERIC_READ, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
     FILE_SHARE_READ, FILE_SHARE_WRITE, FileAttributeTagInfo, FileBasicInfo,
-    FileIdBothDirectoryInfo, GetDriveTypeW, GetFileInformationByHandle,
+    FileIdBothDirectoryInfo, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle,
     GetFileInformationByHandleEx, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
     GetVolumePathNameW, OPEN_EXISTING,
 };
@@ -894,6 +894,18 @@ pub(crate) fn never_download_placeholders() -> PortResult<()> {
         return Err(io::Error::other("RtlSetProcessPlaceholderCompatibilityMode failed").into());
     }
     Ok(())
+}
+
+pub(crate) fn disk_space(path: &Path) -> PortResult<crate::DiskSpace> {
+    let dir = verbatim(path);
+    let (mut free, mut total) = (0u64, 0u64);
+    // SAFETY: `dir` is NUL-terminated; both out-pointers are valid, and the third may be null.
+    let ok =
+        unsafe { GetDiskFreeSpaceExW(dir.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(crate::DiskSpace { total, free })
 }
 
 pub(crate) fn peak_memory() -> Option<u64> {

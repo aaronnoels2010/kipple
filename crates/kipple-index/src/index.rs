@@ -506,12 +506,7 @@ impl IndexDb {
     /// Deletes every Item inside the folder `dir` of `location`, at any depth (not `dir`'s own
     /// row). Returns how many there were.
     pub fn delete_under(&mut self, location: LocationId, dir: &Path) -> Result<usize> {
-        // Everything inside starts with `dir` + separator: one range of the (location, path)
-        // index, from that prefix up to the prefix with its last byte raised by one.
-        let mut prefix = path_bytes::encode(&normal(dir).join("x"));
-        prefix.truncate(prefix.len() - path_bytes::encode(Path::new("x")).len());
-        let mut end = prefix.clone();
-        *end.last_mut().expect("a separator") += 1;
+        let (prefix, end) = inside(dir);
         // In chunks: one huge delete would keep other writers (other scans) waiting.
         let mut delete = self.conn.prepare_cached(
             "DELETE FROM item WHERE id IN (SELECT id FROM item \
@@ -804,6 +799,17 @@ fn read_item(r: &Row) -> Result<Item> {
         is_screenshot: r.get(13)?,
         is_os_metadata: r.get(16)?,
     })
+}
+
+/// The range of the (location, path) index that holds everything inside the folder `dir`: from
+/// `dir` + separator up to that prefix raised by one. A separator is ASCII, so in little-endian
+/// UTF-16 (Windows) its last byte is 0 and becomes 1: past every path with the prefix.
+pub(crate) fn inside(dir: &Path) -> (Vec<u8>, Vec<u8>) {
+    let mut prefix = path_bytes::encode(&normal(dir).join("x"));
+    prefix.truncate(prefix.len() - path_bytes::encode(Path::new("x")).len());
+    let mut end = prefix.clone();
+    *end.last_mut().expect("a separator") += 1;
+    (prefix, end)
 }
 
 #[cfg(test)]

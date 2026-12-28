@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// The app's sections in sidebar order; Ctrl/⌘ 1…7 follow this order (DESIGN.md §11).
+// The app's sections in sidebar order; Ctrl/⌘ 1…8 follow this order (DESIGN.md §11).
 import {
   FolderOpen,
   FolderTree,
+  HardDrive,
   History,
   LayoutDashboard,
   type LucideIcon,
@@ -13,7 +14,7 @@ import {
 
 import type { HenState } from "../components/Hen";
 
-export type SectionId = "overview" | "browse" | "cleanup" | "rename" | "tidy" | "history" | "settings";
+export type SectionId = "overview" | "browse" | "cleanup" | "storage" | "rename" | "tidy" | "history" | "settings";
 
 export interface Section {
   id: SectionId;
@@ -42,6 +43,12 @@ export const SECTIONS: readonly Section[] = [
     icon: Sparkles,
     label: "nav.cleanup",
     empty: { hen: "happy", title: "empty.cleanup.title", body: "empty.cleanup.body" },
+  },
+  {
+    id: "storage",
+    icon: HardDrive,
+    label: "nav.storage",
+    empty: { hen: "nesting", title: "empty.storage.title", body: "empty.storage.body" },
   },
   {
     id: "rename",

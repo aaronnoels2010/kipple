@@ -29,6 +29,7 @@ mod rename_presets;
 mod scans;
 mod settings;
 mod stats;
+mod storage;
 mod tidy;
 // Debug builds on Windows: WebDriver's WebView2 arguments (K-8.7).
 #[cfg(any(test, all(windows, debug_assertions)))]

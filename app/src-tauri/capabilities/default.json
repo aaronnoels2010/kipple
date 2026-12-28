@@ -54,6 +54,8 @@
     "allow-stats-summary",
     "allow-trash-usage",
     "allow-scanned-totals",
+    "allow-storage-level",
+    "allow-storage-disks",
     "allow-history-list",
     "allow-history-entries",
     "allow-history-undo",

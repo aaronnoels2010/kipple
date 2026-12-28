@@ -19,6 +19,8 @@ const BACKEND: Record<string, unknown> = {
   recovery_list: [],
   candidates_summary: { detectors: [], count: 0, reclaim_bytes: 0 },
   candidates_query: { candidates: [], next: null },
+  storage_level: { bytes: 0, files: 0, entries: [], rest: 0, rest_bytes: 0, categories: [] },
+  storage_disks: [],
   detectors_status: { phase: "idle", done: 0, total: null },
 };
 
@@ -70,6 +72,7 @@ describe("App shell", () => {
       "Overview",
       "Browse",
       "Cleanup",
+      "Storage",
       "Rename",
       "Tidy",
       "History",
@@ -112,7 +115,7 @@ describe("App shell", () => {
   it("gives every screen except Settings a hen empty state", async () => {
     mockBackend();
     await renderApp();
-    for (const name of ["Overview", "Browse", "Cleanup", "Rename", "Tidy", "History"]) {
+    for (const name of ["Overview", "Browse", "Cleanup", "Storage", "Rename", "Tidy", "History"]) {
       fireEvent.click(within(sidebar()).getByRole("button", { name }));
       // Browse and Cleanup ask the backend first.
       await waitFor(() => expect(screen.getByRole("main").querySelector("svg[data-state]"), name).not.toBeNull());
@@ -121,15 +124,15 @@ describe("App shell", () => {
     expect(screen.getByRole("main").querySelector("svg[data-state]")).toBeNull();
   });
 
-  it("navigates with Ctrl+1…7 (⌘ on macOS)", async () => {
+  it("navigates with Ctrl+1…8 (⌘ on macOS)", async () => {
     mockBackend();
     await renderApp();
     press("3", { ctrlKey: true });
     expect(pageTitle()).toHaveTextContent("Cleanup");
-    press("7", { ctrlKey: true });
+    press("8", { ctrlKey: true });
     expect(pageTitle()).toHaveTextContent("Settings");
     press("1", { metaKey: true }); // ⌘ is not the modifier off macOS
-    press("8", { ctrlKey: true }); // there is no eighth section
+    press("9", { ctrlKey: true }); // there is no ninth section
     press("2", { ctrlKey: true, altKey: true }); // AltGr on Windows is Ctrl+Alt
     expect(pageTitle()).toHaveTextContent("Settings");
   });
@@ -137,7 +140,7 @@ describe("App shell", () => {
   it("moves focus to the page title after keyboard navigation, for screen readers", async () => {
     mockBackend();
     await renderApp();
-    press("4", { ctrlKey: true });
+    press("5", { ctrlKey: true });
     expect(pageTitle()).toHaveTextContent("Rename");
     expect(pageTitle()).toHaveFocus();
   });
@@ -232,7 +235,7 @@ describe("App shell", () => {
       return { preference: "dark", effective: "dark" };
     });
     await renderApp();
-    press("7", { ctrlKey: true });
+    press("8", { ctrlKey: true });
     const theme = screen.getByRole("radiogroup", { name: "Theme" });
     await waitFor(() => expect(within(theme).getByRole("radio", { name: "System" })).toBeChecked());
     fireEvent.click(within(theme).getByRole("radio", { name: "Dark" }));
@@ -248,7 +251,7 @@ describe("App shell", () => {
       return { preference: "dark", effective: "dark" };
     });
     await renderApp();
-    press("7", { ctrlKey: true });
+    press("8", { ctrlKey: true });
     const theme = screen.getByRole("radiogroup", { name: "Theme" });
     const system = within(theme).getByRole("radio", { name: "System" });
     await waitFor(() => expect(system).toBeChecked());
@@ -262,7 +265,7 @@ describe("App shell", () => {
   it("shows the version reported by the backend in Settings", async () => {
     const calls = mockBackend();
     await renderApp();
-    press("7", { ctrlKey: true });
+    press("8", { ctrlKey: true });
     expect(await screen.findByText("Version 1.2.3")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "About Kipple" })).toBeInTheDocument();
     await waitFor(() =>
@@ -289,7 +292,7 @@ describe("App shell", () => {
       throw new Error("not allowed by ACL");
     });
     await renderApp();
-    press("7", { ctrlKey: true });
+    press("8", { ctrlKey: true });
     expect(pageTitle()).toHaveTextContent("Settings");
     expect(screen.queryByText(/^Version/)).not.toBeInTheDocument();
   });

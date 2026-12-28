@@ -254,7 +254,7 @@ Implemented with **Radix UI primitives** plus Tailwind tokens. Every interactive
 | Detector card / chip | icon, name, size, count, confidence | — | overview, cleanup | MVP |
 | Rule card | on/off, trigger + mode summary, flow tokens, Preview (dry run) | — | rules | v1 |
 | Triage card | big preview, K / D / A / → actions | — | quick triage | v1 |
-| Storage treemap | per folder and type, hover details | — | insights | v1 |
+| Storage treemap | a tint (24%) of the type colour, yolk for folders; hover details; `aria-hidden`, a list with the same entries is beside it | — | Storage | MVP |
 
 ---
 
@@ -285,11 +285,12 @@ The mockups in `design.html` cover **Overview**, **Cleanup** and **Rename**. The
 | **Overview** | Greeting · **kipple meter** (reclaimable vs scanned) + "Review cleanup" · detector cards · space-saved card with sparkline · Trash reminder · recent History · recovery banner (when needed) |
 | **Browse** | List / grid / columns · filters (type, size, date, status) · search · preview pane · context menu (open, reveal, rename, move, trash, pin) |
 | **Cleanup** | Detector chips · candidate list with reasons and confidence · preview pane with metadata and "Never suggest" · action bar · duplicate resolver view for `duplicate` |
+| **Storage** | Disk cards (free of total) · breadcrumbs from All locations · treemap · "Biggest first" list with open, reveal and Trash · space by type |
 | **Rename** | Preset select · step pipeline · live before → after table with conflicts · action bar ("Rename 5, skip 1") |
 | **Tidy** | Preset cards ("Sort Desktop by type"…) · **folder-tree preview** of the result · dry-run summary |
 | **History** | Timeline grouped by day (Today, Yesterday, then the date) · filter chips by source (All, cleanup, rename, tidy, move, undo; rule in v1), several at once · each row: icon by source, what it did, time · source · size · status, then Undo / Resume + Roll back / Show files / Details · Details lists each file (old → new name, outcome or reason) with its own Undo · "Show older" pages back |
 | **Settings** | General (language, theme, launch at login) · Locations · Thresholds · Updates · Privacy & diagnostics (export, redaction toggle) · **Remove all Kipple data** |
-| **v1** | Rules (cards + editor + dry run), Review inbox, Quick triage, Storage treemap, Holding area |
+| **v1** | Rules (cards + editor + dry run), Review inbox, Quick triage, Holding area |
 
 ---
 
@@ -311,7 +312,7 @@ The mockups in `design.html` cover **Overview**, **Cleanup** and **Rename**. The
 | `P` | Pin / never suggest |
 | `T` | Quick triage |
 | `⌘/Ctrl Z` | Undo last batch |
-| `⌘/Ctrl 1…7` | Navigate sections |
+| `⌘/Ctrl 1…8` | Navigate sections |
 | `Esc` | Close dialog / preview |
 
 - **Screen readers:** lists are `listbox`/`grid` with `aria-selected`. Reasons and confidence are part of the accessible name ("Zoom_6.2.1.dmg, installer, high confidence, 128 MB"). Progress uses `aria-live="polite"`.

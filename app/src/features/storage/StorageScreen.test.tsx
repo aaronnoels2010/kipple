@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { emit } from "@tauri-apps/api/event";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { LocationView, StorageAtInput, StorageEntryView, StorageLevelView } from "../../bindings";
+import { I18nProvider } from "../../i18n/I18nProvider";
+import { FeedbackProvider } from "../feedback/FeedbackProvider";
+import { StorageScreen } from "./StorageScreen";
+
+const downloads: LocationView = {
+  id: 1,
+  kind: "downloads",
+  path: "/Users/zoe/Downloads",
+  enabled: true,
+  online: true,
+  in_sync_root: false,
+  can_trash: true,
+};
+const entry = (extra: Partial<StorageEntryView>): StorageEntryView => ({
+  location_id: 1,
+  item_id: null,
+  name: "",
+  kind: "dir",
+  category: "other",
+  bytes: 5_000_000,
+  files: 2,
+  ...extra,
+});
+const level = (entries: StorageEntryView[], extra: Partial<StorageLevelView> = {}): StorageLevelView => ({
+  bytes: 5_000_000,
+  files: 2,
+  entries,
+  rest: 0,
+  rest_bytes: 0,
+  categories: [],
+  ...extra,
+});
+
+function renderStorage(answer: (at: StorageAtInput) => StorageLevelView, disksFail = false) {
+  const calls: [string, unknown][] = [];
+  mockIPC(
+    (cmd, args) => {
+      calls.push([cmd, args]);
+      if (cmd === "get_locale") return "en-US";
+      if (cmd === "locations_list") return [downloads];
+      if (cmd === "storage_disks" && disksFail) throw { code: "items_query_failed", params: {} };
+      if (cmd === "storage_disks") return [{ location_ids: [1], total: 1000, free: 50 }];
+      if (cmd === "storage_level") return answer((args as { at: StorageAtInput }).at);
+      return null;
+    },
+    { shouldMockEvents: true },
+  );
+  render(
+    <I18nProvider>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <FeedbackProvider>
+          <StorageScreen />
+        </FeedbackProvider>
+      </QueryClientProvider>
+    </I18nProvider>,
+  );
+  return calls;
+}
+
+const path = () => within(screen.getByRole("navigation", { name: "Where you are" })).getAllByRole("button").map((b) => b.textContent);
+
+describe("Storage", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    clearMocks();
+  });
+
+  it("opens a Location and a folder by ID, and never sends a path", async () => {
+    const calls = renderStorage((at) =>
+      at.kind === "all"
+        ? level([entry({})])
+        : at.kind === "location"
+          ? level([entry({ item_id: 7, name: "Films" })], { rest: 3, rest_bytes: 1000 })
+          : level([entry({ item_id: 8, name: "trip.mp4", kind: "file", category: "videos" })]),
+    );
+    expect(await screen.findByText("50 B free of 1 KB")).toBeInTheDocument();
+    expect(screen.getByText("95% used · with Downloads")).toBeInTheDocument();
+    fireEvent.click(await screen.findByRole("button", { name: /^Downloads/ }));
+    const films = await screen.findByRole("button", { name: /^Films/ });
+    films.focus();
+    fireEvent.click(films);
+    // The button that opened it is gone: the focus is on where you are now.
+    expect(screen.getByRole("button", { name: "Films" })).toHaveFocus();
+    // A file has nothing to open.
+    await screen.findByRole("button", { name: "Show trip.mp4 in its folder" });
+    expect(screen.queryByRole("button", { name: /^trip\.mp4/ })).toBeNull();
+    expect(path()).toEqual(["All locations", "Downloads", "Films"]);
+    expect(calls.filter(([cmd]) => cmd === "storage_level").map(([, args]) => args)).toEqual([
+      { at: { kind: "all" } },
+      { at: { kind: "location", id: 1 } },
+      { at: { kind: "item", id: 7 } },
+    ]);
+  });
+
+  it("goes a level up when the folder is gone", async () => {
+    renderStorage((at) => {
+      if (at.kind === "item") throw { code: "storage_not_found", params: {} };
+      return at.kind === "all" ? level([entry({})]) : level([entry({ item_id: 7, name: "Films" })]);
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /^Downloads/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Films/ }));
+    await waitFor(() => expect(path()).toEqual(["All locations", "Downloads"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the disks on screen when there is nothing to map", async () => {
+    renderStorage(() => level([], { bytes: 0, files: 0 }));
+    expect(await screen.findByText("Nothing to map yet")).toBeInTheDocument();
+    expect(await screen.findByText("50 B free of 1 KB")).toBeInTheDocument();
+  });
+
+  it("says so when the free space can't be read", async () => {
+    renderStorage(() => level([entry({})]), true);
+    expect(await screen.findByText("Kipple couldn't read the free space.")).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Downloads/ })).toBeInTheDocument();
+  });
+
+  it("waits for a running request before it refreshes, and doesn't miss the change", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let answer: (level: StorageLevelView) => void = () => {};
+    let slow = false;
+    const calls = renderStorage(() =>
+      slow ? (new Promise<StorageLevelView>((resolve) => (answer = resolve)) as unknown as StorageLevelView) : level([entry({})]),
+    );
+    const asked = () => calls.filter(([cmd]) => cmd === "storage_level").length;
+    await screen.findByRole("button", { name: /^Downloads/ });
+    slow = true;
+    await act(() => emit("index-changed", { location_ids: [1] }));
+    await act(() => vi.advanceTimersByTimeAsync(2100));
+    expect(asked()).toBe(2);
+    await act(() => emit("index-changed", { location_ids: [1] }));
+    await act(() => vi.advanceTimersByTimeAsync(4100));
+    expect(asked()).toBe(2);
+    await act(async () => answer(level([entry({})])));
+    await act(() => vi.advanceTimersByTimeAsync(2100));
+    expect(asked()).toBe(3);
+  });
+
+  it("says so when the sizes can't be read, and tries again", async () => {
+    let fail = true;
+    renderStorage(() => {
+      if (fail) throw { code: "items_query_failed", params: {} };
+      return level([entry({})]);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Kipple couldn't add up the sizes.");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: /^Downloads/ })).toBeInTheDocument();
+  });
+});

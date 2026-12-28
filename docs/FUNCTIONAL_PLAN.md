@@ -221,7 +221,7 @@ A rule pipeline with a **live before → after preview table** and conflict high
 |---|---|
 | File browser with list, grid and column views, plus sorting and filtering | MVP |
 | Instant search by name in **all folders** (or only the one chosen in the sidebar), with filters for type, size, date range, category and tag | MVP |
-| **Storage visualisation**: treemap or sunburst of space per folder and type | v1 |
+| **Storage map**: free space per disk, a treemap of the space per folder, a list of the biggest entries (open, show in its folder, move to the Trash) and the space per type. Built before v0.1.0 | MVP |
 | **Smart folders / saved searches**, e.g. "PDFs from last month" | v1 |
 | Desktop clutter score + weekly trend ("Downloads grew by 2.1 GB this week") | v1 |
 | **"Space saved" counter**: "You've reclaimed 14 GB and tidied 3,210 files since you started" | v1 |
@@ -278,7 +278,7 @@ A rule pipeline with a **live before → after preview table** and conflict high
 
 | Feature | What the user gets | Priority |
 |---|---|---|
-| **Disk space & forecast** | Free space per drive, the folders that grow fastest, and "full in about 6 weeks" once there is enough history | v1 |
+| **Disk space & forecast** | Free space per drive (built, with the storage map in §7), the folders that grow fastest, and "full in about 6 weeks" once there is enough history | v1 |
 | **App storage** | Space per installed app: the app, its data and its caches. Read-only, except the two rows below | v1 |
 | **App leftovers** | Data of apps that are no longer installed, as cleanup candidates with a confidence level | v1 |
 | **App caches** | Caches of apps that aren't running and that the app rebuilds, as opt-in candidates from a tested list of known apps | v1 |
@@ -368,12 +368,12 @@ The app works fine unsigned. Users just have to approve it **once** on first lau
 ## 12. Suggested release slicing
 
 **MVP (v0.1): "See it, clean it, rename it"**
-Folder selection → scan & index → type and age categories → cleanup detectors (duplicates, installers, temp files, empty items, large & old, screenshots, extracted archives) → review UI with preview → trash with undo → single and batch rename → tidy presets → file browser with search.
+Folder selection → scan & index → type and age categories → cleanup detectors (duplicates, installers, temp files, empty items, large & old, screenshots, extracted archives) → review UI with preview → trash with undo → single and batch rename → tidy presets → file browser with search → storage map.
 Trust & robustness: recovery of interrupted bulk actions, name-conflict handling, locked/inaccessible file reporting, Trash reminder, history screen, export diagnostics, privacy statement, non-goals respected, performance targets met.
 Platform: English + Dutch with full translation readiness, user folders + custom locations, unsigned installers for all three OSes with an install guide, checksums and provenance.
 
 **v1.0: "Keep it clean automatically"**
-Rules engine + watch mode (opt-in only), recommended rules library (off by default), similar-image detection, versions check, quarantine, storage treemap, tray app, schedules and notifications, tags, quick triage mode, archive previews, extract archives, right-click menu integration, network drives / NAS, hidden-files toggle, "space saved" counter, smart folders, built-in help, "What's new" screen, auto-update.
+Rules engine + watch mode (opt-in only), recommended rules library (off by default), similar-image detection, versions check, quarantine, tray app, schedules and notifications, tags, quick triage mode, archive previews, extract archives, right-click menu integration, network drives / NAS, hidden-files toggle, "space saved" counter, smart folders, built-in help, "What's new" screen, auto-update.
 PC performance (§9a): disk space & forecast, app storage, app leftovers and caches, startup apps, heavy apps.
 
 **Later: "Understand my files"**

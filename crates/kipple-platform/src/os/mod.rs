@@ -91,6 +91,17 @@ pub fn peak_memory() -> Option<u64> {
     }
 }
 
+/// How big the disk holding `path` is and how much of it is free. On macOS the free space leaves
+/// out what the system could purge, so Finder may show more.
+pub fn disk_space(path: &std::path::Path) -> crate::PortResult<crate::DiskSpace> {
+    #[cfg(target_os = "macos")]
+    return macos::disk_space(path);
+    #[cfg(target_os = "linux")]
+    return linux::disk_space(path);
+    #[cfg(windows)]
+    return windows::disk_space(path);
+}
+
 /// Sets this process's cloud-file behaviour; call once at startup. macOS: reading a dataless
 /// file fails instead of downloading it. Windows: cloud files are shown as what they are, but
 /// reading one still downloads it, so readers check `is_placeholder` first. Linux has none.
@@ -340,5 +351,17 @@ mod tests {
             provider_of_sync_root_key("Nextcloud!S-1!x"),
             SyncProvider::Other("Nextcloud".into())
         );
+    }
+}
+
+#[cfg(test)]
+mod disk_space_tests {
+    #[test]
+    fn a_folder_has_a_disk_with_a_size_and_a_missing_one_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let space = super::disk_space(dir.path()).unwrap();
+        assert!(space.total > 0);
+        assert!(space.free <= space.total, "{space:?}");
+        assert!(super::disk_space(&dir.path().join("missing")).is_err());
     }
 }

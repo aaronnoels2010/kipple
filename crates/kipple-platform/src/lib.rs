@@ -24,8 +24,8 @@ pub use fsops::{FileOps, NativeFileOps};
 pub use os::{
     BackgroundIo, NativeDirectories, NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed,
     NativePermissions, NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeThumbnails,
-    NativeTrash, NativeVolumes, canonical, local_utc_offset_secs, never_download_placeholders,
-    open_for_read, path_of_open_file, peak_memory, system_drive,
+    NativeTrash, NativeVolumes, canonical, disk_space, local_utc_offset_secs,
+    never_download_placeholders, open_for_read, path_of_open_file, peak_memory, system_drive,
 };
 pub use protected::ProtectedPaths;
 #[cfg(any(test, feature = "fakes"))]
@@ -34,6 +34,13 @@ pub use trash::{
     GuardedTrash, Trash, TrashBackend, TrashError, TrashLocation, TrashUsage,
     is_windows_network_path,
 };
+
+/// The size of the disk a folder is on, and what the user can still write to it, in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub total: u64,
+    pub free: u64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Os {

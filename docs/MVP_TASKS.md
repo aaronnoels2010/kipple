@@ -581,9 +581,10 @@ The safety foundation. **This slice gets the most thorough tests.**
 - [x] **K-8.3 Diagnostics export** · S
   - **Done when:** a `.zip` contains the logs, version, OS and **redacted settings**, with an opt-in to include paths, and a test proves redaction.
   - **Notes:** `diagnostics_export(include_paths)` writes `info.json`, `settings.json`, `locations.json` and `logs/*` (7 newest files, last 2 MB each) to a zip the user picks. By default every string and key in the settings is scrubbed with the same HMAC salt as the logs (`<path#..>` tags match across files) and the OS user name becomes `<user>`; Locations show id, kind, enabled and online only. With the opt-in, settings and Location paths are as stored; logs keep their tags either way. `zip` 9.10.0 (deflate only) was chosen because 2.x has an advisory that cargo-deny rejects.
-- [ ] **K-8.4 Performance & memory pass** · M
+- [x] **K-8.4 Performance & memory pass** · M
   - **Done when:** every target in FUNCTIONAL_PLAN §0 is measured on all three OSes (100k / 1M files, search, preview, idle memory), with regressions tracked by a nightly benchmark.
   - **Notes:** numbers, margins and how to update the baseline: [PERFORMANCE.md](PERFORMANCE.md).
+    - **Accepted for v0.1.0** (owner, 2026-12-28): the 1M results that are over target below, and what is still not measured.
     - `kipple-cli bench` covers every headless target: scan, `optimize`, rescans, enrich with last-used, browse pages (8 filters x 8 sorts, a 30-page walk), search, thumbnails (the app's chain: OS, then own decoder, through the cache), plan validate/build of 10,000 ops, preview open (backend: checks, token, first response, for text/PNG/PDF/video), hashing, detectors, peak memory. `--trash N` trashes N files into the **real Trash** through the Executor and undoes it (off by default; the nightly uses 1,000).
     - `.github/workflows/bench-nightly.yml`: nightly 100k on the three runners, by hand 100k or 1M and an idle-memory job (real app, release, portable mode, window open; `scripts/bench/idle-memory.sh`/`.ps1`). `cargo xtask bench-compare` (unit-tested) compares with `bench/baseline.json`: times fail past 3x and +50 ms, peak memory past 1.5x and +32 MB, and a key that met its §0 target in the baseline fails when it no longer does. No entry for an OS/size: report only, and it prints the entry to paste. The 100k entries are the three runners' own numbers (nightly run 50628011366); the first macOS entry, seeded from the laptop, failed that nightly on hashing, which runs under background I/O and is throttled on a busy runner disk (PERFORMANCE.md, "Hashing on the runners").
     - M3 Max, 100k: first scan 2.9 s, rescan 0.30 s, worst browse page 26 ms, common search 16 ms, preview backend 2 ms, peak 143 MB. 1M (6.4 min total): first scan 29 s, rescan 5.2 s, peak 145 MB.
@@ -593,7 +594,7 @@ The safety foundation. **This slice gets the most thorough tests.**
     - Runners, 100k (macOS / Windows / Linux): first scan 2.9 / 23.9 / 2.1 s, rescan 0.79 / 3.4 / 0.58 s, worst browse page 57 / 33 / 33 ms, preview backend 22 / 5 / 15 ms, all within §0. Idle memory with the window open: 221 / 337 / 591 MB RSS, 71 / 109 / 389 MB private (Linux renders in software). Trash of 1,000 on Windows: 140 s, the Recycle Bin is listed around every move (PERFORMANCE.md, "Trash").
     - Runners, 1M (macOS / Windows / Linux, run 50630410406): first scan 69 / 200 / 14 s, worst browse page 277 / 354 / 151 ms, common search 204 / 243 / 124 ms, preview backend 10 / 6 / 6 ms, peak 210 / 140 / 123 MB. Over target: browse and common search on all three, and macOS peak memory (budget 150 MB, cause not known).
     - Still open, not measured because not headless: webview rendering (pdf.js, video start, row layout), selection latency, cold cache.
-- [ ] **K-8.5 Accessibility pass** · M
+- [x] **K-8.5 Accessibility pass** · M
   - **Done when:** keyboard-only walkthroughs of all MVP flows work, screen-reader labels are in place (VoiceOver, NVDA, Orca smoke tests), axe checks run in Playwright, and contrast is re-verified.
   - **Notes:**
     - **Automated** (`pnpm -C app test`, `pnpm -C app e2e`, Chromium and WebKit):
@@ -602,10 +603,12 @@ The safety foundation. **This slice gets the most thorough tests.**
       - Keyboard (`e2e/keyboard.spec.ts`): Skip to content, `?` and Ctrl/Cmd shortcuts; Browse → Delete → dry run → Escape → focus back on the list, from the button → Cancel → focus back on the button, confirm → focus on the list → toast Undo; the no-Trash consent (opens on Keep files, Escape cancels); Rename from the search to Rename; Tidy (presets, tree, Move, Tidy again); History filters, Details and a per-file Undo; Settings switches, theme, a dialog; onboarding to the quick wins with Back. Every Tab stop must show the 2 px `--focus` ring; dialogs must trap Tab and Shift+Tab.
       - Structure (`e2e/structure.spec.ts`): one banner, sidebar with the Sections navigation, and main per screen, one h1 naming it, no skipped heading level; the toast is a polite `status` region that exists, empty, before it announces anything.
     - **Fixed by the walkthroughs:** every `Modal` dropped the focus on `<body>` when it closed (Radix returns it to a `Dialog.Trigger`, and none of them has one): it now returns to what opened it, or the screen's title if that is gone. Option+Tab (WebKit's Tab for buttons) left a dialog for Radix's invisible focus guard: `Modal` loops it. Tidy's presets were `role="radio"` with a Tab stop each and no arrows, and `disabled` while previewing (losing the focus): one Tab stop, arrows choose, `aria-disabled`; after Move the focus went to `<body>`: it goes to Tidy again, and back to the presets after a discard. The theme's radios (Radix toggle group) only moved the focus with the arrows: they choose now. Rename's button was `disabled` once applied, dropping the focus: `aria-disabled`. Browse gives the focus back to the files when the selected file's buttons go. A "Skip to content" button is the shell's first Tab stop.
+    - **Signed off for v0.1.0** (owner, 2026-12-28): the part for people below; no per-screen-reader results are recorded here.
     - **Left for people** (not automatable here): VoiceOver (macOS), NVDA (Windows) and Orca (Linux) smoke tests on the real app: are names, the toast and progress announced, does the Cleanup row summary read well, does the onboarding title announce per step. And macOS with the system's "Keyboard navigation" off: plain Tab only reaches fields and lists in WKWebView (Option+Tab reaches all); setting `WKPreferences.tabFocusesLinks` in the shell would make Tab reach every control, not done.
     - **Not fixed, noted:** Browse's "Selected file" toolbar stays for a selection that went (trashed, moved), with Open/Reveal/Rename enabled, and its buttons are each a Tab stop although it is `role="toolbar"` (APG: one stop with arrows). Error toasts use the same polite region as the others.
-- [ ] **K-8.6 Dutch translation complete** · S
+- [x] **K-8.6 Dutch translation complete** · S
   - **Done when:** all keys are translated and **reviewed by a native speaker** (Flemish and Dutch wording checked), and the pseudo-locale pass shows no clipping.
+  - **Notes:** signed off by the owner for v0.1.0 (2026-12-28). The Storage screen's Dutch strings were added the same day.
 - [x] **K-8.7 E2E suite** · M
   - **Done when:**
     - Playwright (with an IPC mock) covers scan → review → trash → undo, batch rename with a conflict, tidy, and recovery.
@@ -621,6 +624,12 @@ The safety foundation. **This slice gets the most thorough tests.**
 
 ---
 
+## Added before the release
+
+- [x] **Storage map** (FUNCTIONAL_PLAN §7) · M
+  - **Done when:** the Storage section shows how full each disk is and what takes the space per folder and type, opens folders level by level, and a file or folder goes to the Trash through the dry run.
+  - **Notes:** `IndexDb::storage_level` / `storage_disks` (`crates/kipple-index/src/storage.rs`) add up the index at query time, without a schema change; `kipple_platform::disk_space` asks the OS; commands `storage_level` and `storage_disks` take IDs only. Online-only files count with 0 bytes. OS metadata, switched-off and offline Locations are left out. The 40 biggest entries are shown and the rest is summed. **Known limits:** an app bundle counts with the size of its folder entry, not its contents (the scan doesn't look inside); a hard link counts each time; on macOS the free space leaves out purgeable space.
+
 ## After the MVP (v1 backlog, not broken down yet)
 
-Rules engine + recommended rules + review inbox · watch mode · similar images · versions check · holding area · cross-drive moves (copy → verify → trash) · storage treemap · tray + schedules + notifications · tags · quick triage · archive previews, extract & compress · right-click menu integration (spike S7) · network drives / NAS · hidden-files toggle · smart folders · built-in help · "What's new" · **auto-update** · high-contrast theme · **PC performance** (FUNCTIONAL_PLAN §9a, ADR-0009): disk space & forecast, app storage, app leftovers, app caches, startup apps, heavy apps.
+Rules engine + recommended rules + review inbox · watch mode · similar images · versions check · holding area · cross-drive moves (copy → verify → trash) · tray + schedules + notifications · tags · quick triage · archive previews, extract & compress · right-click menu integration (spike S7) · network drives / NAS · hidden-files toggle · smart folders · built-in help · "What's new" · **auto-update** · high-contrast theme · **PC performance** (FUNCTIONAL_PLAN §9a, ADR-0009): disk space & forecast, app storage, app leftovers, app caches, startup apps, heavy apps.

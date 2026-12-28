@@ -15,6 +15,7 @@ import { FeedbackProvider } from "./features/feedback/FeedbackProvider";
 import { HistoryScreen } from "./features/history/HistoryScreen";
 import { OverviewScreen } from "./features/overview/OverviewScreen";
 import { RenameScreen } from "./features/rename/RenameScreen";
+import { StorageScreen } from "./features/storage/StorageScreen";
 import { TidyScreen } from "./features/tidy/TidyScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { CheatSheet } from "./shell/CheatSheet";
@@ -139,6 +140,8 @@ function Shell({ start }: { start: Start }) {
             <RenameScreen itemIds={renameIds} />
           ) : nav.section === "cleanup" ? (
             <CleanupScreen initialDetector={nav.detector} />
+          ) : nav.section === "storage" ? (
+            <StorageScreen />
           ) : nav.section === "tidy" ? (
             <TidyScreen />
           ) : nav.section === "history" ? (
