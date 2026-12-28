@@ -34,6 +34,8 @@ export interface BrowseState {
   search: string;
   /** A Location chosen in the sidebar; `undefined` shows every Location. */
   location?: number;
+  /** Whether the current search stays inside `location`. A new search looks everywhere. */
+  searchHere: boolean;
   category: string;
   size: SizePreset;
   date: DatePreset;
@@ -44,6 +46,7 @@ export interface BrowseState {
 
 export const INITIAL_STATE: BrowseState = {
   search: "",
+  searchHere: false,
   category: "any",
   size: "any",
   date: "any",
@@ -54,6 +57,20 @@ export const INITIAL_STATE: BrowseState = {
 
 const MB = 1_000_000;
 const DAY_MS = 86_400_000;
+
+export const isSearching = (state: BrowseState): boolean => state.search.trim() !== "";
+
+/** The Location the list shows; `undefined` for every one. A search leaves the chosen Location
+ * unless the user asked to stay in it. */
+export function shownLocation(state: BrowseState): number | undefined {
+  return isSearching(state) && !state.searchHere ? undefined : state.location;
+}
+
+/** `state` with a change. Clearing the search also forgets that it stayed in one Location. */
+export function applyChange(state: BrowseState, change: Partial<BrowseState>): BrowseState {
+  const next = { ...state, ...change };
+  return next.searchHere && !isSearching(next) ? { ...next, searchHere: false } : next;
+}
 
 /** The backend filter for the current choices; `now` is when date presets count back from. */
 export function buildFilter(state: BrowseState, now: number): ItemsFilter {
@@ -70,8 +87,9 @@ export function buildFilter(state: BrowseState, now: number): ItemsFilter {
     year: [now - 365 * DAY_MS, null],
     older: [null, now - 365 * DAY_MS],
   };
+  const location = shownLocation(state);
   return {
-    locations: state.location === undefined ? [] : [state.location],
+    locations: location === undefined ? [] : [location],
     categories: state.category === "any" ? [] : [state.category],
     min_size: size[state.size][0],
     max_size: size[state.size][1],

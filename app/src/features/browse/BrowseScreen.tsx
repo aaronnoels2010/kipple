@@ -11,7 +11,8 @@ import { useBrowseState } from "./BrowseProvider";
 import { ConfirmOpenDialog } from "./ConfirmOpenDialog";
 import { QuickLook } from "./QuickLook";
 import { ItemGrid, ItemList } from "./ItemViews";
-import { isFiltered, nextSort } from "./model";
+import { isFiltered, isSearching, nextSort, shownLocation } from "./model";
+import { SearchScope } from "./SearchScope";
 import { ScanStatus } from "./ScanStatus";
 import { Toolbar } from "./Toolbar";
 import { BackendError, useItems } from "./useItems";
@@ -91,13 +92,13 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     if (selected?.kind === "dir" && !selected.offline && !move?.clipboard.some((i) => i.id === selected.id)) {
       return { destination: { kind: "item", id: selected.id }, name: selected.name };
     }
-    const location = locations.data?.find((l) => l.id === state.location && l.enabled && l.online);
+    const location = locations.data?.find((l) => l.id === shownLocation(state) && l.enabled && l.online);
     return location ? { destination: { kind: "location", id: location.id }, name: locationName(location) } : null;
   };
   // An online-only file is never touched, and an offline one can't be (DESIGN.md §9).
   const canTrash = selected !== undefined && !selected.is_placeholder && !selected.offline;
   const noLocations = locations.data?.length === 0;
-  const searching = state.search.trim() !== "";
+  const searching = isSearching(state);
   // When the selected file goes (trashed, moved), so do its action buttons: if one had the
   // focus, it goes back to the files rather than being lost to the page (K-8.5).
   const screenRef = useRef<HTMLDivElement>(null);
@@ -172,6 +173,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
       }}
     >
       <Toolbar />
+      <SearchScope locations={locations.data ?? []} />
       <ScanStatus scans={scans} locations={locations.data ?? []} />
       <MoveNoticeBar />
       {opener.error && (

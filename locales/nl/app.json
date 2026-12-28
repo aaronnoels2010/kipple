@@ -75,6 +75,8 @@
   "locations.online": "Online",
   "sidebar.locations": "Locaties",
   "sidebar.allLocations": "Alle locaties",
+  "browse.scope": "Zoeken in",
+  "browse.scope.here": "Alleen {name}",
   "browse.toolbar": "Filters en sortering",
   "browse.list": "Bestanden",
   "browse.view": "Weergave",

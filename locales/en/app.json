@@ -75,6 +75,8 @@
   "locations.online": "Online",
   "sidebar.locations": "Locations",
   "sidebar.allLocations": "All locations",
+  "browse.scope": "Search in",
+  "browse.scope.here": "Only {name}",
   "browse.toolbar": "Filters and sorting",
   "browse.list": "Files",
   "browse.view": "View",

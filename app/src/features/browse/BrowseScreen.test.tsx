@@ -211,6 +211,54 @@ describe("Browse", () => {
     await waitFor(() => expect(called(calls, "items_query").at(-1).sort.descending).toBe(false));
   });
 
+  it("searches every Location although one is chosen, and only that one when asked", async () => {
+    const calls = backend({ locations: [downloads, usb], search: { items: [item(1, "invoice.pdf")], next: null } });
+    let update!: ReturnType<typeof useBrowseState>["update"];
+    renderBrowse((u) => (update = u));
+    fireEvent.click(await screen.findByRole("button", { name: /Downloads/ }));
+    await waitFor(() => expect(called(calls, "items_query").at(-1).filter.locations).toEqual([1]));
+    expect(screen.queryByRole("group", { name: "Search in" })).toBeNull();
+
+    act(() => update({ search: "inv" }));
+    await waitFor(() => expect(called(calls, "items_search").at(-1).filter.locations).toEqual([]));
+    const scope = screen.getByRole("group", { name: "Search in" });
+    expect(within(scope).getByRole("button", { name: "All locations" })).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(within(scope).getByRole("button", { name: "Only Downloads" }));
+    await waitFor(() => expect(called(calls, "items_search").at(-1).filter.locations).toEqual([1]));
+
+    // The next search starts with every folder again; without a search the chosen one is back.
+    act(() => update({ search: "" }));
+    await waitFor(() => expect(called(calls, "items_query").at(-1).filter.locations).toEqual([1]));
+    act(() => update({ search: "tax" }));
+    await waitFor(() => expect(called(calls, "items_search").at(-1)).toMatchObject({ text: "tax", filter: { locations: [] } }));
+  });
+
+  it("keeps the Location while a typed search still waits to run", async () => {
+    const calls = backend({ search: { items: [item(1, "invoice.pdf")], next: null } });
+    let update!: ReturnType<typeof useBrowseState>["update"];
+    renderBrowse((u) => (update = u));
+    fireEvent.click(await screen.findByRole("button", { name: /Downloads/ }));
+    await waitFor(() => expect(called(calls, "items_query").at(-1).filter.locations).toEqual([1]));
+    const before = called(calls, "items_query").length;
+    // The new sort fetches at once, still without the search text.
+    act(() => update({ search: "inv", sort: { field: "size", descending: true } }));
+    await waitFor(() => expect(called(calls, "items_search")).toHaveLength(1));
+    const during = called(calls, "items_query").slice(before);
+    expect(during.map((c) => c.filter.locations)).toEqual([[1]]);
+  });
+
+  it("narrows a search to a Location clicked in the sidebar", async () => {
+    const calls = backend({ locations: [downloads, usb], search: { items: [item(1, "invoice.pdf")], next: null } });
+    let update!: ReturnType<typeof useBrowseState>["update"];
+    renderBrowse((u) => (update = u));
+    const row = await screen.findByRole("button", { name: /Downloads/ });
+    act(() => update({ search: "inv" }));
+    fireEvent.click(row);
+    await waitFor(() => expect(called(calls, "items_search").at(-1)?.filter.locations).toEqual([1]));
+    expect(row).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("searches by name with the same filters", async () => {
     const calls = backend({
       pages: [{ items: [item(1, "a.pdf")], next: null }],

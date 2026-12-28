@@ -7,6 +7,7 @@ import { useMove } from "../move/MoveProvider";
 
 import { useBrowseState } from "./BrowseProvider";
 import { locationName } from "./format";
+import { shownLocation } from "./model";
 import { useLocations } from "./useLocations";
 
 /** The Locations under the sections (DESIGN.md §7), each with a dot: green when its volume is
@@ -18,8 +19,10 @@ export function SidebarLocations({ onBrowse }: { onBrowse: () => void }) {
   const move = useMove();
   const [over, setOver] = useState<number>();
   if (!locations || locations.length === 0) return null;
+  const shown = shownLocation(state);
   const choose = (location: number | undefined) => {
-    update({ location });
+    // During a search a click narrows it to that Location.
+    update({ location, searchHere: location !== undefined });
     onBrowse();
   };
   const row = (active: boolean) =>
@@ -51,7 +54,7 @@ export function SidebarLocations({ onBrowse }: { onBrowse: () => void }) {
       <h2 className="px-2.5 pb-1 text-xs font-semibold tracking-wide text-faint uppercase">
         {intl.formatMessage({ id: "sidebar.locations" })}
       </h2>
-      <button type="button" aria-pressed={state.location === undefined} onClick={() => choose(undefined)} className={row(state.location === undefined)}>
+      <button type="button" aria-pressed={shown === undefined} onClick={() => choose(undefined)} className={row(shown === undefined)}>
         {intl.formatMessage({ id: "sidebar.allLocations" })}
       </button>
       {locations.map((location) => {
@@ -61,11 +64,11 @@ export function SidebarLocations({ onBrowse }: { onBrowse: () => void }) {
           <button
             key={location.id}
             type="button"
-            aria-pressed={state.location === location.id}
+            aria-pressed={shown === location.id}
             title={location.path}
             onClick={() => choose(location.id)}
             {...(move && location.enabled && location.online && dropOn(location.id, name))}
-            className={`${row(state.location === location.id)} ${over === location.id ? "outline-2 -outline-offset-2 outline-yolk outline-dashed" : ""}`}
+            className={`${row(shown === location.id)} ${over === location.id ? "outline-2 -outline-offset-2 outline-yolk outline-dashed" : ""}`}
           >
             <span
               role="img"

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
 
-import { type BrowseState, INITIAL_STATE } from "./model";
+import { applyChange, type BrowseState, INITIAL_STATE } from "./model";
 
 interface BrowseContext {
   state: BrowseState;
@@ -15,7 +15,7 @@ const Context = createContext<BrowseContext | undefined>(undefined);
  * (search) can change it too. */
 export function BrowseProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState(INITIAL_STATE);
-  const update = useCallback((change: Partial<BrowseState>) => setState((s) => ({ ...s, ...change })), []);
+  const update = useCallback((change: Partial<BrowseState>) => setState((s) => applyChange(s, change)), []);
   const value = useMemo(() => ({ state, update }), [state, update]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

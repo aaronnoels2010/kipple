@@ -59,7 +59,9 @@ export function previousPageParam(firstParam: PageParam): PageParam | undefined 
  * [`MAX_PAGES`] of them in memory. */
 export function useItems(state: BrowseState) {
   const client = useQueryClient();
-  const search = useDebounced(state.search.trim());
+  // The query, its key and its filter all use the settled text: which Locations a list covers
+  // depends on whether it is a search.
+  const settled = { ...state, search: useDebounced(state.search.trim()) };
 
   // What a scan writes shows up while it runs, but not on every progress report.
   useEffect(() => {
@@ -83,14 +85,14 @@ export function useItems(state: BrowseState) {
   }, [client]);
 
   return useInfiniteQuery({
-    queryKey: listKey({ ...state, search }),
+    queryKey: listKey(settled),
     initialPageParam: FIRST_PAGE,
     queryFn: async ({ pageParam }): Promise<ItemsPage> => {
-      const filter = buildFilter(state, Date.now());
+      const filter = buildFilter(settled, Date.now());
       const page = { cursor: pageParam.cursor, limit: PAGE_SIZE };
-      const result = search
-        ? await commands.itemsSearch(search, filter, state.sort, page)
-        : await commands.itemsQuery(filter, state.sort, page);
+      const result = settled.search
+        ? await commands.itemsSearch(settled.search, filter, settled.sort, page)
+        : await commands.itemsQuery(filter, settled.sort, page);
       if (result.status === "error") throw new BackendError(result.error.code);
       return result.data;
     },
