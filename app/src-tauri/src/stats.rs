@@ -256,8 +256,9 @@ mod tests {
 
     #[test]
     fn each_os_opens_its_own_trash() {
-        let target = |os| trash_target(os, std::path::Path::new("/Users/me"));
-        assert_eq!(target("macos"), "/Users/me/.Trash");
+        let home = std::path::Path::new("/Users/me");
+        let target = |os| trash_target(os, home);
+        assert_eq!(target("macos"), home.join(".Trash").to_string_lossy());
         assert_eq!(target("windows"), "shell:RecycleBinFolder");
         assert_eq!(target("linux"), "trash:///");
     }
