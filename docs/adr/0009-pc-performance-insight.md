@@ -16,6 +16,7 @@ PC performance is in scope from **v1**. The MVP doesn't change.
 
 ## Consequences
 - Detectors need to read app data and cache folders that are protected paths today. That needs a narrow exception per known app, designed and tested before the first detector is built. Until then the protection stays as it is.
+  - *Built (2026-12-28):* `kipple-platform/src/os/caches.rs` names the exact folders per app that it rebuilds, never the app's whole folder (JetBrains keeps the local history beside its caches). Only a plan of nothing but those folders gets the exception, for those folders alone. They are looked up again, and the app must not run, both when the plan is made and when it is applied (and again on Resume). *Accepted:* an app that starts during the clean-up isn't noticed, and tools that run inside another program (npm, Yarn, pip, Homebrew) aren't seen: these caches are rebuilt or downloaded again, so the worst case is a failed command to run again.
 - macOS needs Full Disk Access for a complete view of app storage. Without it, Kipple shows what it could not read.
 - A forecast needs history, so Kipple has to store the free space and folder sizes over time.
 - The list of known caches needs upkeep, and an app missing from it is only shown, never offered for cleanup.

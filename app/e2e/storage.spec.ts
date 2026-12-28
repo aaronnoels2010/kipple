@@ -7,6 +7,7 @@ import { checkA11y } from "./support/axe";
 test("storage: from all locations into a folder, and a big file to the Trash", async ({ page }) => {
   await openApp(page, "history");
   await goTo(page, "Storage");
+  await page.getByRole("button", { name: "Map of your folders" }).click();
   await expect(page.getByText("120 GB free of 500 GB")).toBeVisible();
   await expect(page.getByText(/^In your folders: /)).toBeVisible();
   await expect(page.getByRole("button", { name: /^Open (Trash|Recycle Bin)$/ })).toBeVisible();
@@ -43,6 +44,7 @@ test("storage: from all locations into a folder, and a big file to the Trash", a
 test("storage: several big files deleted for good, after the typed count", async ({ page }) => {
   await openApp(page, "history");
   await goTo(page, "Storage");
+  await page.getByRole("button", { name: "Map of your folders" }).click();
   const biggest = page.getByRole("region", { name: "Biggest files" });
   await biggest.getByRole("checkbox", { name: "Select IMG_0001.jpg" }).check();
   await biggest.getByRole("checkbox", { name: "Select IMG_0002.jpg" }).check();
@@ -58,4 +60,25 @@ test("storage: several big files deleted for good, after the typed count", async
   await expect(page.getByRole("button", { name: "Undo", exact: true })).toHaveCount(0);
   await expect.poll(() => files(page)).not.toContain("trash/IMG_0001.jpg");
   await expect(biggest.getByText("IMG_0001.jpg")).toHaveCount(0);
+});
+
+test("storage: why the disk is full, and a cache cleaned up through the dry run", async ({ page }) => {
+  await openApp(page, "history");
+  await goTo(page, "Storage");
+  const caches = page.getByRole("region", { name: /^Caches you can clean up: / });
+  await expect(caches.getByText("Close Google Chrome first")).toBeVisible();
+  await expect(caches.getByRole("button", { name: "Clean up Google Chrome…" })).toBeDisabled();
+  // What Kipple doesn't know, and what only the app can clean up, is shown without a button.
+  await expect(page.getByRole("region", { name: "Kipple doesn't know these" }).getByRole("button")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Clean these up in the app itself" }).getByText("Docker", { exact: true })).toBeVisible();
+  await expect(page.getByText("+11 GB")).toBeVisible();
+  await checkA11y(page, "storage: why");
+
+  await caches.getByRole("button", { name: "Clean up npm…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Clean up npm?" });
+  await expect(dialog.getByRole("button", { name: /^Move to the/ })).toBeEnabled();
+  await checkA11y(page, "storage: clean up a cache");
+  await dialog.getByRole("button", { name: /^Move to the/ }).click();
+  await expect(caches.getByRole("button", { name: "Clean up npm…" })).toHaveCount(0);
+  await expect(caches.getByRole("button", { name: "Clean up JetBrains IDEs…" })).toBeVisible();
 });

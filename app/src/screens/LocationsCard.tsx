@@ -3,16 +3,15 @@
 // OS (a default user folder or the native dialog, opened by Rust): this screen sends IDs and
 // folder kinds, never paths (ADR-0007).
 import { CloudUpload, FolderPlus, X } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { type Coded, commands, type DefaultFolder } from "../bindings";
+import { locationErrorKey } from "../locationErrors";
 import { Card } from "../components/Card";
 import { IconButton } from "../components/IconButton";
 import { Switch } from "../components/Switch";
 import { locationName } from "../features/browse/format";
-import { LOCATIONS_KEY, useLocations } from "../features/browse/useLocations";
+import { useLocationsEditor } from "../features/browse/useLocationsEditor";
 
 export const DEFAULT_FOLDERS = [
   { folder: "desktop", label: "locations.folder.desktop" },
@@ -23,54 +22,11 @@ export const DEFAULT_FOLDERS = [
   { folder: "videos", label: "locations.folder.videos" },
 ] as const satisfies readonly { folder: DefaultFolder; label: string }[];
 
-/** Backend error codes (ADR-0004) → messages. */
-const LOCATION_ERRORS: Record<string, string> = {
-  location_not_a_folder: "locations.error.notAFolder",
-  location_default_missing: "locations.error.defaultMissing",
-  location_unsupported_name: "locations.error.unsupportedName",
-  location_protected: "locations.error.protected",
-  location_already_added: "locations.error.alreadyAdded",
-  location_inside_location: "locations.error.insideLocation",
-  location_contains_location: "locations.error.containsLocation",
-  location_unreadable: "locations.error.unreadable",
-  location_storage_failed: "locations.error.storageFailed",
-  location_not_found: "locations.error.notFound",
-  location_dialog_failed: "locations.error.dialogFailed",
-};
-
-type Result = { status: "ok" } | { status: "error"; error: Coded };
-const UNKNOWN: Coded = { code: "unknown", params: {} };
-
-function useLocationsEditor() {
-  const client = useQueryClient();
-  const { data: locations, error: loadError, refetch } = useLocations();
-  const [changeError, setChangeError] = useState<Coded>();
-  const [busy, setBusy] = useState(false);
-  // A list that couldn't be loaded is an error of its own: the backend's code is the message.
-  const error = changeError ?? (loadError ? { code: loadError.message, params: {} } : undefined);
-  /** Runs one change (one at a time), shows its error if any, and reloads the list. */
-  const run = useCallback(
-    async (change: () => Promise<Result>) => {
-      setBusy(true);
-      setChangeError(undefined);
-      const result = await change().catch((): Result => ({ status: "error", error: UNKNOWN }));
-      if (result.status === "error") setChangeError(result.error);
-      await client.invalidateQueries({ queryKey: LOCATIONS_KEY });
-      setBusy(false);
-    },
-    [client],
-  );
-  const retry = () => {
-    setChangeError(undefined);
-    return refetch();
-  };
-  return { locations, error, busy, run, retry };
-}
 
 export function LocationError({ error }: { error: Coded }) {
   return (
     <p role="alert" className="mt-3 rounded-md bg-comb-soft px-3 py-2 text-comb">
-      <FormattedMessage id={LOCATION_ERRORS[error.code] ?? "locations.error.unknown"} />
+      <FormattedMessage id={locationErrorKey(error.code)} />
     </p>
   );
 }

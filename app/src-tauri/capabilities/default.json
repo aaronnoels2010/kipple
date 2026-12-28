@@ -58,6 +58,8 @@
     "allow-storage-level",
     "allow-storage-biggest",
     "allow-storage-disks",
+    "allow-space-overview",
+    "allow-plans-caches",
     "allow-apps-list",
     "allow-apps-sizes",
     "allow-apps-startup",

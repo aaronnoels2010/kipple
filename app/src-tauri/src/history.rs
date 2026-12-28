@@ -18,6 +18,7 @@ use kipple_core::plan::{PlanId, PlanKind};
 use kipple_core::time::Timestamp;
 use kipple_engine::executor::{ApplyRequest, Executor, ExecutorError, Select, UndoReport};
 use kipple_engine::plans::PlanStore;
+use kipple_engine::platform_facts::PlatformFacts;
 use kipple_engine::recovery::reconcile_interrupted;
 use kipple_index::{BatchId, BatchSummary, EntryRow, StateDb};
 use kipple_platform::Directories;
@@ -275,8 +276,16 @@ impl PlansState {
         on_progress: impl FnMut(BatchProgress),
         work: impl FnOnce(&mut Executor<'_>) -> Result<T, ExecutorError>,
     ) -> Result<T, Coded> {
+        self.run_with(self.facts(locations)?, on_progress, work)
+    }
+
+    fn run_with<T>(
+        &self,
+        facts: PlatformFacts<'_>,
+        on_progress: impl FnMut(BatchProgress),
+        work: impl FnOnce(&mut Executor<'_>) -> Result<T, ExecutorError>,
+    ) -> Result<T, Coded> {
         let mut db = self.db()?;
-        let facts = self.facts(locations)?;
         let m = &self.machine;
         let mut on_progress = on_progress;
         let mut executor = Executor::new(&mut db, &facts, &*m.volumes, &*m.files, &*m.trash)
@@ -334,9 +343,10 @@ impl PlansState {
                 .map_err(|e| Coded::new(e.code()))?
                 .plan
         };
-        let report = self.run(locations, on_progress, |ex| {
-            ex.resume(batch, &plan, &request())
-        })?;
+        // The same rules as when it was applied: a cache whose app runs by now stays.
+        let reach = self.reach(&plan.operations, locations)?;
+        let facts = self.facts_with(&reach.locations, &reach.protected)?;
+        let report = self.run_with(facts, on_progress, |ex| ex.resume(batch, &plan, &request()))?;
         let db = self.db()?;
         Ok((report_view(&report), batch_paths(&db, batch)))
     }

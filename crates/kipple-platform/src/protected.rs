@@ -145,6 +145,15 @@ impl ProtectedPaths {
         }
     }
 
+    /// The same rules, with `folders` (and what is in them) no longer protected: exactly the
+    /// caches of one plan (ADR-0009), never a general exception.
+    #[must_use]
+    pub fn except(&self, folders: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut rules = self.clone();
+        rules.exceptions.extend(folders);
+        rules
+    }
+
     /// Whether Kipple must never change `path`: it's in (or is) a protected folder, a system or
     /// Trash folder, or it lies inside a bundle or a repository's internals. A relative path or
     /// one with `..` is always protected: it could point anywhere.
@@ -314,6 +323,21 @@ mod tests {
         for (path, protected) in cases {
             assert_eq!(p.is_protected(Path::new(path)), protected, "{path}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn an_exception_is_for_one_folder_only() {
+        let caches = "/Users/zoe/Library/Caches";
+        let p = macos().except([format!("{caches}/pip").into()]);
+        let protected = |path: &str| p.is_protected(Path::new(path));
+        assert!(
+            !protected(&format!("{caches}/pip")) && !protected(&format!("{caches}/pip/http/a"))
+        );
+        assert!(protected(caches) && protected(&format!("{caches}/pip2")));
+        assert!(protected(&format!("{caches}/pip/../x")));
+        assert!(protected("/Users/zoe/.ssh/id_ed25519"));
+        assert!(macos().is_protected(Path::new(&format!("{caches}/pip"))));
     }
 
     #[test]

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use kipple_core::item::ItemKind;
 use kipple_core::journal::ErrorCode;
-use kipple_core::location::Location;
+use kipple_core::location::{Location, LocationId, LocationKind};
 use kipple_core::plan::{ConflictResolution, Issue, IssueParam, Operation, Plan, PlanId, PlanKind};
 use kipple_engine::executor::{ApplyEvent, BatchReport};
 use kipple_engine::hash::ConfirmDuplicates;
@@ -327,6 +327,10 @@ fn parse_resolutions(choices: &[ResolutionChoice]) -> Result<Resolutions, Coded>
 /// The ports plans read and act through: the real ones in the app, fakes in tests.
 pub struct Machine {
     pub os: Os,
+    /// The user's home folder: where the known caches are.
+    pub home: PathBuf,
+    /// The programs that run now; `None` if the system doesn't say.
+    pub programs: fn() -> Option<Vec<PathBuf>>,
     pub protected: ProtectedPaths,
     pub volumes: Box<dyn Volumes>,
     pub files: Box<dyn FileOps>,
@@ -346,6 +350,12 @@ pub struct PlansState {
     destinations: Mutex<Vec<Destination>>,
     /// One folder dialog at a time.
     dialog_open: AtomicBool,
+}
+
+/// The Locations and protection rules one plan is judged by.
+pub(crate) struct Reach {
+    pub(crate) protected: ProtectedPaths,
+    pub(crate) locations: Vec<Location>,
 }
 
 struct Destination {
@@ -397,6 +407,12 @@ impl PlansState {
             state,
             Machine {
                 os: Os::current(),
+                home: home.clone(),
+                programs: || {
+                    kipple_platform::running_programs()
+                        .inspect_err(|e| tracing::warn!(error = %e, "can't see what runs"))
+                        .ok()
+                },
                 protected: locations.protected().clone(),
                 volumes: Box::new(NativeVolumes::new(home.clone())),
                 files: Box::new(NativeFileOps),
@@ -427,6 +443,79 @@ impl PlansState {
     /// The machine as the Validator sees it. A sync-root list that can't be read refuses the
     /// plan: "no sync roots" would silently hide that changes reach the user's other devices.
     pub(crate) fn facts<'a>(&'a self, locations: &[Location]) -> Result<PlatformFacts<'a>, Coded> {
+        self.facts_with(locations, &self.machine.protected)
+    }
+
+    /// Where a plan may act. Normally the Locations, by the usual rules. A plan of nothing but
+    /// known caches (their exact folders, looked up again here) may act on those folders and
+    /// nowhere else, and only while none of their apps runs (ADR-0009).
+    pub(crate) fn reach(
+        &self,
+        operations: &[Operation],
+        locations: &[Location],
+    ) -> Result<Reach, Coded> {
+        let folder = |op: &Operation| match op {
+            Operation::Trash { target } if target.kind == ItemKind::Dir => {
+                Some(target.path().to_path_buf())
+            }
+            _ => None,
+        };
+        let usual = || Reach {
+            protected: self.machine.protected.clone(),
+            locations: locations.to_vec(),
+        };
+        let folders: Option<Vec<PathBuf>> = operations.iter().map(folder).collect();
+        let Some(folders) = folders.filter(|f| !f.is_empty()) else {
+            return Ok(usual());
+        };
+        let mut known = kipple_platform::known_caches(self.machine.os, &self.machine.home);
+        known.retain(|c| c.removable() && c.folders.iter().any(|f| folders.contains(f)));
+        if !folders
+            .iter()
+            .all(|f| known.iter().any(|c| c.folders.contains(f)))
+        {
+            return Ok(usual());
+        }
+        let programs =
+            (self.machine.programs)().ok_or_else(|| Coded::new("cache_programs_unknown"))?;
+        if let Some(cache) = known.iter().find(|c| c.in_use(&programs)) {
+            return Err(crate::space::in_use(cache));
+        }
+        let parents: std::collections::BTreeSet<_> =
+            folders.iter().filter_map(|f| f.parent()).collect();
+        let locations = parents
+            .into_iter()
+            .map(|parent| {
+                let volume = self
+                    .machine
+                    .volumes
+                    .volume_of(parent)
+                    .map_err(|_| Coded::new("cache_not_found"))?;
+                Ok(Location {
+                    // Never stored: only for the Validator.
+                    id: LocationId(0),
+                    path: parent.to_path_buf(),
+                    kind: LocationKind::Custom,
+                    enabled: true,
+                    volume: volume.id,
+                    online: true,
+                    last_seen_online: None,
+                    caps: volume.caps,
+                    in_sync_root: false,
+                })
+            })
+            .collect::<Result<_, Coded>>()?;
+        Ok(Reach {
+            protected: self.machine.protected.except(folders),
+            locations,
+        })
+    }
+
+    pub(crate) fn facts_with<'a>(
+        &'a self,
+        locations: &[Location],
+        protected: &'a ProtectedPaths,
+    ) -> Result<PlatformFacts<'a>, Coded> {
         let m = &self.machine;
         let sync_roots = match m.sync_roots.sync_roots() {
             Ok(roots) => roots,
@@ -444,7 +533,7 @@ impl PlansState {
                 files: &*m.files,
                 placeholders: &*m.placeholders,
                 trash: &*m.trash,
-                protected: &m.protected,
+                protected,
             },
             locations.to_vec(),
             sync_roots,
@@ -599,7 +688,8 @@ impl PlansState {
         skipped: Vec<SkippedItem>,
     ) -> Result<PlanView, Coded> {
         let mut db = self.db()?;
-        let facts = self.facts(locations)?;
+        let reach = self.reach(&operations, locations)?;
+        let facts = self.facts_with(&reach.locations, &reach.protected)?;
         let plan = PlanStore::new(&mut db)
             .build(kind, operations, &facts)
             .map_err(|e| coded(&e))?;
@@ -705,7 +795,11 @@ impl PlansState {
             instead_of_trash: consent.instead_of_trash,
         };
         let mut db = self.db()?;
-        let facts = self.facts(locations)?;
+        let stored = PlanStore::new(&mut db)
+            .get(&PlanId(id.to_string()))
+            .map_err(|e| coded(&e))?;
+        let reach = self.reach(&stored.plan.operations, locations)?;
+        let facts = self.facts_with(&reach.locations, &reach.protected)?;
         let m = &self.machine;
         let ports = ApplyPorts {
             facts: &facts,
@@ -912,9 +1006,7 @@ pub(crate) mod tests {
     use kipple_core::category::TypeCategory;
     use kipple_core::identity::{ContentStamp, Identity, VolumeId};
     use kipple_core::item::{Item, ItemKind};
-    use kipple_core::location::{
-        LocationId, LocationKind, StorageKind, TrashSupport, UserFolder, VolumeCaps,
-    };
+    use kipple_core::location::{StorageKind, TrashSupport, UserFolder, VolumeCaps};
     use kipple_core::time::Timestamp;
     use kipple_platform::fake::{FakePlaceholders, FakeSyncRoots, FakeVolumes};
     use kipple_platform::{EntryKind, FakeTrash};
@@ -929,7 +1021,7 @@ pub(crate) mod tests {
         pub(crate) plans: PlansState,
         pub(crate) ids: Vec<u32>,
         index: PathBuf,
-        base: PathBuf,
+        pub(crate) base: PathBuf,
     }
 
     fn caps() -> VolumeCaps {
@@ -1001,6 +1093,8 @@ pub(crate) mod tests {
         let volumes = Arc::new(FakeVolumes::single("v", base.clone(), caps()));
         let machine = Machine {
             os: Os::current(),
+            home: base.clone(),
+            programs: || Some(Vec::new()),
             protected: ProtectedPaths::for_os(Os::Linux, &base, Path::new("/"), &[]),
             volumes: Box::new((*volumes).clone()),
             files: Box::new(NativeFileOps),

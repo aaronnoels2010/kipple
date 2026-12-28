@@ -112,6 +112,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::storage::storage_level,
             crate::storage::storage_biggest,
             crate::storage::storage_disks,
+            crate::space::space_overview,
+            crate::space::plans_caches,
             crate::apps::apps_list,
             crate::apps::apps_sizes,
             crate::apps::apps_startup,

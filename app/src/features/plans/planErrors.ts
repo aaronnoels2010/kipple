@@ -15,6 +15,9 @@ const ERRORS: Record<string, string> = {
   plan_task_failed: "plan.error.taskFailed",
   too_many_items: "plan.error.tooManyItems",
   sync_roots_unavailable: "plan.error.syncRootsUnavailable",
+  cache_not_found: "plan.error.cacheNotFound",
+  cache_programs_unknown: "plan.error.cacheProgramsUnknown",
+  cache_in_use: "plan.error.cacheInUse",
   // Items left out of a plan (`skipped`).
   item_not_found: "plan.error.itemNotFound",
   item_offline: "plan.error.itemOffline",

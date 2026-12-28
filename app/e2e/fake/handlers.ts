@@ -345,6 +345,23 @@ export function makeHandlers(world: World): Handlers {
       const shown = world.locations.filter((l) => l.enabled && l.online);
       return shown.length ? [{ location_ids: shown.map((l) => l.id), total: 500_000_000_000, free: 120_000_000_000 }] : [];
     },
+    spaceOverview: () => ({
+      caches: [
+        { id: "jetbrains", name: "JetBrains IDEs", effect: "rebuilt", bytes: 7_200_000_000, in_use: false },
+        { id: "chrome", name: "Google Chrome", effect: "downloaded", bytes: 900_000_000, in_use: true },
+        { id: "npm", name: "npm", effect: "downloaded", bytes: 17_000_000_000, in_use: false },
+        { id: "docker", name: "Docker", effect: "own_tool", bytes: 34_000_000_000, in_use: false },
+      ].filter((c) => !world.cleanedCaches.has(c.id)),
+      other: [{ name: "com.example.player", bytes: 650_000_000 }],
+      other_rest: 40_000_000,
+      since: { since: Date.now() - 7 * 86_400_000, used: 12_000_000_000, changes: [{ location_id: null, name: "Docker", bytes: 11_000_000_000 }] },
+    }),
+    plansCaches: (ids) =>
+      world.plan(
+        "cleanup",
+        ids.map((id): Omit<Op, "index"> => ({ op: "trash", cache: id, itemId: null, locationId: -1, name: `${id}: cache`, newName: null, size: 0 })),
+        [],
+      ),
     appsList: () => [
       { id: "game", name: "Old Game", version: "2.1", bytes: null, measurable: true, last_used: Date.now() - 400 * 86_400_000, can_reveal: true },
       { id: "video", name: "Video Studio", version: "11.0", bytes: null, measurable: true, last_used: Date.now() - 86_400_000, can_reveal: true },

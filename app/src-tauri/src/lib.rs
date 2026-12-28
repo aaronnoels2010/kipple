@@ -29,6 +29,7 @@ mod rename;
 mod rename_presets;
 mod scans;
 mod settings;
+mod space;
 mod stats;
 mod storage;
 mod tidy;
@@ -112,6 +113,7 @@ pub fn run() {
             app.manage(scans::Scans::from_app(app.handle(), &locations)?);
             app.manage(items::Browse::new(locations.index_path()));
             app.manage(open::OpenState::default());
+            app.manage(space::Looks::new(&app.path().app_data_dir()?));
             app.manage(apps::Apps::default());
             app.manage(apps::Running::default());
             let plans = plans::PlansState::from_app(app.handle(), &locations)?;

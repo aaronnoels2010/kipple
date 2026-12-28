@@ -5,7 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { LocationView, StorageAtInput, StorageEntryView, StorageLevelView } from "../../bindings";
+import type { LocationView, PlanView, SpaceView, StorageAtInput, StorageEntryView, StorageLevelView } from "../../bindings";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { FeedbackProvider } from "../feedback/FeedbackProvider";
 import { StorageScreen } from "./StorageScreen";
@@ -39,7 +39,20 @@ const level = (entries: StorageEntryView[], extra: Partial<StorageLevelView> = {
   ...extra,
 });
 
-function renderStorage(answer: (at: StorageAtInput) => StorageLevelView, disksFail = false) {
+const space: SpaceView = {
+  caches: [
+    { id: "npm", name: "npm", effect: "downloaded", bytes: 3e9, in_use: false },
+    { id: "jetbrains", name: "JetBrains IDEs", effect: "rebuilt", bytes: 2e9, in_use: false },
+    { id: "arc", name: "Arc", effect: "downloaded", bytes: 1e9, in_use: true },
+    { id: "docker", name: "Docker", effect: "own_tool", bytes: 9e9, in_use: false },
+  ],
+  other: [{ name: "com.example", bytes: 5e8 }],
+  other_rest: 0,
+  since: null,
+};
+const plan: PlanView = { id: "p", kind: "cleanup", expires_at: 0, operations: [], issues: [], skipped: [], bytes: 0 };
+
+function renderStorage(answer: (at: StorageAtInput) => StorageLevelView, disksFail = false, view = "Map of your folders") {
   const calls: [string, unknown][] = [];
   mockIPC(
     (cmd, args) => {
@@ -49,6 +62,8 @@ function renderStorage(answer: (at: StorageAtInput) => StorageLevelView, disksFa
       if (cmd === "storage_disks" && disksFail) throw { code: "items_query_failed", params: {} };
       if (cmd === "storage_disks") return [{ location_ids: [1], total: 1000, free: 50 }];
       if (cmd === "preview_open" || cmd === "items_get") throw { code: "preview_unsupported", params: {} };
+      if (cmd === "space_overview") return space;
+      if (cmd === "plans_caches") return { ...plan, id: "p1" };
       if (cmd === "storage_level") return answer((args as { at: StorageAtInput }).at);
       return null;
     },
@@ -63,6 +78,7 @@ function renderStorage(answer: (at: StorageAtInput) => StorageLevelView, disksFa
       </QueryClientProvider>
     </I18nProvider>,
   );
+  fireEvent.click(screen.getByRole("button", { name: view }));
   return calls;
 }
 
@@ -114,6 +130,19 @@ describe("Storage", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Films/ }));
     await waitFor(() => expect(path()).toEqual(["All locations", "Downloads"]));
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("cleans up only caches it knows and that aren't in use, by ID", async () => {
+    const calls = renderStorage(() => level([]), false, "Why is my disk full?");
+    expect(await screen.findByText("Caches you can clean up: 6 GB")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Clean up Arc…" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Clean up Arc…" })).toHaveAccessibleDescription("Close Arc first");
+    expect(screen.queryByRole("button", { name: "Clean up Docker…" })).toBeNull();
+    expect(screen.getByText(/^This is the first look/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clean up all, 5 GB" }));
+    expect(await screen.findByRole("dialog", { name: "Clean up npm and JetBrains IDEs?" })).toBeInTheDocument();
+    expect(calls).toContainEqual(["plans_caches", { ids: ["npm", "jetbrains"] }]);
+    expect(calls.some(([cmd]) => cmd === "plans_apply")).toBe(false);
   });
 
   it("keeps the disks on screen when there is nothing to map", async () => {

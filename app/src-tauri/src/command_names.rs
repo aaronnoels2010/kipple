@@ -55,6 +55,8 @@ const COMMAND_NAMES: &[&str] = &[
     "storage_level",
     "storage_biggest",
     "storage_disks",
+    "space_overview",
+    "plans_caches",
     "apps_list",
     "apps_sizes",
     "apps_startup",

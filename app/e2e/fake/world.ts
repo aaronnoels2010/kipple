@@ -62,6 +62,8 @@ export interface Mark {
 }
 
 export interface Op {
+  /** A known cache, not an Item. */
+  cache?: string;
   index: number;
   op: "trash" | "rename" | "move" | "create_dir";
   /** What it acts on; for `create_dir`, set when the folder is made. */
@@ -144,6 +146,8 @@ export class World {
   plans = new Map<string, Plan>();
   batches: Batch[] = [];
   marks: Mark[] = [];
+  /** Known caches that were cleaned up, by ID. */
+  cleanedCaches = new Set<string>();
   /** The copy each group of duplicates keeps, by content tag, when the user chose one. */
   keep = new Map<string, number>();
   /** How long a scan takes, in ticks of `scanTickMs`. */
@@ -255,6 +259,7 @@ export class World {
     if (indexed.length === 0) throw coded("plan_empty");
     const issues: IssueView[] = [];
     for (const op of indexed) {
+      if (op.cache) continue;
       const location = this.location(op.locationId);
       const item = op.itemId === null ? undefined : this.item(op.itemId);
       if (op.op === "trash" && !location.can_trash) issues.push(issue(op.index, "no_trash_on_volume", "blocking"));
@@ -319,6 +324,11 @@ export class World {
   /** Runs one step, or records why it couldn't. */
   private run(entry: Entry, resolution: string | null, permanent = false) {
     const { op } = entry;
+    if (op.cache) {
+      this.cleanedCaches.add(op.cache);
+      if (permanent) entry.permanent = true;
+      return this.settle(entry, "done");
+    }
     if (op.op === "create_dir") {
       const id = this.ids.item++;
       this.items.push({ id, locationId: op.locationId, dir: "", name: op.name, kind: "dir", size: 0, modified: Date.now(), placeholder: false });

@@ -1,24 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { Plus } from "lucide-react";
 import { type DragEvent, useState } from "react";
-import { useIntl } from "react-intl";
+import { FormattedMessage, useIntl } from "react-intl";
 
+import { commands } from "../../bindings";
+import { IconButton } from "../../components/IconButton";
+import { locationErrorKey } from "../../locationErrors";
 import { carriesItems } from "../move/drag";
 import { useMove } from "../move/MoveProvider";
 
 import { useBrowseState } from "./BrowseProvider";
 import { locationName } from "./format";
 import { shownLocation } from "./model";
-import { useLocations } from "./useLocations";
+import { useLocationsEditor } from "./useLocationsEditor";
 
 /** The Locations under the sections (DESIGN.md §7), each with a dot: green when its volume is
  * connected, grey when it's offline. A click shows only that Location in Browse. */
 export function SidebarLocations({ onBrowse }: { onBrowse: () => void }) {
   const intl = useIntl();
   const { state, update } = useBrowseState();
-  const { data: locations } = useLocations();
+  const { locations, error, busy, run } = useLocationsEditor();
   const move = useMove();
   const [over, setOver] = useState<number>();
-  if (!locations || locations.length === 0) return null;
+  if (!locations) return null;
   const shown = shownLocation(state);
   const choose = (location: number | undefined) => {
     // During a search a click narrows it to that Location.
@@ -51,12 +55,22 @@ export function SidebarLocations({ onBrowse }: { onBrowse: () => void }) {
   };
   return (
     <section aria-label={intl.formatMessage({ id: "sidebar.locations" })} className="mt-3 grid min-h-0 gap-0.5 overflow-y-auto">
-      <h2 className="px-2.5 pb-1 text-xs font-semibold tracking-wide text-faint uppercase">
-        {intl.formatMessage({ id: "sidebar.locations" })}
-      </h2>
-      <button type="button" aria-pressed={shown === undefined} onClick={() => choose(undefined)} className={row(shown === undefined)}>
-        {intl.formatMessage({ id: "sidebar.allLocations" })}
-      </button>
+      <div className="flex items-center justify-between ps-2.5">
+        <h2 className="text-xs font-semibold tracking-wide text-faint uppercase">
+          <FormattedMessage id="sidebar.locations" />
+        </h2>
+        <IconButton label={intl.formatMessage({ id: "locations.add" })} icon={Plus} disabled={busy} onClick={() => void run(() => commands.locationsAddViaDialog())} />
+      </div>
+      {error && (
+        <p role="alert" className="rounded-md bg-comb-soft px-2.5 py-1.5 text-[12.5px] text-comb">
+          <FormattedMessage id={locationErrorKey(error.code)} />
+        </p>
+      )}
+      {locations.length > 0 && (
+        <button type="button" aria-pressed={shown === undefined} onClick={() => choose(undefined)} className={row(shown === undefined)}>
+          <FormattedMessage id="sidebar.allLocations" />
+        </button>
+      )}
       {locations.map((location) => {
         const name = locationName(location);
         const status = intl.formatMessage({ id: location.online ? "locations.online" : "locations.offline" });

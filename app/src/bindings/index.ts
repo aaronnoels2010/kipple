@@ -164,6 +164,10 @@ export const commands = {
 	storageBiggest: (at: StorageAtInput) => typedError<BigFileView[], Coded>(__TAURI_INVOKE("storage_biggest", { at })),
 	/**  How full the disks with Locations on them are. */
 	storageDisks: () => typedError<StorageDiskView[], Coded>(__TAURI_INVOKE("storage_disks")),
+	/**  What the caches take, and what changed. Measured now: it can take a while. */
+	spaceOverview: () => typedError<SpaceView, Coded>(__TAURI_INVOKE("space_overview")),
+	/**  Makes a cleanup plan of known caches, by ID. `cache_in_use` while one of their apps runs. */
+	plansCaches: (ids: string[]) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_caches", { ids })),
 	/**  The apps on this computer, with the sizes the system keeps. */
 	appsList: () => typedError<AppView[], Coded>(__TAURI_INVOKE("apps_list")),
 	/**  The sizes the system doesn't keep, measured now: it can take a while. */
@@ -325,6 +329,18 @@ export type BatchReportView = {
 export type BigFileView = {
 	folder: string,
 	entry: StorageEntryView,
+};
+
+/**  A cache Kipple knows. */
+export type CacheView = {
+	id: string,
+	name: string,
+	/**  `rebuilt`, `downloaded` or `own_tool` (only its own app can clean it up). */
+	effect: string,
+	/**  `None`: it can't be read. */
+	bytes: number | null,
+	/**  Its app runs now: close it first. */
+	in_use: boolean,
 };
 
 /**  One candidate: the Item, why, how sure, what trashing it frees. */
@@ -701,6 +717,12 @@ export type OperationView = {
 	new_name: string | null,
 };
 
+/**  A folder in the system's cache folder that Kipple doesn't know: shown, never offered. */
+export type OtherCacheView = {
+	name: string,
+	bytes: number | null,
+};
+
 /**  One page of a list: the cursor of the previous page (as the backend gave it), and a size. */
 export type PageRequest = {
 	cursor: string | null,
@@ -886,6 +908,36 @@ export type SortField = "name" | "size" | "modified" | "last_used";
 export type SortSpec = {
 	field: SortField,
 	descending: boolean,
+};
+
+/**  Something that takes more or less than at an earlier look. */
+export type SpaceChangeView = {
+	/**  Set for a Location: the UI has its name. */
+	location_id: number | null,
+	name: string,
+	/**  Negative: it shrank. */
+	bytes: number | null,
+};
+
+export type SpaceSinceView = {
+	/**  Unix milliseconds of the look it is compared with. */
+	since: number | null,
+	/**
+	 *  How much less is free now on the disk with the home folder (negative: more); `None` if
+	 *  the system didn't say.
+	 */
+	used: number | null,
+	/**  Biggest difference first. */
+	changes: SpaceChangeView[],
+};
+
+export type SpaceView = {
+	/**  Biggest first. */
+	caches: CacheView[],
+	other: OtherCacheView[],
+	other_rest: number | null,
+	/**  `None` until there is an earlier look to compare with. */
+	since: SpaceSinceView | null,
 };
 
 export type StartupView = {

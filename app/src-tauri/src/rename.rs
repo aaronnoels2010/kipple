@@ -907,6 +907,8 @@ mod tests {
         let volumes = Arc::new(FakeVolumes::single("v", base.join("files"), caps));
         let machine = crate::plans::Machine {
             os: Os::current(),
+            home: base.clone(),
+            programs: || Some(Vec::new()),
             protected: ProtectedPaths::for_os(Os::Linux, &base, std::path::Path::new("/"), &[]),
             volumes: Box::new((*volumes).clone()),
             files: Box::new(NativeFileOps),

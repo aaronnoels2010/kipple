@@ -24,10 +24,15 @@ import { TrashDialog } from "../plans/TrashDialog";
 import { BiggestFiles } from "./BiggestFiles";
 import { treemap } from "./treemap";
 import { useStorageDisks, useStorageLevel, useStorageRefresh } from "./useStorage";
+import { WhyFull } from "./WhyFull";
 
 const CARD = "rounded-lg border border-border bg-surface shadow-1";
 const ALL: StorageAtInput = { kind: "all" };
 const ASPECT = 16 / 9;
+const VIEWS = [
+  { view: "why", label: "storage.view.why" },
+  { view: "map", label: "storage.view.map" },
+] as const;
 
 /** A level on the way to the one on screen. */
 interface Crumb {
@@ -80,6 +85,7 @@ function blocksOf(level: StorageLevelView, locations: LocationView[]): Block[] {
 
 export function StorageScreen() {
   const intl = useIntl();
+  const [view, setView] = useState<"why" | "map">("why");
   const [path, setPath] = useState<Crumb[]>([]);
   const at = path.at(-1)?.at ?? ALL;
   const level = useStorageLevel(at);
@@ -180,7 +186,23 @@ export function StorageScreen() {
         </p>
       )}
       <TrashBanner />
-      {!empty && <Breadcrumbs path={path} onGo={(depth) => setPath(path.slice(0, depth))} />}
+      <div role="group" aria-label={intl.formatMessage({ id: "storage.view" })} className="flex flex-wrap gap-1.5">
+        {VIEWS.map((v) => (
+          <button
+            key={v.view}
+            type="button"
+            aria-pressed={view === v.view}
+            onClick={() => setView(v.view)}
+            className={`h-[34px] rounded-md border px-3 font-semibold ${
+              view === v.view ? "border-border bg-surface text-text shadow-1" : "border-transparent text-muted hover:bg-surface-2 hover:text-text"
+            }`}
+          >
+            <FormattedMessage id={v.label} />
+          </button>
+        ))}
+      </div>
+      {view === "why" && <WhyFull locations={locations.data ?? []} />}
+      {view === "map" && !empty && <Breadcrumbs path={path} onGo={(depth) => setPath(path.slice(0, depth))} />}
       {opener.error && (
         <p role="alert" className="flex items-center justify-between gap-3 rounded-md bg-comb-soft px-3 py-2 text-comb">
           <FormattedMessage id={opener.error} />
@@ -189,7 +211,7 @@ export function StorageScreen() {
           </button>
         </p>
       )}
-      {body}
+      {view === "map" && body}
       <PreviewDrawer open={previewing !== null} title={previewing?.name} wide onClose={() => setPreviewing(null)} returnFocus={previewFrom}>
         {previewing && <ItemPreview itemId={previewing.id} tall onOpenDefault={() => void opener.open(previewing.id)} />}
       </PreviewDrawer>

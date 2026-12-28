@@ -281,7 +281,7 @@ A rule pipeline with a **live before → after preview table** and conflict high
 | **Disk space & forecast** | Free space per drive (built, with the storage map in §7), the folders that grow fastest, and "full in about 6 weeks" once there is enough history | v1 |
 | **App storage** | Space per installed app and its last use where the system knows it (built before v0.1.0: the Apps screen, app folders only); its data and caches follow. Read-only, except the two rows below | v1 |
 | **App leftovers** | Data of apps that are no longer installed, as cleanup candidates with a confidence level | v1 |
-| **App caches** | Caches of apps that aren't running and that the app rebuilds, as opt-in candidates from a tested list of known apps | v1 |
+| **App caches** | Caches of apps that aren't running and that the app rebuilds, as opt-in candidates from a tested list of known apps (built before v0.1.0, as "Why is my disk full?" in Storage: each cache with what happens without it, the ones only their own app can clean up, the ones Kipple doesn't know, and what grew since about a week ago) | v1 |
 | **Startup apps** | What starts with the computer, with a button to the system's own settings screen (built before v0.1.0) | MVP |
 | **Heavy apps** | Which apps use the most memory and processor time now, grouped per app (built before v0.1.0, on the Apps screen). Kipple never stops a process | MVP |
 

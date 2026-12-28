@@ -78,6 +78,11 @@ const MEASURERS: usize = 4;
 
 /// The space each folder takes, in the same order; `None` for one that can't be read at all.
 pub fn folder_sizes(folders: &[PathBuf]) -> Vec<Option<u64>> {
+    folder_sizes_without(folders, &HashSet::new())
+}
+
+/// [`folder_sizes`] without the folders `skip` inside them, which aren't read either.
+pub fn folder_sizes_without(folders: &[PathBuf], skip: &HashSet<PathBuf>) -> Vec<Option<u64>> {
     let next = AtomicUsize::new(0);
     let sizes = Mutex::new(vec![None; folders.len()]);
     std::thread::scope(|scope| {
@@ -88,7 +93,7 @@ pub fn folder_sizes(folders: &[PathBuf]) -> Vec<Option<u64>> {
                     let Some(folder) = folders.get(i) else {
                         break;
                     };
-                    let size = folder_size(folder);
+                    let size = folder_size(folder, skip);
                     if let Ok(mut sizes) = sizes.lock() {
                         sizes[i] = size;
                     }
@@ -100,7 +105,7 @@ pub fn folder_sizes(folders: &[PathBuf]) -> Vec<Option<u64>> {
 }
 
 /// Everything in `folder`, links not followed. What can't be read inside it is left out.
-fn folder_size(folder: &Path) -> Option<u64> {
+fn folder_size(folder: &Path, skip: &HashSet<PathBuf>) -> Option<u64> {
     let mut total = 0u64;
     let mut entries = std::fs::read_dir(folder).ok()?;
     // Paths, not open folders: an app with many folders would run out of file handles.
@@ -111,7 +116,10 @@ fn folder_size(folder: &Path) -> Option<u64> {
                 continue;
             };
             if kind.is_dir() {
-                pending.push(entry.path());
+                let path = entry.path();
+                if !skip.contains(&path) {
+                    pending.push(path);
+                }
             } else if kind.is_file()
                 && let Ok(meta) = entry.metadata()
             {

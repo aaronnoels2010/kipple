@@ -120,6 +120,8 @@ describe("App shell", () => {
     await renderApp();
     for (const name of ["Overview", "Browse", "Cleanup", "Storage", "Apps", "Rename", "Tidy", "History"]) {
       fireEvent.click(within(sidebar()).getByRole("button", { name }));
+      // Storage opens on the caches, which need no Location; the map does.
+      if (name === "Storage") fireEvent.click(screen.getByRole("button", { name: "Map of your folders" }));
       // Browse and Cleanup ask the backend first.
       await waitFor(() => expect(screen.getByRole("main").querySelector("svg[data-state]"), name).not.toBeNull());
     }

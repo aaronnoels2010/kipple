@@ -180,6 +180,7 @@ Storage is split by how precious the data is ([ADR-0003](adr/0003-storage-split.
 | `state.db` | Plans (short-lived), journal, marks, **tags**, stats, location size history, rule run history | **Precious.** WAL with **`synchronous=FULL`** (so the write-ahead commit survives power loss), forward-only migrations, backup before each migration | app data dir |
 | `config/*.json` | Settings, rules, rename and tidy presets | **Portable.** Versioned schema, export/import, may live in a user-synced folder | app config dir |
 | Thumbnail cache | Generated thumbnails | Disposable; LRU with a size cap | app cache dir |
+| `space.json` | What the caches and Locations took at earlier looks ("what changed") | Disposable | app data dir |
 | Logs | Rolling log files (daily, 7 kept) | Disposable, redacted | app log dir |
 | `redaction.key` | Per-install salt for path hashes in logs | Never exported; a new one only changes future tags | app data dir |
 
