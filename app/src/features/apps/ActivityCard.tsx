@@ -6,15 +6,19 @@ import { FormattedMessage, useIntl } from "react-intl";
 import { BUTTON_SM } from "../../components/Banner";
 import { formatBytes } from "../../i18n/format";
 import { currentOs } from "../../shell/platform";
+import type { AppUseView } from "../../bindings";
+import { CloseDialog } from "./CloseDialog";
 import { type ActivitySort, sortActivity } from "./model";
 import { useActivity } from "./useApps";
 
 /** Which apps make the computer slow now: memory and processor per app, a new look every few
- * seconds while the screen is open. Stopping an app is up to the user, in the system's own list. */
+ * seconds while the screen is open, and a way to close one. */
 export function ActivityCard({ onOpenSystem }: { onOpenSystem: () => void }) {
   const intl = useIntl();
   const activity = useActivity();
   const [sort, setSort] = useState<ActivitySort>("memory");
+  const [closing, setClosing] = useState<AppUseView | null>(null);
+  const [closed, setClosed] = useState<string | null>(null);
   const percent = (n: number) => intl.formatNumber(n / 100, { style: "percent", maximumFractionDigits: 0 });
   const now = activity.data;
   const total = now?.memory_total ?? 0;
@@ -76,6 +80,11 @@ export function ActivityCard({ onOpenSystem }: { onOpenSystem: () => void }) {
                 <th scope="col" className="w-24 text-end font-normal">
                   <FormattedMessage id="apps.activity.cpu" />
                 </th>
+                <th scope="col" className="w-24">
+                  <span className="sr-only">
+                    <FormattedMessage id="apps.close.go" />
+                  </span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -86,14 +95,44 @@ export function ActivityCard({ onOpenSystem }: { onOpenSystem: () => void }) {
                   </td>
                   <td className="text-end tabular-nums">{formatBytes(intl, app.memory ?? 0)}</td>
                   <td className="text-end tabular-nums">{percent(app.cpu ?? 0)}</td>
+                  <td className="py-1 text-end">
+                    {app.closable && (
+                      <button
+                        type="button"
+                        aria-label={intl.formatMessage({ id: "apps.close.label" }, { app: app.name })}
+                        onClick={() => {
+                          setClosed(null);
+                          setClosing(app);
+                        }}
+                        className={BUTTON_SM}
+                      >
+                        <FormattedMessage id="apps.close.go" />
+                      </button>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
+          {closed !== null && (
+            <p role="status">
+              <FormattedMessage id="apps.close.done" values={{ app: closed }} />
+            </p>
+          )}
           <p className="text-[12.5px] text-muted">
             <FormattedMessage id="apps.activity.hint" />
           </p>
         </>
+      )}
+      {closing && (
+        <CloseDialog
+          app={closing}
+          onDone={(done) => {
+            if (done) setClosed(closing.name);
+            setClosing(null);
+            void activity.refetch();
+          }}
+        />
       )}
     </section>
   );

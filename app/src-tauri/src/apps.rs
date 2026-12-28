@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Apps screen (FUNCTIONAL_PLAN §9a, ADR-0009): the apps on this computer with their sizes,
-//! and what starts with it. Nothing here changes an app: Kipple shows where it is, or opens the
-//! system's own settings. The UI names an app by its ID, never by a path (ADR-0007).
+//! what starts with it and what runs. Kipple closes a running app when the user says so; for
+//! everything else it shows where the app is, or opens the system's own settings. The UI names an app by its ID, never by a path (ADR-0007).
 
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use kipple_platform::{
-    Activity, ActivityMonitor, AppDetails, StartupItem, app_details, folder_sizes, startup_items,
+    Activity, ActivityMonitor, AppDetails, StartupItem, app_details, close_app, folder_sizes,
+    startup_items,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -55,6 +56,8 @@ pub struct AppUseView {
     /// Percent of the whole processor.
     pub cpu: f64,
     pub processes: u32,
+    /// `apps_close` takes it.
+    pub closable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
@@ -238,6 +241,7 @@ fn activity_view(now: Activity) -> ActivityView {
                 memory: number(a.memory),
                 cpu: f64::from(a.cpu),
                 processes: a.processes,
+                closable: a.closable,
             })
             .collect(),
         memory_total: number(now.memory_total),
@@ -264,6 +268,20 @@ pub async fn apps_activity(app: AppHandle) -> Result<ActivityView, Coded> {
             .look()
             .map(activity_view)
             .map_err(unavailable("running apps"))
+    })
+    .await
+}
+
+/// Closes the app `name` of `apps_activity`; whether it is gone. Without `force` it is asked, and
+/// can stay open to ask about unsaved work. The platform refuses what isn't the user's to close.
+#[tauri::command]
+#[specta::specta]
+pub async fn apps_close(name: String, force: bool) -> Result<bool, Coded> {
+    blocking(move || {
+        close_app(&name, force).map_err(|e| {
+            tracing::warn!(error = %e, "didn't close an app");
+            Coded::new("app_close_refused")
+        })
     })
     .await
 }
@@ -313,6 +331,7 @@ mod tests {
                 memory: 100 - n,
                 cpu: 0.1,
                 processes: 1,
+                closable: true,
             })
             .collect();
         apps[17].cpu = 40.0;

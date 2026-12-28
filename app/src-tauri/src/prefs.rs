@@ -30,6 +30,8 @@ const MAX_CONFIG_BYTES: u64 = 1_000_000;
 pub struct SettingsView {
     pub language: LanguagePreference,
     pub launch_at_login: bool,
+    /// Stay in the menu bar / tray when the window closes.
+    pub keep_in_tray: bool,
     pub update_check: bool,
     pub thresholds: Thresholds,
     pub keep_rule: KeepRulePreference,
@@ -44,6 +46,7 @@ pub struct SettingsView {
 pub struct SettingsPatch {
     pub language: Option<LanguagePreference>,
     pub launch_at_login: Option<bool>,
+    pub keep_in_tray: Option<bool>,
     pub update_check: Option<bool>,
     pub thresholds: Option<Thresholds>,
     pub onboarding: Option<OnboardingStep>,
@@ -69,6 +72,7 @@ impl SettingsView {
         Self {
             language: settings.language,
             launch_at_login: settings.launch_at_login && !portable,
+            keep_in_tray: settings.keep_in_tray,
             update_check: settings.update_check && !portable,
             thresholds: settings.thresholds,
             keep_rule: settings.keep_rule,
@@ -88,6 +92,9 @@ fn apply(settings: &mut Settings, patch: &SettingsPatch, portable: bool) -> Resu
     }
     if let Some(on) = patch.launch_at_login {
         settings.launch_at_login = on;
+    }
+    if let Some(on) = patch.keep_in_tray {
+        settings.keep_in_tray = on;
     }
     if let Some(on) = patch.update_check {
         settings.update_check = on;
@@ -232,6 +239,15 @@ pub async fn settings_set(app: AppHandle, patch: SettingsPatch) -> Result<Settin
             };
             result.map_err(|e| e.to_string())
         })?;
+        if let Some(on) = patch.keep_in_tray
+            && !crate::tray::set(&app, on)
+        {
+            let _ = settings::update(&dirs.settings_file(), |s| s.keep_in_tray = !on);
+            return Err(Coded::new("settings_tray_failed"));
+        }
+        if patch.language.is_some() {
+            crate::tray::refresh(&app);
+        }
         if patch.changes_detectors() {
             rerun_detectors(&app);
         }
@@ -252,14 +268,14 @@ fn rerun_detectors(app: &AppHandle) {
 #[tauri::command]
 #[specta::specta]
 pub async fn get_locale(app: AppHandle) -> Option<String> {
-    let chosen = blocking(move || {
-        Ok(dirs(&app)
-            .ok()
-            .and_then(|d| settings::load(&d.settings_file()).language.locale()))
-    })
-    .await
-    .ok()
-    .flatten();
+    blocking(move || Ok(locale_tag(&app))).await.ok().flatten()
+}
+
+/// The user's language, or the OS's.
+pub(crate) fn locale_tag(app: &AppHandle) -> Option<String> {
+    let chosen = dirs(app)
+        .ok()
+        .and_then(|d| settings::load(&d.settings_file()).language.locale());
     chosen.map(str::to_owned).or_else(sys_locale::get_locale)
 }
 

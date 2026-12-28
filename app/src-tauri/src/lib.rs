@@ -7,6 +7,7 @@ mod appearance;
 mod apps;
 mod cleanup;
 mod diagnostics;
+mod disk;
 mod history;
 mod ipc;
 mod item_access;
@@ -34,6 +35,7 @@ mod space;
 mod stats;
 mod storage;
 mod tidy;
+mod tray;
 // Debug builds on Windows: WebDriver's WebView2 arguments (K-8.7).
 #[cfg(any(test, all(windows, debug_assertions)))]
 mod webview_args;
@@ -42,12 +44,12 @@ use appearance::AppearanceState;
 use navigation::{Decision, Platform};
 use settings::ThemePreference;
 use tauri::webview::NewWindowResponse;
-use tauri::{
-    AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
-};
+use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_opener::OpenerExt;
 
 const MAIN_WINDOW: &str = "main";
+/// What the login entry starts Kipple with: with the tray icon on, no window then.
+const BACKGROUND: &str = "--background";
 
 pub fn run() {
     let mut context = tauri::generate_context!();
@@ -58,7 +60,9 @@ pub fn run() {
         .invoke_handler(invoke_handler)
         // Must be registered first: a second launch focuses the running instance instead.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            focus_main_window(app)
+            // It can come from another thread; a window is only made on the main one.
+            let main = app.clone();
+            let _ = app.run_on_main_thread(move || open_main_window(&main));
         }))
         // Its injected click handler would bypass `on_navigation` (and has no IPC permission
         // anyway), so every link goes through the guard below instead.
@@ -73,7 +77,7 @@ pub fn run() {
         // The login entry is set from Rust (prefs.rs); the webview gets no autostart permission.
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
+            Some(vec![BACKGROUND]),
         ))
         // The only custom scheme: per-item tokens, never paths (ADR-0007).
         .register_asynchronous_uri_scheme_protocol(preview::SCHEME, |ctx, request, responder| {
@@ -104,6 +108,7 @@ pub fn run() {
                 .app_config_dir()?
                 .join("config")
                 .join("settings.json");
+            let prefs = settings::load(&settings_path);
             app.manage(AppearanceState::load(settings_path));
             // macOS: no read anywhere in Kipple can download an online-only file. Windows: cloud
             // files show up as such (readers check `is_placeholder` before reading).
@@ -115,6 +120,7 @@ pub fn run() {
             app.manage(items::Browse::new(locations.index_path()));
             app.manage(open::OpenState::default());
             app.manage(space::Looks::new(&app.path().app_data_dir()?));
+            app.manage(disk::DiskState::new(&app.path().app_data_dir()?));
             app.manage(apps::Apps::default());
             app.manage(apps::Running::default());
             let plans = plans::PlansState::from_app(app.handle(), &locations)?;
@@ -126,9 +132,16 @@ pub fn run() {
             app.manage(rename_presets::Presets::from_app(app.handle())?);
             app.manage(locations);
             app.manage(preview::PreviewState::from_app(app.handle())?);
-            let state = app.state::<AppearanceState>();
 
-            let window = create_main_window(app.handle(), state.preference())?;
+            let in_tray = prefs.keep_in_tray && tray::show(app.handle());
+            let background = in_tray
+                && prefs.onboarding == settings::OnboardingStep::Done
+                && std::env::args().any(|arg| arg == BACKGROUND);
+            if background {
+                show_in_dock(app.handle(), false);
+            } else {
+                create_main_window(app.handle())?;
+            }
             // Online checks can be slow (a disconnected network share): after the window is up.
             let locations = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -138,31 +151,35 @@ pub fn run() {
                 scans::start(&locations, None);
             });
             outlook::watch(app.handle());
-            appearance::init(&window, &state);
-            let (handle, observed) = (app.handle().clone(), window.clone());
-            window.on_window_event(move |event| {
-                if let WindowEvent::ThemeChanged(_) = event {
-                    let state = handle.state::<AppearanceState>();
-                    appearance::on_window_theme_changed(&handle, &observed, &state);
-                }
-            });
             Ok(())
         })
         .build(context)
         .expect("Kipple failed to start")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event
-                && let Some(scans) = app.try_state::<scans::Scans>()
-            {
-                // Scans stop at the next folder; give them a moment to commit what they wrote.
-                scans.cancel(None);
-                scans.wait(std::time::Duration::from_secs(2));
+        .run(|app, event| match event {
+            // The last window closed (Quit has a code): stay in the tray.
+            tauri::RunEvent::ExitRequested {
+                api, code: None, ..
+            } if tray::is_on(app) => {
+                api.prevent_exit();
+                show_in_dock(app, false);
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => open_main_window(app),
+            tauri::RunEvent::Exit => {
+                if let Some(scans) = app.try_state::<scans::Scans>() {
+                    // Scans stop at the next folder; give them a moment to commit what they wrote.
+                    scans.cancel(None);
+                    scans.wait(std::time::Duration::from_secs(2));
+                }
+            }
+            _ => {}
         });
 }
 
 /// Built in code (not in tauri.conf.json) so the navigation guard is always attached.
-fn create_main_window(app: &AppHandle, theme: ThemePreference) -> tauri::Result<WebviewWindow> {
+fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
+    let state = app.state::<AppearanceState>();
+    let theme = state.preference();
     let dev_url = tauri::is_dev()
         .then(|| app.config().build.dev_url.clone())
         .flatten();
@@ -202,7 +219,16 @@ fn create_main_window(app: &AppHandle, theme: ThemePreference) -> tauri::Result<
         Some(args) => builder.additional_browser_args(&args),
         None => builder,
     };
-    builder.build()
+    let window = builder.build()?;
+    appearance::init(&window, &state);
+    let (handle, observed) = (app.clone(), window.clone());
+    window.on_window_event(move |event| {
+        if let WindowEvent::ThemeChanged(_) = event {
+            let state = handle.state::<AppearanceState>();
+            appearance::on_window_theme_changed(&handle, &observed, &state);
+        }
+    });
+    Ok(())
 }
 
 fn theme_bootstrap_script(theme: ThemePreference) -> String {
@@ -218,10 +244,29 @@ fn open_externally(app: &AppHandle, url: &Url) {
     let _ = app.opener().open_url(url.as_str(), None::<&str>);
 }
 
-fn focus_main_window(app: &AppHandle) {
+/// Brings the window to the front, or makes it again after Kipple was only in the tray. On the
+/// main thread only.
+fn open_main_window(app: &AppHandle) {
+    if app.get_webview_window(MAIN_WINDOW).is_none() {
+        show_in_dock(app, true);
+        if let Err(e) = create_main_window(app) {
+            tracing::error!(error = %e, "couldn't open the window");
+        }
+    }
+    // A new window, too: opened from the tray it could be behind the app in front.
     if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
+    }
+}
+
+/// macOS: an app that is only in the menu bar has no icon in the Dock.
+#[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
+fn show_in_dock(app: &AppHandle, shown: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        use tauri::ActivationPolicy::{Accessory, Regular};
+        let _ = app.set_activation_policy(if shown { Regular } else { Accessory });
     }
 }

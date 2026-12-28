@@ -113,13 +113,15 @@ pub fn folder_sizes_without(
     sizes.into_inner().unwrap_or_default()
 }
 
-/// Everything in `folder`, links not followed. What can't be read inside it is left out.
+/// Everything in `folder`, links not followed, and a file with several names counted once. What
+/// can't be read inside it is left out.
 fn folder_size(
     folder: &Path,
     skip: &HashSet<PathBuf>,
     give_way: Option<&AtomicBool>,
 ) -> Option<u64> {
     let mut total = 0u64;
+    let mut seen = HashSet::new();
     let mut entries = std::fs::read_dir(folder).ok()?;
     // Paths, not open folders: an app with many folders would run out of file handles.
     let mut pending = Vec::new();
@@ -138,6 +140,7 @@ fn folder_size(
                 }
             } else if kind.is_file()
                 && let Ok(meta) = entry.metadata()
+                && shared_file(&meta).is_none_or(|id| seen.insert(id))
             {
                 total = total.saturating_add(on_disk(&meta));
             }
@@ -151,6 +154,17 @@ fn folder_size(
             }
         };
     }
+}
+
+/// Which file it is, for one with more than one name.
+#[cfg(unix)]
+fn shared_file(meta: &std::fs::Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    (meta.nlink() > 1).then(|| (meta.dev(), meta.ino()))
+}
+#[cfg(not(unix))]
+fn shared_file(_: &std::fs::Metadata) -> Option<(u64, u64)> {
+    None
 }
 
 /// What a file takes on the disk: apps are often stored compressed on macOS.
@@ -680,6 +694,18 @@ mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    #[allow(clippy::disallowed_methods)] // test fixture
+    fn a_file_with_two_names_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), vec![1; 50_000]).unwrap();
+        let once = folder_sizes(&[dir.path().into()]);
+        std::fs::hard_link(dir.path().join("a"), dir.path().join("b")).unwrap();
+        assert!(once[0].is_some_and(|size| size >= 50_000));
+        assert_eq!(folder_sizes(&[dir.path().into()]), once);
+    }
 
     #[test]
     fn a_menu_entry_is_a_visible_application() {

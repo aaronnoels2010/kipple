@@ -66,6 +66,30 @@ describe("Apps", () => {
     expect(names()).toEqual(["Alpha"]);
   });
 
+  it("closes a running app only after a yes, by force only after a second one, and says when it can't", async () => {
+    const use = (name: string, closable: boolean) => ({ name, memory: 1e9, cpu: 1, processes: 2, closable });
+    const answers = [false, "refused"];
+    const calls = renderApps({
+      apps_list: () => [app("a", "Alpha")],
+      apps_activity: () => ({ memory_total: 16e9, memory_used: 1e9, cpu: 1, apps: [use("Editor", true), use("Finder", false)] }),
+      apps_close: () => {
+        if (answers.shift() === "refused") throw { code: "app_close_refused", params: {} };
+        return false;
+      },
+    });
+    const closes = () => calls.filter(([cmd]) => cmd === "apps_close").map(([, args]) => args);
+    fireEvent.click(await screen.findByRole("button", { name: "Close Editor…" }));
+    expect(screen.queryByRole("button", { name: "Close Finder…" })).toBeNull();
+    expect(closes()).toEqual([]);
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Force close" }));
+    expect(await screen.findByText(/^Kipple couldn't close Editor/)).toBeInTheDocument();
+    expect(closes()).toEqual([
+      { name: "Editor", force: false },
+      { name: "Editor", force: true },
+    ]);
+  });
+
   it("gives no total before the apps are measured, and says when none could be", async () => {
     let fail: (reason: unknown) => void = () => {};
     renderApps({ apps_list: () => [app("a", "Alpha")], apps_sizes: () => new Promise((_, reject) => (fail = reject)) });

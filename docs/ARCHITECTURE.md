@@ -252,7 +252,7 @@ sequenceDiagram
   else online
     J->>W: scan(location)
     W->>P: is_protected / is_bundle / is_placeholder
-    W->>I: diff (size, mtime, ctime, file_id) → changed set
+    W->>I: diff (size, mtime, ctime, file_id) → changed set, a generated folder (node_modules, target) is one item
     W->>I: upsert changed items + FTS (batched transactions)
     J->>J: enqueue enrich jobs (low priority)
     J->>P: origin, screenshot flag, last used; sniff type, EXIF (batched)

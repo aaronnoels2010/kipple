@@ -1,5 +1,10 @@
 {
   "tray.open": "Open Kipple",
   "tray.quit": "Quit Kipple",
-  "tray.filesTidied": "{count, plural, one {# file tidied} other {# files tidied}}"
+  "tray.filesTidied": "{count, plural, one {# file tidied} other {# files tidied}}",
+  "tray.free": "{free} GB free of {total} GB",
+  "tray.fullDays": "Full in about {count, plural, one {# day} other {# days}}",
+  "tray.fullWeeks": "Full in about {count, plural, one {# week} other {# weeks}}",
+  "tray.fullMonths": "Full in about {count, plural, one {# month} other {# months}}",
+  "tray.clean": "Free up about {size} GB…"
 }

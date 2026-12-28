@@ -113,12 +113,15 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::storage::storage_biggest,
             crate::storage::storage_disks,
             crate::space::space_overview,
+            crate::disk::space_disk,
+            crate::disk::space_disk_reveal,
             crate::space::plans_caches,
             crate::outlook::space_outlook,
             crate::apps::apps_list,
             crate::apps::apps_sizes,
             crate::apps::apps_startup,
             crate::apps::apps_activity,
+            crate::apps::apps_close,
             crate::apps::apps_reveal,
             crate::apps::apps_open_settings,
             crate::history::history_list,
@@ -145,7 +148,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::locations::LocationOnlineChanged,
             crate::plans::BatchProgress,
             crate::analysis::DetectorsProgress,
-            crate::analysis::DetectorsFinished
+            crate::analysis::DetectorsFinished,
+            crate::tray::OverviewWanted
         ])
         .typ::<Coded>()
 }

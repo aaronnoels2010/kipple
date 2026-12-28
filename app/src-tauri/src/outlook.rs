@@ -107,45 +107,46 @@ fn made_after(cache: &KnownCache, look: f64) -> bool {
 #[tauri::command]
 #[specta::specta]
 pub async fn space_outlook(app: AppHandle) -> Result<OutlookView, Coded> {
-    blocking(move || {
-        let machine = &app.state::<PlansState>().machine;
-        let space = disk_space(&machine.home).map_err(|e| {
-            tracing::warn!(error = %e, "can't read the disk space");
-            Coded::new("space_unavailable")
-        })?;
-        let looks = app.state::<Looks>().load();
-        let known = known_caches(machine.os, &machine.home);
-        // Can't see what runs: nothing is ready.
-        let programs = (machine.programs)();
-        let now = now_ms();
-        // An older look says too little about what a clean-up frees now.
-        let last = looks.last().filter(|l| now - l.at < DAY_MS);
-        let mut ready: Vec<_> = known
-            .iter()
-            .filter(|c| c.removable() && programs.as_deref().is_some_and(|p| !c.in_use(p)))
-            .filter_map(|cache| {
-                let last = last?;
-                if made_after(cache, last.at) {
-                    return None;
-                }
-                let bytes = (*last.sizes.get(&format!("cache:{}", cache.id))?)?;
-                (bytes > 0.0).then(|| CacheView::of(cache, Some(bytes), false))
-            })
-            .collect();
-        ready.sort_by(|a, b| b.bytes.unwrap_or(0.0).total_cmp(&a.bytes.unwrap_or(0.0)));
-        let since = compare_newest(&looks, &known);
-        #[expect(clippy::cast_precision_loss, reason = "bytes stay far below 2^53")]
-        let (total, free) = (space.total as f64, space.free as f64);
-        Ok(OutlookView {
-            total,
-            free,
-            forecast: forecast(&looks, total, free, now),
-            since: since.as_ref().map(|s| s.since),
-            grew: since.and_then(|s| s.changes.into_iter().find(|c| c.bytes > 0.0)),
-            ready,
+    blocking(move || outlook(&app)).await
+}
+
+pub(crate) fn outlook(app: &AppHandle) -> Result<OutlookView, Coded> {
+    let machine = &app.state::<PlansState>().machine;
+    let space = disk_space(&machine.home).map_err(|e| {
+        tracing::warn!(error = %e, "can't read the disk space");
+        Coded::new("space_unavailable")
+    })?;
+    let looks = app.state::<Looks>().load();
+    let known = known_caches(machine.os, &machine.home);
+    // Can't see what runs: nothing is ready.
+    let programs = (machine.programs)();
+    let now = now_ms();
+    // An older look says too little about what a clean-up frees now.
+    let last = looks.last().filter(|l| now - l.at < DAY_MS);
+    let mut ready: Vec<_> = known
+        .iter()
+        .filter(|c| c.removable() && programs.as_deref().is_some_and(|p| !c.in_use(p)))
+        .filter_map(|cache| {
+            let last = last?;
+            if made_after(cache, last.at) {
+                return None;
+            }
+            let bytes = (*last.sizes.get(&format!("cache:{}", cache.id))?)?;
+            (bytes > 0.0).then(|| CacheView::of(cache, Some(bytes), false))
         })
+        .collect();
+    ready.sort_by(|a, b| b.bytes.unwrap_or(0.0).total_cmp(&a.bytes.unwrap_or(0.0)));
+    let since = compare_newest(&looks, &known);
+    #[expect(clippy::cast_precision_loss, reason = "bytes stay far below 2^53")]
+    let (total, free) = (space.total as f64, space.free as f64);
+    Ok(OutlookView {
+        total,
+        free,
+        forecast: forecast(&looks, total, free, now),
+        since: since.as_ref().map(|s| s.since),
+        grew: since.and_then(|s| s.changes.into_iter().find(|c| c.bytes > 0.0)),
+        ready,
     })
-    .await
 }
 
 /// Whether the newest look is old enough for another, by the clock.
@@ -170,6 +171,7 @@ pub fn watch(app: &AppHandle) {
                 if ready && let Err(e) = crate::space::background_look(&app, due) {
                     tracing::warn!(code = %e.code, "couldn't look at the space");
                 }
+                crate::tray::refresh(&app);
                 std::thread::sleep(CHECK_EVERY);
             }
         });

@@ -7,10 +7,13 @@ import { useCallback, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { type CacheView, commands, type OutlookView } from "../../bindings";
+import { errorKey, Notice } from "../../components/Notice";
 import { formatBytes } from "../../i18n/format";
 import { formatDate, locationName } from "../browse/format";
 import { BackendError } from "../browse/useItems";
 import { useLocations } from "../browse/useLocations";
+import { SETTINGS_ERRORS, useSettings } from "../../screens/PreferencesCard";
+import { currentOs } from "../../shell/platform";
 import { CleanDialog, SPACE_KEY, totalBytes } from "../storage/CleanDialog";
 
 const PRIMARY =
@@ -33,6 +36,7 @@ export function OutlookCard() {
   const intl = useIntl();
   const [cleaning, setCleaning] = useState<CacheView[] | null>(null);
   const close = useCallback(() => setCleaning(null), []);
+  const { settings, error, change } = useSettings();
   const { data: locations } = useLocations();
   const { data } = useQuery({
     queryKey: [...SPACE_KEY, "outlook"],
@@ -88,6 +92,23 @@ export function OutlookCard() {
             </>
           )}
         </p>
+        {settings && !settings.keep_in_tray && (
+          <p className="text-[12.5px] text-muted">
+            <button
+              type="button"
+              onClick={() => void change({ keep_in_tray: true })}
+              className="rounded-sm font-semibold text-yolk-ink underline-offset-2 hover:underline"
+            >
+              <FormattedMessage id="outlook.keep" values={{ bar: intl.formatMessage({ id: "settings.trayBar" }, { os: currentOs() }) }} />
+            </button>{" "}
+            <FormattedMessage id="settings.keepInTrayNote" />
+          </p>
+        )}
+        {error && (
+          <Notice kind="error">
+            <FormattedMessage id={errorKey(SETTINGS_ERRORS, error.code, "settings.error.unknown")} />
+          </Notice>
+        )}
       </div>
       {size >= WORTH_BYTES && (
         <button type="button" onClick={() => setCleaning(ready)} className={PRIMARY}>

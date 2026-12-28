@@ -130,6 +130,7 @@ export class World {
   settings: SettingsView = {
     language: "en",
     launch_at_login: false,
+    keep_in_tray: false,
     update_check: true,
     thresholds: {},
     portable: false,
@@ -148,6 +149,8 @@ export class World {
   marks: Mark[] = [];
   /** Known caches that were cleaned up, by ID. */
   cleanedCaches = new Set<string>();
+  /** Apps that Kipple closed. */
+  closedApps = new Set<string>();
   /** The copy each group of duplicates keeps, by content tag, when the user chose one. */
   keep = new Map<string, number>();
   /** How long a scan takes, in ticks of `scanTickMs`. */

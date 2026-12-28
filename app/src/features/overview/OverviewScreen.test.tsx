@@ -69,6 +69,10 @@ function setup(world: Backend = {}) {
         case "space_outlook":
           if (!world.outlook) throw { code: "space_unavailable", params: {} };
           return world.outlook;
+        case "settings_get":
+          return { keep_in_tray: false };
+        case "settings_set":
+          throw { code: "settings_tray_failed", params: {} };
         case "history_list":
           return { batches: BATCHES, next: null };
         case "history_undo":
@@ -130,7 +134,15 @@ describe("Overview", () => {
     setup({ outlook: { ...outlook, free: 10e9, forecast: { kind: "learning", days: 5 } } });
     const card = await screen.findByRole("region", { name: "Your disk is almost full: 10 GB left" });
     expect(card).toHaveTextContent("Kipple needs about 5 more days");
-    expect(within(card).queryByRole("button")).toBeNull();
+    expect(within(card).queryByRole("button", { name: /^Free up/ })).toBeNull();
+  });
+
+  it("offers to keep watching from the menu bar, and says so when that fails", async () => {
+    const { calls } = setup({ outlook });
+    const card = await screen.findByRole("region", { name: "200 GB free of 500 GB" });
+    fireEvent.click(await within(card).findByRole("button", { name: /^Keep watching in the (menu bar|system tray)$/ }));
+    expect(await within(card).findByText(/Your system couldn't show the icon/)).toBeInTheDocument();
+    expect(calls.find(([cmd]) => cmd === "settings_set")?.[1]).toMatchObject({ patch: { keep_in_tray: true } });
   });
 
   it("has a card per detector that found something, each opening its chip", async () => {

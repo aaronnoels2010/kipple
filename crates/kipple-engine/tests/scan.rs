@@ -308,14 +308,14 @@ fn exclusions_skip_folders_and_names_and_drop_what_was_indexed() {
     let mut w = world();
     w.file("keep.txt", "1");
     w.file("scratch.tmp", "1");
-    w.file("app/node_modules/lib/x.js", "1");
+    w.file("app/node_things/lib/x.js", "1");
     w.file("Private/diary.txt", "1");
     w.scan();
     assert_eq!(w.indexed().len(), 8);
 
     let exclusions = Exclusions::new(
         vec![w.root.join("Private")],
-        &["*.tmp".into(), "node_modules".into()],
+        &["*.tmp".into(), "node_things".into()],
         true,
     )
     .unwrap();
@@ -555,4 +555,55 @@ fn a_panicking_listing_ends_the_scan_instead_of_hanging_it() {
         Ok(true),
         "the panic reaches the caller (the job turns it into a failure)"
     );
+}
+
+#[test]
+fn a_generated_folder_can_be_excluded() {
+    let mut w = world();
+    w.file("app/node_modules/x.js", "1");
+    w.scan();
+    assert_eq!(w.paths(), ["app", "app/node_modules"]);
+    let exclusions = Exclusions::new(vec![], &["node_modules".into()], true).unwrap();
+    w.scan_with(&NativeDirectories, &options(exclusions))
+        .unwrap();
+    assert_eq!(w.paths(), ["app"]);
+}
+
+#[test]
+fn a_generated_folder_is_one_item_with_its_total_size() {
+    let mut w = world();
+    w.file("web/node_modules/a/index.js", "12345");
+    w.file("web/node_modules/b/node_modules/c.js", "123");
+    w.file("web/package.json", "{}");
+    w.file("tool/Cargo.toml", "");
+    w.file("tool/target/debug/tool", "1234567");
+    w.file("shooting/target/score.txt", "mine");
+    w.scan();
+    let items = w.indexed();
+    for (path, size) in [("web/node_modules", 8), ("tool/target", 7)] {
+        assert_eq!(items[path].kind, ItemKind::Bundle, "{path}");
+        assert_eq!(items[path].content.size, size, "{path}");
+    }
+    assert!(!items.contains_key("web/node_modules/a"));
+    assert_eq!(items["shooting/target"].kind, ItemKind::Dir);
+    assert!(items.contains_key("shooting/target/score.txt"));
+
+    // A build deep inside changes the size; nothing changed writes nothing.
+    w.file("tool/target/debug/more", "123");
+    assert_eq!(w.scan().updated, 1);
+    assert_eq!(w.indexed()["tool/target"].content.size, 10);
+    let summary = w.scan();
+    assert_eq!((summary.added, summary.updated, summary.removed), (0, 0, 0));
+}
+
+#[test]
+fn what_an_older_scan_indexed_in_a_generated_folder_goes() {
+    let mut w = world();
+    w.file("tool/target/debug/tool", "1234567");
+    w.scan();
+    assert!(w.indexed().contains_key("tool/target/debug/tool"));
+    // Now it is Cargo's.
+    w.file("tool/Cargo.toml", "");
+    assert_eq!(w.scan().removed, 2);
+    assert_eq!(w.indexed()["tool/target"].kind, ItemKind::Bundle);
 }

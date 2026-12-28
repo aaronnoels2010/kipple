@@ -22,13 +22,13 @@ use kipple_core::time::Timestamp;
 
 pub use fsops::{FileOps, NativeFileOps};
 pub use os::{
-    Activity, ActivityMonitor, AppDetails, AppUse, BackgroundIo, CacheEffect, KnownCache,
+    Activity, ActivityMonitor, AppDetails, AppUse, BackgroundIo, CacheEffect, DiskPart, KnownCache,
     NativeDirectories, NativeDownloadOrigins, NativeInstalledApps, NativeLastUsed,
     NativePermissions, NativePlaceholders, NativeScreenshots, NativeSyncRoots, NativeThumbnails,
-    NativeTrash, NativeVolumes, StartupItem, app_details, cache_folders, canonical, disk_space,
-    folder_sizes, folder_sizes_without, known_caches, local_utc_offset_secs,
-    never_download_placeholders, open_for_read, path_of_open_file, peak_memory, running_programs,
-    startup_items, system_drive,
+    NativeTrash, NativeVolumes, PartKind, StartupItem, app_details, cache_folders, canonical,
+    close_app, disk_parts, disk_space, folder_sizes, folder_sizes_without, known_caches,
+    local_utc_offset_secs, never_download_placeholders, open_for_read, path_of_open_file,
+    peak_memory, running_programs, startup_items, system_drive,
 };
 pub use protected::ProtectedPaths;
 #[cfg(any(test, feature = "fakes"))]

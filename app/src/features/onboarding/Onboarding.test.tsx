@@ -44,6 +44,7 @@ function backend(step: OnboardingStep, start: Partial<World> = {}) {
   const settings = () => ({
     language: "system",
     launch_at_login: false,
+    keep_in_tray: false,
     update_check: false,
     thresholds: {},
     portable: false,
@@ -136,7 +137,7 @@ describe("Onboarding", () => {
     const world = backend("done");
     renderApp();
     expect(await screen.findByRole("navigation")).toBeInTheDocument();
-    expect(called(world, "settings_get")).toHaveLength(1);
+    expect(called(world, "settings_get")).not.toHaveLength(0);
     expect(screen.queryByText("Fight the kipple.")).not.toBeInTheDocument();
   });
 

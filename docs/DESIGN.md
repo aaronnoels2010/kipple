@@ -35,7 +35,7 @@ Related: [FUNCTIONAL_PLAN.md](FUNCTIONAL_PLAN.md) (what), [ARCHITECTURE.md](ARCH
   | Alert (wide eye + "!") | Recovery available, drive offline (in banners only, never in delete dialogs) |
   | Nesting (with eggs) | Scanning, empty lists |
 - **Never** use the mascot in: delete or permanent-delete confirmations, error reports, or permission prompts.
-- **App icon:** the hen's head on a yolk egg shape. **Tray icon:** a monochrome hen silhouette (macOS "template" image, 16/32 px, light and dark variants for Windows and Linux).
+- **App icon:** the hen's head on a yolk egg shape. **Tray icon:** a monochrome hen silhouette (macOS "template" image, `icons/tray-template.png`); Windows and Linux use the app icon, which is visible on a light and a dark bar.
 - **Taglines:** *"Fight the kipple."* / *"Weg met de kipple."*
 
 ### Voice & tone
@@ -286,7 +286,7 @@ The mockups in `design.html` cover **Overview**, **Cleanup** and **Rename**. The
 | **Browse** | List / grid / columns · a folder opens in Kipple, with its path as the way back (⌘↑ / Alt ↑) · filters (type, size, date, status) · search · preview pane · context menu (open, reveal, rename, move, trash, pin) |
 | **Cleanup** | Detector chips · candidate list with reasons and confidence · preview pane with metadata and "Never suggest" · action bar · duplicate resolver view for `duplicate` |
 | **Overview: the disk** | A card above the meter: "At this pace your disk is full in about 6 weeks", what grew most, "Free up about 24 GB…" to the dry run. Comb colours only within 45 days or with under 5% free |
-| **Storage** | Disk cards (free of total, split in your folders, everything else and free) · the Trash banner with Open Trash · two views. **Why is my disk full?** (first): caches with a plain sentence on what happens without them and "Clean up…", what changed, what only its own app can clean up, what Kipple doesn't know. **Map of your folders**: breadcrumbs from All locations · treemap · "Biggest first" list with open, reveal and Trash, a file opens its preview in a drawer · space by type |
+| **Storage** | Disk cards (free of total, split in your folders, everything else and free) · the Trash banner with Open Trash · two views. **Why is my disk full?** (first): the biggest things on the whole disk with a plain sentence each and what Kipple can't see, caches with a plain sentence on what happens without them and "Clean up…", what changed, what only its own app can clean up, what Kipple doesn't know. **Map of your folders**: breadcrumbs from All locations · treemap · "Biggest first" list with open, reveal and Trash, a file opens its preview in a drawer · space by type |
 | **Apps** | Facts (total, unused, startup) · installed apps with size bar, last use and reveal, sort, "Not used lately" · startup apps with who they start for, and a button to the system settings |
 | **Rename** | Preset select · step pipeline · live before → after table with conflicts · action bar ("Rename 5, skip 1") |
 | **Tidy** | Preset cards ("Sort Desktop by type"…) · **folder-tree preview** of the result · dry-run summary |

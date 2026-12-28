@@ -1094,7 +1094,17 @@ impl<'a> Executor<'a> {
         if !source.identity.same_file(&actual) {
             return Err(ErrorInfo::new(ErrorCode::IdentityMismatch));
         }
-        if content && source.kind != ItemKind::Dir && source.content.may_differ(&stamp_of(&entry)) {
+        let folder = entry.kind == EntryKind::Dir;
+        let now = ContentStamp {
+            // A folder that counts as one Item is indexed with the size of what is in it.
+            size: if folder && source.kind == ItemKind::Bundle {
+                source.content.size
+            } else {
+                entry.size
+            },
+            ..stamp_of(&entry)
+        };
+        if content && source.kind != ItemKind::Dir && source.content.may_differ(&now) {
             return Err(ErrorInfo::new(ErrorCode::ContentChanged));
         }
         // A folder's stamps can't tell a new folder that got the old one's ID (Linux reuses
@@ -1102,10 +1112,7 @@ impl<'a> Executor<'a> {
         // (its ctime then, else when the plan was made), it is another folder. A tie is that
         // folder: one unchanged since it was made has its birth time as its ctime.
         let seen = source.content.changed.or(self.plan_made);
-        if content
-            && source.kind == ItemKind::Dir
-            && seen.is_some_and(|seen| undo::born_after(&entry, seen, true))
-        {
+        if content && folder && seen.is_some_and(|seen| undo::born_after(&entry, seen, true)) {
             return Err(ErrorInfo::new(ErrorCode::IdentityMismatch));
         }
         Ok(entry)

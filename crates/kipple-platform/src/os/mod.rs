@@ -29,6 +29,7 @@ mod apps;
 mod caches;
 #[cfg(unix)]
 mod command;
+mod disk_parts;
 mod handles;
 mod installed;
 mod io_priority;
@@ -44,11 +45,12 @@ mod trash_native;
 mod trashinfo;
 mod zone;
 
-pub use activity::{Activity, ActivityMonitor, AppUse};
+pub use activity::{Activity, ActivityMonitor, AppUse, close_app};
 pub use apps::{
     AppDetails, StartupItem, app_details, folder_sizes, folder_sizes_without, startup_items,
 };
 pub use caches::{CacheEffect, KnownCache, cache_folders, known_caches, running_programs};
+pub use disk_parts::{DiskPart, PartKind, disk_parts};
 pub use handles::{open_for_read, path_of_open_file};
 pub use io_priority::BackgroundIo;
 #[cfg(target_os = "linux")]

@@ -6,8 +6,11 @@
 //! subfolders they find. The calling thread is the only writer: for each listed folder it loads
 //! only that folder's rows (`WHERE parent_path = ?`, never the whole Location, spike S4) and
 //! writes what changed. Pause and cancel take effect between folders.
+//!
+//! A folder that a tool makes again (`node_modules`, Cargo's `target`) is one Item with its total
+//! size: a developer's folder is nine tenths such files, and nobody looks for one of them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -194,6 +197,7 @@ pub fn scan(
         location,
         ports,
         exclusions: &options.exclusions,
+        measured: index.folder_sizes(location.id, NODE_MODULES)?,
         queue: Mutex::new(Queue {
             folders: vec![location.path.clone()],
             listing: 0,
@@ -259,6 +263,8 @@ struct Walk<'a> {
     location: &'a Location,
     ports: &'a ScanPorts<'a>,
     exclusions: &'a Exclusions,
+    /// The `node_modules` at the last scan: when each changed, and its size.
+    measured: HashMap<PathBuf, (Timestamp, u64)>,
     queue: Mutex<Queue>,
     changed: Condvar,
     cancelled: AtomicBool,
@@ -290,7 +296,11 @@ impl Walk<'_> {
                 self.stop();
                 return;
             }
-            let found = self.list(folder);
+            let found = self.list(folder, control);
+            if self.cancelled.load(Ordering::Acquire) {
+                // Half a measurement isn't written.
+                return;
+            }
             let subfolders = found
                 .entries
                 .iter()
@@ -339,14 +349,68 @@ impl Walk<'_> {
     }
 
     /// The folder's entries as Items, without the ones Kipple must leave alone.
-    fn list(&self, folder: PathBuf) -> Listing {
+    fn list(&self, folder: PathBuf, control: &dyn Control) -> Listing {
         let entries = self.ports.directories.list(&folder).map(|entries| {
+            // What a folder's neighbours say about it.
+            let projects: HashSet<&str> = entries
+                .iter()
+                .filter_map(|e| e.name.to_str())
+                .filter(|name| PROJECT_FILES.contains(name))
+                .collect();
+            let generated: Vec<bool> = entries
+                .iter()
+                .map(|e| e.kind == EntryKind::Dir && is_generated(&e.name, &projects))
+                .collect();
             entries
                 .into_iter()
-                .filter_map(|entry| self.listed(&folder, entry))
+                .zip(generated)
+                .filter_map(|(entry, generated)| {
+                    let mut listed = self.listed(&folder, entry)?;
+                    if generated && listed.contents == Contents::Walk {
+                        listed.contents = Contents::Drop;
+                        listed.item.kind = ItemKind::Bundle;
+                        listed.item.content.size = self.total(&listed.item, control);
+                    }
+                    Some(listed)
+                })
                 .collect()
         });
         Listing { folder, entries }
+    }
+
+    /// The size of everything in a generated folder. `node_modules` itself changes with every
+    /// install, so an unchanged one keeps its size (what a tool caches deeper in it counts from
+    /// the next install on); a build changes only what is deeper, so the others are measured.
+    fn total(&self, item: &Item, control: &dyn Control) -> u64 {
+        let folder = &item.identity.path;
+        if folder.ends_with(NODE_MODULES)
+            && let Some((changed, size)) = self.measured.get(folder)
+            && *changed == item.content.modified
+        {
+            return *size;
+        }
+        let mut total = 0u64;
+        let mut folders = vec![folder.clone()];
+        while let Some(folder) = folders.pop() {
+            if control.checkpoint().is_err() {
+                self.cancelled.store(true, Ordering::Release);
+                self.stop();
+                break;
+            }
+            // Not readable, or gone meanwhile: the rest still counts.
+            for entry in self.ports.directories.list(&folder).unwrap_or_default() {
+                match entry.kind {
+                    EntryKind::File if !entry.placeholder => {
+                        total = total.saturating_add(entry.size);
+                    }
+                    EntryKind::Dir if !entry.mount_point && !entry.placeholder => {
+                        folders.push(folder.join(&entry.name));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        total
     }
 
     fn listed(&self, folder: &Path, entry: DirEntry) -> Option<Listed> {
@@ -393,6 +457,25 @@ impl Walk<'_> {
             is_os_metadata: kind == ItemKind::File && is_os_metadata(&name),
         };
         Some(Listed { item, contents })
+    }
+}
+
+const NODE_MODULES: &str = "node_modules";
+
+/// Files that say which tool made the folder beside them.
+const PROJECT_FILES: [&str; 3] = ["Cargo.toml", "pom.xml", "Podfile"];
+
+/// Whether a tool makes this folder, and makes it again when it is gone. A common word only
+/// counts beside its project file: `target` can be anyone's folder.
+fn is_generated(name: &OsStr, projects: &HashSet<&str>) -> bool {
+    match name.to_str() {
+        Some(
+            NODE_MODULES | "bower_components" | ".venv" | "__pycache__" | ".tox" | ".next"
+            | ".nuxt",
+        ) => true,
+        Some("target") => projects.contains("Cargo.toml") || projects.contains("pom.xml"),
+        Some("Pods") => projects.contains("Podfile"),
+        _ => false,
     }
 }
 

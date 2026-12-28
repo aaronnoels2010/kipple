@@ -3,7 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { FormattedMessage } from "react-intl";
 
+import { events } from "./bindings";
 import { EmptyState } from "./components/EmptyState";
+import { unlistenLater } from "./events";
 import { BrowseProvider, useBrowseState } from "./features/browse/BrowseProvider";
 import { BrowseScreen } from "./features/browse/BrowseScreen";
 import { CleanupScreen } from "./features/cleanup/CleanupScreen";
@@ -84,6 +86,11 @@ function Shell({ start }: { start: Start }) {
   }, [nav]);
 
   const goTo = useCallback((id: SectionId) => setNav({ section: id, focusTitle: true }), []);
+  // The clean-up in the menu bar / tray menu is on Overview.
+  useEffect(() => {
+    const listening = events.overviewWanted.listen(() => goTo("overview"));
+    return () => unlistenLater(listening);
+  }, [goTo]);
   useShortcuts({
     onSection: goTo,
     onSearch: useCallback(() => searchRef.current?.focus(), []),

@@ -645,7 +645,23 @@ The safety foundation. **This slice gets the most thorough tests.**
 - [x] **Your disk never gets full again, part 1** (ADR-0006, ADR-0009, FUNCTIONAL_PLAN §9a) · M
   - **Done when:** Kipple measures twice a day while it runs; Overview says when the disk is full at this pace (or that it can't know yet), what grew most, and has the known caches that can go now ready for the dry run.
   - **Notes:** `app/src-tauri/src/outlook.rs` (`space_outlook`, `forecast`: what was used a day over the last 60 days without the large clean-ups (over 1% of the disk between two looks), from 7 days and 5 looks on; `watch`: the clock is checked every 15 minutes, a missed look is made up once, one folder at a time at background I/O priority, not before onboarding is done, and it stops when the user opens Storage), `space.json` (180 looks), `OutlookCard.tsx`. **Known limits:** nothing is measured or said while Kipple is closed; only the disk with the home folder has a forecast; a large file that comes and goes counts as use, so the date can be too early.
-  - **Part 2:** a menu bar / tray icon so Kipple can stay in the background (opt-in), and a weekly notification.
+
+- [x] **Your disk never gets full again, part 2: the menu bar / tray icon** (ADR-0004, ADR-0006, FUNCTIONAL_PLAN §8) · M
+  - **Done when:** with "Keep Kipple in the menu bar" on (off by default; in Settings and on the Overview card), closing the window leaves Kipple in the menu bar or tray, still measuring; its menu says what is free and when the disk is full, and opens Kipple, opens the clean-up, or quits.
+  - **Notes:** `app/src-tauri/src/tray.rs`, `lib.rs` (`open_main_window`, `ExitRequested`; the webview is destroyed, not hidden, spike S8), `keep_in_tray` in the settings, texts in `locales/<lang>/tray.json`. The login entry starts with `--background`: no window when the icon is on. **Known limits:** a login entry made before this change still opens the window until it is switched off and on; a Linux desktop without tray support shows no icon (starting Kipple again opens its window).
+  - **Part 3:** a weekly notification (needs `tauri-plugin-notification`).
+
+- [x] **Close an app from the Apps screen** (ADR-0009, FUNCTIONAL_PLAN §9a) · S
+  - **Done when:** each app in "What makes your computer busy now" that is the user's own has "Close"; the app is asked, "Force close" shows only when it stays open; the system, the desktop, other users' programs and Kipple have no button and are refused in the backend.
+  - **Notes:** `crates/kipple-platform/src/os/activity.rs` (`close_app`: `NSRunningApplication.terminate` on macOS, `taskkill` on Windows, SIGTERM on Linux and for macOS programs without a window; `of_the_system`), `apps_close`, `CloseDialog.tsx`. **Known limits:** programs with one name close together (every `node`); on Linux an app rarely asks to save; a Linux desktop part that isn't on the list has a button.
+
+- [x] **A developer's folder doesn't slow Kipple down** (ARCHITECTURE §7.1) · S
+  - **Done when:** `node_modules`, Cargo's and Maven's `target`, `.venv`, `Pods` and the like are one Item with their total size; what older scans indexed inside them goes, and the index file gets its space back.
+  - **Notes:** `is_generated` and `Walk::total` in `crates/kipple-engine/src/scan.rs`, `IndexDb::shrink`. Measured on a real `~/DEV`: 1.87 million Items, 92% of them generated. **Known limit:** files inside such a folder aren't found by Search or shown in Browse (it opens in the file manager, like an app).
+
+- [x] **What fills your whole disk** (ADR-0009, FUNCTIONAL_PLAN §9a) · M
+  - **Done when:** "Why is my disk full?" opens with the biggest things on the whole disk, hidden folders too, each with a sentence on what it is and a button that shows it in the file manager; what is left out is said with its size.
+  - **Notes:** `crates/kipple-platform/src/os/disk_parts.rs` (the parts and the known names), `app/src-tauri/src/disk.rs` (`space_disk`, `space_disk_reveal`), `disk.json` in the app data dir (counts for a day). It only shows: nothing here can be deleted. **Known limits:** folders that macOS asks about first (Pictures, other apps' containers such as Docker Desktop's, `.Trash`) are only in "can't see", unless they are a Location; a part in several folders shows its first one in the file manager; a Location counts with the file sizes in the index, the other parts with what they take on the disk, so the sum is an estimate.
 
 ## After the MVP (v1 backlog, not broken down yet)
 

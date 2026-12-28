@@ -24,6 +24,7 @@ import { TrashDialog } from "../plans/TrashDialog";
 import { BiggestFiles } from "./BiggestFiles";
 import { treemap } from "./treemap";
 import { useStorageDisks, useStorageLevel, useStorageRefresh } from "./useStorage";
+import { WholeDisk } from "./WholeDisk";
 import { WhyFull } from "./WhyFull";
 
 const CARD = "rounded-lg border border-border bg-surface shadow-1";
@@ -201,7 +202,12 @@ export function StorageScreen() {
           </button>
         ))}
       </div>
-      {view === "why" && <WhyFull locations={locations.data ?? []} />}
+      {view === "why" && (
+        <div className="grid gap-4">
+          <WholeDisk />
+          <WhyFull locations={locations.data ?? []} />
+        </div>
+      )}
       {view === "map" && !empty && <Breadcrumbs path={path} onGo={(depth) => setPath(path.slice(0, depth))} />}
       {opener.error && (
         <p role="alert" className="flex items-center justify-between gap-3 rounded-md bg-comb-soft px-3 py-2 text-comb">

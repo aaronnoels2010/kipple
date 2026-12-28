@@ -15,6 +15,18 @@ test("apps: the biggest first, the unused ones, and the startup apps", async ({ 
   await busy.getByRole("button", { name: "Processor" }).click();
   await expect(busy.getByRole("row").nth(1)).toContainText("Video Studio");
   await checkA11y(page, "apps");
+  // The system's own programs have no button; an app that stays open is closed by force, asked twice.
+  await expect(busy.getByRole("row", { name: /Desktop/ }).getByRole("button")).toHaveCount(0);
+  await busy.getByRole("button", { name: "Close Browser…" }).click();
+  await page.getByRole("dialog", { name: "Close Browser?" }).getByRole("button", { name: "Close", exact: true }).click();
+  await expect(busy.getByText("Browser is closed.")).toBeVisible();
+  await expect(busy.getByRole("row", { name: /Browser/ })).toHaveCount(0);
+  await busy.getByRole("button", { name: "Close Video Studio…" }).click();
+  await page.getByRole("dialog", { name: "Close Video Studio?" }).getByRole("button", { name: "Close", exact: true }).click();
+  const still = page.getByRole("dialog", { name: "Video Studio is still open" });
+  await checkA11y(page, "apps: still open");
+  await still.getByRole("button", { name: "Force close" }).click();
+  await expect(busy.getByText("Video Studio is closed.")).toBeVisible();
   await installed.getByRole("button", { name: "Not used lately" }).click();
   await expect(installed.getByRole("listitem")).toHaveCount(1);
   await expect(installed.getByRole("listitem")).toContainText("Old Game");

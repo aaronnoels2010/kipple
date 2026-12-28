@@ -2,6 +2,7 @@
 //! `index.db`: the rebuildable cache of Locations and Items (ADR-0003). WAL with
 //! `synchronous=NORMAL`: losing the last moments of a scan only means rescanning.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use kipple_core::category::{TypeCategory, extension_of};
@@ -162,7 +163,27 @@ impl IndexDb {
     /// turned a 90 ms page of a 10% filter into 2 ms. Run it after a scan.
     pub fn optimize(&self) -> Result<()> {
         self.conn.pragma_update(None, "analysis_limit", 1000)?;
-        self.conn.execute_batch("PRAGMA optimize(0x10002)")
+        self.conn.execute_batch("PRAGMA optimize(0x10002)")?;
+        self.shrink(200_000_000)
+    }
+
+    /// Gives the space back when at least `worth` bytes and half of the file are empty, after most
+    /// of the Items went: SQLite keeps it otherwise.
+    fn shrink(&self, worth: i64) -> Result<()> {
+        let get = |name| {
+            self.conn
+                .pragma_query_value(None, name, |r| r.get::<_, i64>(0))
+        };
+        let (free, pages, size) = (
+            get("freelist_count")?,
+            get("page_count")?,
+            get("page_size")?,
+        );
+        if free * size < worth || free * 2 < pages {
+            return Ok(());
+        }
+        self.conn
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE)")
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -484,6 +505,28 @@ impl IndexDb {
             read_item,
         )?
         .collect()
+    }
+
+    /// The folders called `name` in `location` that count as one Item: when each last changed, and
+    /// its size.
+    pub fn folder_sizes(
+        &self,
+        location: LocationId,
+        name: &str,
+    ) -> Result<HashMap<PathBuf, (Timestamp, u64)>> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT {ITEM_COLUMNS} FROM item INDEXED BY item_name \
+             WHERE name = ?2 AND location_id = ?1 AND kind = 'bundle'"
+        ))?;
+        stmt.query_map(params![location.0, name], read_item)?
+            .map(|item| {
+                let item = item?;
+                Ok((
+                    item.identity.path,
+                    (item.content.modified, item.content.size),
+                ))
+            })
+            .collect()
     }
 
     /// Deletes these Items (not what's inside them: see [`IndexDb::delete_under`]).
@@ -1261,6 +1304,26 @@ mod tests {
         drop(db);
         let (db, reason) = IndexDb::open_or_recreate(&path);
         assert!(reason.is_none());
+        assert_eq!(db.locations().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_file_shrinks_after_most_items_went() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        let mut db = IndexDb::open(&path).unwrap();
+        db.put_location(&location()).unwrap();
+        let items: Vec<_> = (0..5000).map(|n| item(&format!("{n}.txt"), 1)).collect();
+        db.upsert_items(&items, Timestamp(1)).unwrap();
+        db.conn
+            .execute_batch("DELETE FROM item WHERE id > 10; PRAGMA wal_checkpoint(TRUNCATE)")
+            .unwrap();
+        let size = || std::fs::metadata(&path).unwrap().len();
+        let full = size();
+        db.shrink(i64::MAX).unwrap();
+        assert_eq!(size(), full, "not worth it");
+        db.shrink(0).unwrap();
+        assert!(size() * 2 < full, "{} of {full}", size());
         assert_eq!(db.locations().unwrap().len(), 1);
     }
 

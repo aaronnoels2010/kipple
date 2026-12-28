@@ -9,11 +9,13 @@ import { Card } from "../components/Card";
 import { errorKey, Notice } from "../components/Notice";
 import { Switch } from "../components/Switch";
 import { LANGUAGE_CHANGED } from "../i18n/I18nProvider";
+import { currentOs } from "../shell/platform";
 import { settingsPatch } from "./settingsPatch";
 
-const ERRORS: Record<string, string> = {
+export const SETTINGS_ERRORS: Record<string, string> = {
   settings_not_in_portable_mode: "settings.error.portable",
   settings_autostart_failed: "settings.error.autostart",
+  settings_tray_failed: "settings.error.tray",
   settings_save_failed: "settings.error.save",
 };
 
@@ -108,6 +110,7 @@ export function PreferencesCard() {
   const { settings, error, change } = useSettings();
   if (!settings) return null;
   const login = intl.formatMessage({ id: "settings.launchAtLogin" });
+  const tray = intl.formatMessage({ id: "settings.keepInTray" }, { bar: intl.formatMessage({ id: "settings.trayBar" }, { os: currentOs() }) });
   const updates = intl.formatMessage({ id: "settings.updateCheck" });
   return (
     <Card title={<FormattedMessage id="settings.preferences" />}>
@@ -137,6 +140,12 @@ export function PreferencesCard() {
             onChange={(on) => change({ launch_at_login: on })}
           />
         </Row>
+        <Row label={tray}>
+          <Switch label={tray} checked={settings.keep_in_tray} onChange={(on) => change({ keep_in_tray: on })} />
+        </Row>
+        <p className="mb-1 text-xs text-muted">
+          <FormattedMessage id="settings.keepInTrayNote" />
+        </p>
         <Row label={updates}>
           <Switch
             label={updates}
@@ -170,7 +179,7 @@ export function PreferencesCard() {
       </div>
       {error && (
         <Notice kind="error">
-          <FormattedMessage id={errorKey(ERRORS, error.code, "settings.error.unknown")} />
+          <FormattedMessage id={errorKey(SETTINGS_ERRORS, error.code, "settings.error.unknown")} />
         </Notice>
       )}
     </Card>

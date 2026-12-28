@@ -235,7 +235,7 @@ A rule pipeline with a **live before → after preview table** and conflict high
 
 | Feature | Priority |
 |---|---|
-| System tray / menu bar icon with quick stats and a "Tidy now" button | v1 |
+| System tray / menu bar icon with quick stats and a "Tidy now" button (opt-in icon with the free space, the forecast and the clean-up built before v0.1.0) | v1 |
 | Scheduled scans (daily or weekly) | v1 |
 | Gentle notifications ("12 old installers in Downloads, 4.3 GB. Review?") | v1 |
 | Launch at login (opt-in) | v1 |
@@ -281,9 +281,9 @@ A rule pipeline with a **live before → after preview table** and conflict high
 | **Disk space & forecast** | Free space per drive (built, with the storage map in §7), the folders that grow fastest, and "full in about 6 weeks" once there is enough history (built before v0.1.0, on Overview, with the safe clean-up ready beside it) | v1 |
 | **App storage** | Space per installed app and its last use where the system knows it (built before v0.1.0: the Apps screen, app folders only); its data and caches follow. Read-only, except the two rows below | v1 |
 | **App leftovers** | Data of apps that are no longer installed, as cleanup candidates with a confidence level | v1 |
-| **App caches** | Caches of apps that aren't running and that the app rebuilds, as opt-in candidates from a tested list of known apps (built before v0.1.0, as "Why is my disk full?" in Storage: each cache with what happens without it, the ones only their own app can clean up, the ones Kipple doesn't know, and what grew since about a week ago) | v1 |
+| **App caches** | Caches of apps that aren't running and that the app rebuilds, as opt-in candidates from a tested list of known apps (built before v0.1.0, as "Why is my disk full?" in Storage: each cache with what happens without it, the ones only their own app can clean up, the ones Kipple doesn't know, and what grew since about a week ago; above them the biggest things on the whole disk, hidden folders too, only to look at) | v1 |
 | **Startup apps** | What starts with the computer, with a button to the system's own settings screen (built before v0.1.0) | MVP |
-| **Heavy apps** | Which apps use the most memory and processor time now, grouped per app (built before v0.1.0, on the Apps screen). Kipple never stops a process | MVP |
+| **Heavy apps** | Which apps use the most memory and processor time now, grouped per app (built before v0.1.0, on the Apps screen), with "Close" per app: it is asked first, force is a second choice, and system programs have no button | MVP |
 
 - Everything that removes files goes through the same review, Trash, journal and undo as other cleanup (§3).
 - Measuring must not slow the computer down: apps are only sampled while the screen is open, and the memory target in §0 still holds.

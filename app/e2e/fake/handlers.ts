@@ -87,7 +87,7 @@ export function makeHandlers(world: World): Handlers {
     settingsGet: () => world.settings,
     settingsSet: (patch) => {
       for (const [key, value] of Object.entries(patch)) if (value !== null) Object.assign(world.settings, { [key]: value });
-      return world.settings;
+      return { ...world.settings };
     },
     configExport: () => false,
     configImport: () => null,
@@ -345,6 +345,19 @@ export function makeHandlers(world: World): Handlers {
       const shown = world.locations.filter((l) => l.enabled && l.online);
       return shown.length ? [{ location_ids: shown.map((l) => l.id), total: 500_000_000_000, free: 120_000_000_000 }] : [];
     },
+    spaceDisk: () => ({
+      measured_at: Date.now(),
+      used: 440_000_000_000,
+      total: 500_000_000_000,
+      parts: [
+        { key: "containers:Colima", name: "Colima", kind: "containers", bytes: 132_000_000_000 },
+        { key: "apps:", name: "", kind: "apps", bytes: 44_000_000_000 },
+        { key: "hidden:.superset", name: ".superset", kind: "hidden", bytes: 37_000_000_000 },
+      ],
+      smaller: 9_000_000_000,
+      unseen: 218_000_000_000,
+    }),
+    spaceDiskReveal: () => null,
     spaceOverview: () => ({
       caches: [
         { id: "jetbrains", name: "JetBrains IDEs", effect: "rebuilt", bytes: 7_200_000_000, in_use: false },
@@ -387,10 +400,17 @@ export function makeHandlers(world: World): Handlers {
       memory_used: 15_000_000_000,
       cpu: 34,
       apps: [
-        { name: "Browser", memory: 4_200_000_000, cpu: 6, processes: 23 },
-        { name: "Video Studio", memory: 2_100_000_000, cpu: 21, processes: 3 },
-      ],
+        { name: "Browser", memory: 4_200_000_000, cpu: 6, processes: 23, closable: true },
+        { name: "Video Studio", memory: 2_100_000_000, cpu: 21, processes: 3, closable: true },
+        { name: "Desktop", memory: 900_000_000, cpu: 2, processes: 1, closable: false },
+      ].filter((a) => !world.closedApps.has(a.name)),
     }),
+    // Video Studio asks about unsaved work, so it only goes by force.
+    appsClose: (name, force) => {
+      if (name === "Video Studio" && !force) return false;
+      world.closedApps.add(name);
+      return true;
+    },
     appsStartup: () => [
       { id: "sync", name: "Cloud Sync", enabled: true, everyone: false },
       { id: "updater", name: "Updater", enabled: false, everyone: true },

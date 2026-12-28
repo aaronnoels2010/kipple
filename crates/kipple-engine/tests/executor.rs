@@ -9,9 +9,10 @@ use std::cell::{Cell, RefCell};
 use std::fs;
 
 use common::{Options, Rig, caps};
+use kipple_core::item::ItemKind;
 use kipple_core::journal::{ApplyPolicy, BatchStatus, EntryStatus, ErrorCode, OnExceed};
 use kipple_core::location::TrashSupport;
-use kipple_core::plan::{Plan, PlanKind};
+use kipple_core::plan::{Operation, Plan, PlanKind};
 use kipple_core::time::Timestamp;
 use kipple_engine::executor::{
     ApplyEvent, ApplyRequest, ExecutorError, Fault, FaultPoint, GroupCommit, NoFaults, Phase,
@@ -527,6 +528,21 @@ fn apply_with_photos_born(rig: &mut Rig, plan: &Plan, born: Timestamp) -> Option
         .run(plan, &ApplyRequest::manual(), &NoFaults, &options)
         .expect("applied");
     rig.entries(report.batch)[0].error
+}
+
+#[test]
+fn a_folder_that_is_one_item_goes_to_the_trash_whatever_size_it_was_indexed_with() {
+    let mut rig = Rig::new();
+    rig.file("app/node_modules/x.js", "12345");
+    let mut op = rig.trash_op("app/node_modules");
+    let Operation::Trash { target } = &mut op else {
+        panic!("a trash");
+    };
+    target.kind = ItemKind::Bundle;
+    target.content.size = 999;
+    let plan = rig.plan(vec![op]);
+    rig.apply(&plan);
+    assert!(!rig.path("app/node_modules").exists());
 }
 
 #[test]

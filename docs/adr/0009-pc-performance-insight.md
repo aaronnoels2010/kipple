@@ -10,7 +10,8 @@ The first plan excluded everything about PC performance ("not a system cleaner")
 PC performance is in scope from **v1**. The MVP doesn't change.
 - Kipple **measures and explains**: disk space and its forecast, storage per app, startup apps, heavy apps.
 - Kipple **removes files only through a Plan** (ADR-0002): app leftovers and known, rebuildable caches are cleanup candidates that go to the Trash and can be undone.
-- Kipple **changes nothing else**: it doesn't stop processes, edit startup items or change system settings. It opens the system's own screen for that.
+- Kipple **closes a running app only when the user says so** (changed 2026-12-28, the user asked for it; the first decision was never to stop a process). It asks the app first, so the app can offer to save (on Linux few apps do; the dialog says to save first); force is a second, separate choice after the app stayed open. The platform refuses the system's own programs, the desktop, another user's programs, and Kipple with what it started, when the list is made and again when it closes. Never by itself, never as a "speed up" of many apps at once.
+- Kipple **changes nothing else**: it doesn't edit startup items or change system settings. It opens the system's own screen for that.
 - Never: registry cleaning, RAM boosting, or performance scores and claims without a measurement.
 - Each OS source (installed apps, startup items, process list) is a platform port with "unsupported" as a valid answer (ADR-0005).
 

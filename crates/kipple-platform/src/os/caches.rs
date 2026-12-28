@@ -228,7 +228,7 @@ fn expand(home: &Path, pattern: &str) -> Vec<PathBuf> {
     found
 }
 
-fn subfolders(dir: &Path) -> Vec<PathBuf> {
+pub(super) fn subfolders(dir: &Path) -> Vec<PathBuf> {
     let mut folders: Vec<_> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()

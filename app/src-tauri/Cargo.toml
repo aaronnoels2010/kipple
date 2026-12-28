@@ -22,10 +22,11 @@ tauri-build = { version = "=2.7.1", features = [] }
 [dependencies]
 kipple-core = { path = "../../crates/kipple-core" }
 kipple-engine = { path = "../../crates/kipple-engine" }
+kipple-i18n-rs = { path = "../../crates/kipple-i18n-rs" }
 kipple-index = { path = "../../crates/kipple-index" }
 kipple-platform = { path = "../../crates/kipple-platform" }
 kipple-preview = { path = "../../crates/kipple-preview" }
-tauri = { version = "=2.12.1", features = [] }
+tauri = { version = "=2.12.1", features = ["tray-icon"] }
 tauri-plugin-autostart = "=2.5.1"
 tauri-plugin-dialog = "=2.8.1"
 tauri-plugin-opener = "=2.7.0"

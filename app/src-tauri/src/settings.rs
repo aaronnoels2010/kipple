@@ -153,6 +153,9 @@ pub struct Settings {
     /// Start Kipple when the user logs in (the OS entry is set to match).
     #[serde(default, deserialize_with = "lenient")]
     pub launch_at_login: bool,
+    /// Keep a menu bar / tray icon, and stay there when the window closes.
+    #[serde(default, deserialize_with = "lenient")]
+    pub keep_in_tray: bool,
     /// Check for a new version (v1 wires the updater; until then this is only stored). Off by
     /// default, and never on in portable mode.
     #[serde(default, deserialize_with = "lenient")]

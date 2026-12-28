@@ -166,6 +166,13 @@ export const commands = {
 	storageDisks: () => typedError<StorageDiskView[], Coded>(__TAURI_INVOKE("storage_disks")),
 	/**  What the caches take, and what changed. Measured now: it can take a while. */
 	spaceOverview: () => typedError<SpaceView, Coded>(__TAURI_INVOKE("space_overview")),
+	/**
+	 *  What fills the disk with the home folder. What was measured less than a day ago is good
+	 *  enough, unless the user asks `again`: measuring can take a minute.
+	 */
+	spaceDisk: (again: boolean) => typedError<DiskView, Coded>(__TAURI_INVOKE("space_disk", { again })),
+	/**  Shows a part in the file manager. Its folder comes from the same rules, by key. */
+	spaceDiskReveal: (part: string) => typedError<null, Coded>(__TAURI_INVOKE("space_disk_reveal", { part })),
 	/**  Makes a cleanup plan of known caches, by ID. `cache_in_use` while one of their apps runs. */
 	plansCaches: (ids: string[]) => typedError<PlanView, Coded>(__TAURI_INVOKE("plans_caches", { ids })),
 	/**  How the disk does, and what can go. From the last look: this reads no cache. */
@@ -178,6 +185,11 @@ export const commands = {
 	appsStartup: () => typedError<StartupView[], Coded>(__TAURI_INVOKE("apps_startup")),
 	/**  Which apps use the most memory and processor time now. Asked only while the screen is open. */
 	appsActivity: () => typedError<ActivityView, Coded>(__TAURI_INVOKE("apps_activity")),
+	/**
+	 *  Closes the app `name` of `apps_activity`; whether it is gone. Without `force` it is asked, and
+	 *  can stay open to ask about unsaved work. The platform refuses what isn't the user's to close.
+	 */
+	appsClose: (name: string, force: boolean) => typedError<boolean, Coded>(__TAURI_INVOKE("apps_close", { name, force })),
 	/**  Shows an app in the file manager. The path comes from the system's own list, by ID. */
 	appsReveal: (id: string) => typedError<null, Coded>(__TAURI_INVOKE("apps_reveal", { id })),
 	/**  The system screens this OS has: the UI hides the buttons of the others. */
@@ -221,6 +233,7 @@ export const events = {
 	detectorsProgress: makeEvent<DetectorsProgress>("detectors-progress"),
 	indexChanged: makeEvent<IndexChanged>("index-changed"),
 	locationOnlineChanged: makeEvent<LocationOnlineChanged>("location-online-changed"),
+	overviewWanted: makeEvent<OverviewWanted>("overview-wanted"),
 	scanProgress: makeEvent<ScanProgress>("scan-progress"),
 };
 
@@ -263,6 +276,8 @@ export type AppUseView = {
 	/**  Percent of the whole processor. */
 	cpu: number | null,
 	processes: number,
+	/**  `apps_close` takes it. */
+	closable: boolean,
 };
 
 export type AppView = {
@@ -467,6 +482,29 @@ export type DetectorsProgress = {
 	phase: AnalysisPhase,
 	done: number | null,
 	total: number | null,
+};
+
+export type DiskPartView = {
+	/**  `space_disk_reveal` takes it. */
+	key: string,
+	/**  Empty for the installed apps and the shared system folders: the UI names those. */
+	name: string,
+	/**  What it is: a code of `PartKind`. */
+	kind: string,
+	bytes: number | null,
+};
+
+export type DiskView = {
+	/**  Unix milliseconds. */
+	measured_at: number | null,
+	used: number | null,
+	total: number | null,
+	/**  Biggest first. */
+	parts: DiskPartView[],
+	/**  The parts that aren't shown, together. */
+	smaller: number | null,
+	/**  Used, but not found: the system's own, and what Kipple may not or doesn't read. */
+	unseen: number | null,
 };
 
 /**  A copy in a group of duplicates. */
@@ -745,6 +783,9 @@ export type OutlookView = {
 	ready: CacheView[],
 };
 
+/**  The user chose the clean-up in the tray menu: it is on Overview. */
+export type OverviewWanted = null;
+
 /**  One page of a list: the cursor of the previous page (as the backend gave it), and a size. */
 export type PageRequest = {
 	cursor: string | null,
@@ -880,6 +921,7 @@ export type SettingsPane =
 export type SettingsPatch = {
 	language: LanguagePreference | null,
 	launch_at_login: boolean | null,
+	keep_in_tray: boolean | null,
 	update_check: boolean | null,
 	thresholds: Thresholds | null,
 	onboarding: OnboardingStep | null,
@@ -890,6 +932,8 @@ export type SettingsPatch = {
 export type SettingsView = {
 	language: LanguagePreference,
 	launch_at_login: boolean,
+	/**  Stay in the menu bar / tray when the window closes. */
+	keep_in_tray: boolean,
 	update_check: boolean,
 	thresholds: Thresholds,
 	keep_rule: KeepRulePreference,

@@ -1,5 +1,10 @@
 {
   "tray.open": "Kipple openen",
   "tray.quit": "Kipple afsluiten",
-  "tray.filesTidied": "{count, plural, one {# bestand opgeruimd} other {# bestanden opgeruimd}}"
+  "tray.filesTidied": "{count, plural, one {# bestand opgeruimd} other {# bestanden opgeruimd}}",
+  "tray.free": "{free} GB vrij van {total} GB",
+  "tray.fullDays": "Vol over ongeveer {count, plural, one {# dag} other {# dagen}}",
+  "tray.fullWeeks": "Vol over ongeveer {count, plural, one {# week} other {# weken}}",
+  "tray.fullMonths": "Vol over ongeveer {count, plural, one {# maand} other {# maanden}}",
+  "tray.clean": "Maak ongeveer {size} GB vrij…"
 }

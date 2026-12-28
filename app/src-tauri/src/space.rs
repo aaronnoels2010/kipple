@@ -225,7 +225,7 @@ fn compare(then: &Look, now: &Look, name: impl Fn(&str) -> String) -> SpaceSince
     clippy::cast_precision_loss,
     reason = "bytes stay far below 2^53; specta has no u64"
 )]
-fn number(n: u64) -> f64 {
+pub(crate) fn number(n: u64) -> f64 {
     n as f64
 }
 

@@ -65,6 +65,10 @@ test("storage: several big files deleted for good, after the typed count", async
 test("storage: why the disk is full, and a cache cleaned up through the dry run", async ({ page }) => {
   await openApp(page, "history");
   await goTo(page, "Storage");
+  // First what fills the whole disk, hidden folders too, and what Kipple can't see.
+  const disk = page.getByRole("region", { name: "What fills your whole disk: 440 GB of 500 GB used" });
+  await expect(disk.getByRole("listitem").first()).toContainText("Colima");
+  await expect(disk.getByText(/other 218 GB/)).toBeVisible();
   const caches = page.getByRole("region", { name: /^Caches you can clean up: / });
   await expect(caches.getByText("Close Google Chrome first")).toBeVisible();
   await expect(caches.getByRole("button", { name: "Clean up Google Chrome…" })).toBeDisabled();

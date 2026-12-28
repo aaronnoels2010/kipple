@@ -5,7 +5,7 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { LocationView, PlanView, SpaceView, StorageAtInput, StorageEntryView, StorageLevelView } from "../../bindings";
+import type { DiskView, LocationView, PlanView, SpaceView, StorageAtInput, StorageEntryView, StorageLevelView } from "../../bindings";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { FeedbackProvider } from "../feedback/FeedbackProvider";
 import { StorageScreen } from "./StorageScreen";
@@ -50,6 +50,17 @@ const space: SpaceView = {
   other_rest: 0,
   since: null,
 };
+const disk: DiskView = {
+  measured_at: 0,
+  used: 0,
+  total: 1e12,
+  parts: [
+    { key: "containers:Colima", name: "Colima", kind: "containers", bytes: 132e9 },
+    { key: "apps:", name: "", kind: "apps", bytes: 44e9 },
+  ],
+  smaller: 1e9,
+  unseen: 2e9,
+};
 const plan: PlanView = { id: "p", kind: "cleanup", expires_at: 0, operations: [], issues: [], skipped: [], bytes: 0 };
 
 function renderStorage(answer: (at: StorageAtInput) => StorageLevelView, disksFail = false, view = "Map of your folders") {
@@ -63,6 +74,7 @@ function renderStorage(answer: (at: StorageAtInput) => StorageLevelView, disksFa
       if (cmd === "storage_disks") return [{ location_ids: [1], total: 1000, free: 50 }];
       if (cmd === "preview_open" || cmd === "items_get") throw { code: "preview_unsupported", params: {} };
       if (cmd === "space_overview") return space;
+      if (cmd === "space_disk") return { ...disk, used: (args as { again: boolean }).again ? 5e11 : 4e11 };
       if (cmd === "plans_caches") return { ...plan, id: "p1" };
       if (cmd === "storage_level") return answer((args as { at: StorageAtInput }).at);
       return null;
@@ -88,6 +100,17 @@ describe("Storage", () => {
   afterEach(() => {
     vi.useRealTimers();
     clearMocks();
+  });
+
+  it("says what fills the whole disk, shows a part by its key, and measures again on request", async () => {
+    const calls = renderStorage(() => level([]), false, "Why is my disk full?");
+    const region = await screen.findByRole("region", { name: "What fills your whole disk: 400 GB of 1 TB used" });
+    expect(within(region).getByText(/^Containers and virtual machines/)).toBeInTheDocument();
+    expect(within(region).getByText("Installed apps")).toBeInTheDocument();
+    fireEvent.click(within(region).getByRole("button", { name: "Show Colima in your file manager" }));
+    await waitFor(() => expect(calls).toContainEqual(["space_disk_reveal", { part: "containers:Colima" }]));
+    fireEvent.click(within(region).getByRole("button", { name: "Measure the disk again" }));
+    expect(await screen.findByRole("region", { name: /500 GB of 1 TB/ })).toBeInTheDocument();
   });
 
   it("opens a Location and a folder by ID, and never sends a path", async () => {
