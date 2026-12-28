@@ -15,11 +15,11 @@ A 100k run takes about 50 s on an M3 Max, plus the build; 1M takes about 6.5 min
 
 ## Targets and numbers
 
-Laptop: Apple M3 Max (16 cores, 48 GB, macOS 27.2), release build, warm cache, 2026-12-20. Runners: GitHub-hosted `macos-latest`, `windows-latest` and `ubuntu-latest`, 100k files with 1,000 trashes, nightly run 50628011366 (2026-12-20); these are the numbers in `bench/baseline.json`. 1M on the runners: by hand (Run workflow), not yet run.
+Laptop: Apple M3 Max (16 cores, 48 GB, macOS 27.2), release build, warm cache, 2026-12-20. Runners: GitHub-hosted `macos-latest`, `windows-latest` and `ubuntu-latest`, 100k files with 1,000 trashes, nightly run 50628011366 (2026-12-20); these are the numbers in `bench/baseline.json`. 1M on the runners: run by hand 50630410406 (2026-12-20), see [1M on the runners](#1m-on-the-runners).
 
 | §0 target | Benchmark key(s) | Laptop 100k | Laptop 1M | macOS runner | Windows runner | Linux runner |
 |---|---|---|---|---|---|---|
-| Up to 1M files | the whole 1M run | – | ✅ completes, peak memory 145 MB (K-2.6 budget 150 MB) | 1M by hand | 1M by hand | 1M by hand |
+| Up to 1M files | the whole 1M run | – | ✅ completes, peak memory 145 MB (K-2.6 budget 150 MB) | ⚠️ completes, peak memory 210 MB | ✅ completes, 140 MB | ✅ completes, 123 MB |
 | First scan of 100k files < 60 s | `first_scan_ms` | ✅ 2.9 s | 29.1 s (no target) | ✅ 2.9 s | ✅ 23.9 s | ✅ 2.1 s |
 | Rescan of 100k unchanged files < 5 s | `rescan_ms` | ✅ 0.30 s | 5.2 s (no target) | ✅ 0.79 s | ✅ 3.4 s | ✅ 0.58 s |
 | (rescan after 1% changed) | `changed_rescan_ms` | 0.62 s | 7.1 s | 0.88 s | 8.9 s | 0.74 s |
@@ -37,6 +37,29 @@ Laptop: Apple M3 Max (16 cores, 48 GB, macOS 27.2), release build, warm cache, 2
 | (peak memory of the headless run) | `peak_memory_mb` | | 145 MB | 147 MB | 77 MB | 74 MB |
 
 The runners are noisy (the same image varies up to 2x between days) and share their disk with the tree the run just wrote, so read the runner columns as orders of magnitude, not as a comparison between OSes.
+
+### 1M on the runners
+
+Run by hand 50630410406 (2026-12-20), 1M files with 1,000 trashes, one run per OS. The whole job, build included, took 11 minutes on macOS, 34 on Windows and 3 on Linux.
+
+| Benchmark key(s) | Target | macOS runner | Windows runner | Linux runner |
+|---|---|---|---|---|
+| `first_scan_ms` | none at 1M | 69.4 s | 199.5 s | 14.3 s |
+| `rescan_ms` | none at 1M | 41.9 s | 30.2 s | 3.3 s |
+| `changed_rescan_ms` (1% changed) | none at 1M | 24.8 s | 65.3 s | 4.1 s |
+| `browse_first_ms`, `browse_walk_worst_ms` | < 100 ms | ✅ < 1 ms, 1 ms | ✅ < 1 ms, 1 ms | ✅ < 1 ms, < 1 ms |
+| `browse_worst_ms` | < 100 ms | ⚠️ 277 ms | ⚠️ 354 ms | ⚠️ 151 ms |
+| `search_common_ms` | < 100 ms | ⚠️ 204 ms | ⚠️ 243 ms | ⚠️ 124 ms |
+| `search_rare_ms` | < 100 ms | ✅ < 1 ms | ✅ 1 ms | ✅ < 1 ms |
+| `preview_worst_ms` (backend) | < 300 ms | ✅ 10 ms | ✅ 6 ms | ✅ 6 ms |
+| `peak_memory_mb` | 150 MB (K-2.6) | ⚠️ 210 MB | ✅ 140 MB | ✅ 123 MB |
+| `enrich_ms`, `hash_ms`, `detect_ms` | none | 78.7 s, 50.5 s, 31.1 s | 334.3 s, 48.7 s, 66.0 s | 9.1 s, 0.7 s, 13.9 s |
+| `plan_validate_ms`, `plan_build_ms` | none | 1.2 s, 0.22 s | 1.2 s, 1.0 s | 0.08 s, 0.10 s |
+| `trash_ms`, `trash_restore_ms` | none | 1.3 s, 1.4 s | 339.6 s, 3.7 s | 0.96 s, 0.22 s |
+
+- Browse with a rare filter and common-word search miss 100 ms on all three, as on the laptop (see "Over target at 1M").
+- **macOS peak memory is over the budget**: 210 MB, against 145 MB for the same run on the laptop and 147 MB for 100k on the same runner image. The peak is reached before the detectors start (`peak_before_detect_mb` is also 210). The cause is not known.
+- The baseline holds these numbers, so the comparer reports the misses as "over target (known)" and does not fail on them.
 
 ### Hashing on the runners: background I/O
 
@@ -73,9 +96,9 @@ What the idle-memory job measures instead is the real app **with its window open
 - **targets**: fails when a key was within its §0 target in the baseline and is over it now (first scan 60 s and rescan 5 s at 100k; browse and search 100 ms; preview 300 ms; peak memory 150 MB at 1M). A key already over its target in the baseline is reported as "over target (known)".
 - counts (`items`, `hash_mb`, `trash_done`…) are shown, not compared. A key in the baseline but missing from the run is reported as "missing".
 
-**No entry for the OS and size: nothing fails.** The table is still written, and the comparer prints the entry to paste. That is the state of every 1M size today.
+**No entry for the OS and size: nothing fails.** The table is still written, and the comparer prints the entry to paste. Every OS has an entry for 100k and for 1M today.
 
-The 100k entries are the runners' own numbers from nightly run 50628011366 (2026-12-20). The macOS one was first seeded from the laptop with `time_factor: 6`; the first nightly failed on it (`hash_ms` and two detectors, see "Hashing on the runners"), and it was replaced, without a `time_factor`.
+The 1M entries are from run 50630410406, started by hand (2026-12-20). The 100k entries are the runners' own numbers from nightly run 50628011366 (2026-12-20). The macOS one was first seeded from the laptop with `time_factor: 6`; the first nightly failed on it (`hash_ms` and two detectors, see "Hashing on the runners"), and it was replaced, without a `time_factor`.
 
 ### Updating the baseline
 
