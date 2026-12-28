@@ -30,6 +30,7 @@ function renderBrowse(onRename = vi.fn()) {
   mockIPC(
     (cmd) => {
       if (cmd === "get_locale") return "en-US";
+      if (cmd === "preview_open" || cmd === "items_get") throw { code: "preview_unsupported", params: {} };
       if (cmd === "locations_list") return [{ id: 1, kind: "downloads", path: "/d", enabled: true, online: true, in_sync_root: false, can_trash: true }];
       if (cmd === "scan_status") return [];
       if (cmd === "items_query") return { items: [item(1, "a.txt"), item(2, "b.txt")], next: null };

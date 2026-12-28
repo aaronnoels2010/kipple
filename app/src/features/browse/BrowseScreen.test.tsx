@@ -572,7 +572,7 @@ describe("Browse", () => {
   describe("quick look", () => {
     const two = { pages: [{ items: [item(1, "invoice.pdf"), item(2, "notes.txt")], next: null }] };
 
-    it("Space shows the preview and the metadata of the selected Item, and Space or Escape hides them", async () => {
+    it("shows the preview and the metadata of the selected Item; Space, Escape and the Preview button hide and show them", async () => {
       const calls = backend({
         ...two,
         detail: (args) => ({
@@ -589,8 +589,6 @@ describe("Browse", () => {
       renderBrowse();
       const box = await list();
       fireEvent.keyDown(box, { key: "ArrowDown" });
-      expect(screen.queryByRole("complementary", { name: "Quick look" })).toBeNull();
-      fireEvent.keyDown(box, { key: " " });
       const panel = await screen.findByRole("complementary", { name: "Quick look" });
       expect(called(calls, "preview_open")).toEqual([{ itemId: 1 }]);
       const details = await within(panel).findByRole("region", { name: "File details" });
@@ -611,6 +609,11 @@ describe("Browse", () => {
       await screen.findByRole("complementary", { name: "Quick look" });
       fireEvent.keyDown(box, { key: " " });
       expect(screen.queryByRole("complementary", { name: "Quick look" })).toBeNull();
+      const toggle = screen.getByRole("button", { name: "Preview" });
+      expect(toggle).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(toggle);
+      await screen.findByRole("complementary", { name: "Quick look" });
+      expect(toggle).toHaveAttribute("aria-pressed", "true");
     });
 
     it("caches the duration the player reports, proving the Item by its preview URL, and Escape in the player doesn't close the panel", async () => {
@@ -621,7 +624,6 @@ describe("Browse", () => {
       renderBrowse();
       const box = await list();
       fireEvent.keyDown(box, { key: "ArrowDown" });
-      fireEvent.keyDown(box, { key: " " });
       const panel = await screen.findByRole("complementary", { name: "Quick look" });
       const video = await waitFor(() => {
         const v = panel.querySelector("video");
@@ -639,12 +641,34 @@ describe("Browse", () => {
       expect(screen.getByRole("complementary", { name: "Quick look" })).toBeInTheDocument();
     });
 
+    it("shows a folder's details without asking for a preview, and closing gives the focus to the files", async () => {
+      const folder = item(5, "Films", { kind: "dir" });
+      const calls = backend({ pages: [{ items: [folder], next: null }], detail: () => ({ ...baseDetail, item: folder }) });
+      renderBrowse();
+      const box = await list();
+      fireEvent.keyDown(box, { key: "ArrowDown" });
+      const panel = await screen.findByRole("complementary", { name: "Quick look" });
+      expect(await within(panel).findByRole("region", { name: "File details" })).toHaveTextContent("Films");
+      expect(called(calls, "preview_open")).toEqual([]);
+      fireEvent.click(within(panel).getByRole("button", { name: "Close quick look" }));
+      expect(box).toHaveFocus();
+    });
+
+    it("asks only for the Item a held arrow key stops on", async () => {
+      const items = [1, 2, 3, 4].map((id) => item(id, `${id}.pdf`));
+      const calls = backend({ pages: [{ items, next: null }], detail: (args) => ({ ...baseDetail, item: item(args.id, "x.pdf") }) });
+      renderBrowse();
+      const box = await list();
+      for (let i = 0; i < 4; i++) fireEvent.keyDown(box, { key: "ArrowDown" });
+      await waitFor(() => expect(called(calls, "preview_open")).toContainEqual({ itemId: 4 }));
+      expect(called(calls, "preview_open")).toEqual([{ itemId: 1 }, { itemId: 4 }]);
+    });
+
     it("follows the arrow keys from Item to Item", async () => {
       const calls = backend(two);
       renderBrowse();
       const box = await list();
       fireEvent.keyDown(box, { key: "ArrowDown" });
-      fireEvent.keyDown(box, { key: " " });
       await screen.findByRole("complementary", { name: "Quick look" });
       fireEvent.keyDown(box, { key: "ArrowDown" });
       await waitFor(() => expect(called(calls, "preview_open")).toEqual([{ itemId: 1 }, { itemId: 2 }]));
@@ -661,7 +685,6 @@ describe("Browse", () => {
       renderBrowse();
       const box = await list();
       fireEvent.keyDown(box, { key: "ArrowDown" });
-      fireEvent.keyDown(box, { key: " " });
       const panel = await screen.findByRole("complementary", { name: "Quick look" });
       expect(await within(panel).findByText(/stored online only. Kipple doesn't download it to show a preview/)).toBeInTheDocument();
       expect(await within(panel).findByText("The drive of this file isn't connected.")).toBeInTheDocument();
@@ -677,7 +700,6 @@ describe("Browse", () => {
       renderBrowse();
       const box = await list();
       fireEvent.keyDown(box, { key: "ArrowDown" });
-      fireEvent.keyDown(box, { key: " " });
       fireEvent.click(await screen.findByRole("button", { name: "Open in default app" }));
       await waitFor(() => expect(called(calls, "items_open")).toEqual([{ id: 1, token: null }]));
     });

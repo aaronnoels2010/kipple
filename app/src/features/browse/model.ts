@@ -42,6 +42,8 @@ export interface BrowseState {
   status: StatusPreset;
   sort: SortSpec;
   view: ViewMode;
+  /** Whether the selected Item shows its preview beside the list. */
+  preview: boolean;
 }
 
 export const INITIAL_STATE: BrowseState = {
@@ -53,6 +55,7 @@ export const INITIAL_STATE: BrowseState = {
   status: "any",
   sort: { field: "name", descending: false },
   view: "list",
+  preview: true,
 };
 
 const MB = 1_000_000;
@@ -143,6 +146,6 @@ export function iconFor(item: Pick<ItemView, "kind" | "category">): { icon: Luci
 
 /** A way to run a query, as TanStack Query keys it. */
 export function listKey(state: BrowseState) {
-  const { view: _view, ...query } = state;
+  const { view: _view, preview: _preview, ...query } = state;
   return ["items", query] as const;
 }

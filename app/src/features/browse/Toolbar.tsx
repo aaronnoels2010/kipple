@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { ArrowDownAZ, ArrowUpAZ, LayoutGrid, List } from "lucide-react";
+import { ArrowDownAZ, ArrowUpAZ, LayoutGrid, List, PanelRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { useIntl } from "react-intl";
 
@@ -103,6 +103,16 @@ export function Toolbar() {
           onClick={() => update({ sort: { ...state.sort, descending: !descending } })}
           className="border border-border"
         />
+        <button
+          type="button"
+          aria-pressed={state.preview}
+          aria-keyshortcuts="Space"
+          onClick={() => update({ preview: !state.preview })}
+          className={`inline-flex h-7 items-center gap-1.5 rounded-sm border border-border px-2 font-semibold hover:bg-surface-2 ${state.preview ? "bg-surface-2" : ""}`}
+        >
+          <PanelRight size={16} strokeWidth={1.9} aria-hidden="true" />
+          {t("browse.preview")}
+        </button>
         <span role="group" aria-label={t("browse.view")} className="flex gap-1">
           <IconButton
             label={t("browse.view.list")}

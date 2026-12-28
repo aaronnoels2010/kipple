@@ -285,7 +285,7 @@ The mockups in `design.html` cover **Overview**, **Cleanup** and **Rename**. The
 | **Overview** | Greeting · **kipple meter** (reclaimable vs scanned) + "Review cleanup" · detector cards · space-saved card with sparkline · Trash reminder · recent History · recovery banner (when needed) |
 | **Browse** | List / grid / columns · filters (type, size, date, status) · search · preview pane · context menu (open, reveal, rename, move, trash, pin) |
 | **Cleanup** | Detector chips · candidate list with reasons and confidence · preview pane with metadata and "Never suggest" · action bar · duplicate resolver view for `duplicate` |
-| **Storage** | Disk cards (free of total) · breadcrumbs from All locations · treemap · "Biggest first" list with open, reveal and Trash · space by type |
+| **Storage** | Disk cards (free of total) · breadcrumbs from All locations · treemap · "Biggest first" list with open, reveal and Trash, a file opens its preview in a drawer · space by type |
 | **Rename** | Preset select · step pipeline · live before → after table with conflicts · action bar ("Rename 5, skip 1") |
 | **Tidy** | Preset cards ("Sort Desktop by type"…) · **folder-tree preview** of the result · dry-run summary |
 | **History** | Timeline grouped by day (Today, Yesterday, then the date) · filter chips by source (All, cleanup, rename, tidy, move, undo; rule in v1), several at once · each row: icon by source, what it did, time · source · size · status, then Undo / Resume + Roll back / Show files / Details · Details lists each file (old → new name, outcome or reason) with its own Undo · "Show older" pages back |

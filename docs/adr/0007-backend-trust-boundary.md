@@ -20,3 +20,6 @@ Kipple previews untrusted files (random downloads: SVG, PDF, Markdown, media) in
 - A little more backend code (plan store, tokens, scheme handler) in exchange for one clear security model.
 - Item and Location paths sent to the webview (browse rows, the Locations list) are display-only: no command accepts a path back, only IDs.
 - Easier to reason about in reviews: "any path the backend acts on came from the index or a native dialog".
+
+## Update (2026-12-28)
+Browse now shows the preview of the selected file by default, so selecting an untrusted file is enough to parse it (before: only after Space). The checks above don't change: no scripts run, and online-only, protected and excluded files are never opened. A user who doesn't want this hides the panel with the Preview button.

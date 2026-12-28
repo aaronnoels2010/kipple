@@ -77,9 +77,9 @@ export function MetadataPanel({ detail }: { detail: ItemDetailView }) {
   if (detail.pages !== null) rows.push(["meta.pages", intl.formatNumber(detail.pages)]);
   return (
     <section aria-label={intl.formatMessage({ id: "meta.label" })} className="text-sm">
-      <h3 className="mb-1 truncate font-semibold" title={item.name}>
+      <h2 className="mb-1 truncate font-semibold" title={item.name}>
         {item.name}
-      </h3>
+      </h2>
       {item.is_placeholder && (
         <p className="mb-1 text-muted">
           <FormattedMessage id="meta.placeholder" />

@@ -82,6 +82,7 @@
   "browse.scope.here": "Only {name}",
   "browse.toolbar": "Filters and sorting",
   "browse.list": "Files",
+  "browse.preview": "Preview",
   "browse.view": "View",
   "browse.view.list": "List",
   "browse.view.grid": "Grid",

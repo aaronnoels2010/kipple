@@ -25,12 +25,13 @@ export class BackendError extends Error {
 /** Typing waits this long before it searches: each search sorts every match. */
 const SEARCH_DELAY_MS = 200;
 
-function useDebounced(value: string): string {
+/** `value` once it has been the same for `delay` ms. */
+export function useDebounced<T>(value: T, delay = SEARCH_DELAY_MS): T {
   const [settled, setSettled] = useState(value);
   useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), SEARCH_DELAY_MS);
+    const timer = setTimeout(() => setSettled(value), delay);
     return () => clearTimeout(timer);
-  }, [value]);
+  }, [value, delay]);
   return settled;
 }
 

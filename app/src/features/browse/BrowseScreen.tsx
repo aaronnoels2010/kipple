@@ -36,7 +36,6 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
   const scans = useScans();
   const query = useItems(state);
   const [selectedId, setSelectedId] = useState<number>();
-  const [quickLook, setQuickLook] = useState(false);
   const opener = useOpenItem();
   const [renaming, setRenaming] = useState<number>();
   // Where the focus was when the rename bar opened: it goes back there when the bar closes, not
@@ -73,7 +72,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
     onSelect: setSelectedId,
     onOpen: (id: number) => void opener.open(id),
     onReveal: (id: number) => void opener.reveal(id),
-    onQuickLook: () => setQuickLook((open) => !open),
+    onQuickLook: () => update({ preview: !state.preview }),
     offset,
     hasMore: Boolean(hasNextPage),
     loadMore,
@@ -102,9 +101,11 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
   // When the selected file goes (trashed, moved), so do its action buttons: if one had the
   // focus, it goes back to the files rather than being lost to the page (K-8.5).
   const screenRef = useRef<HTMLDivElement>(null);
+  const files = () => screenRef.current?.querySelector<HTMLElement>('[role="listbox"], [role="grid"]');
+  const focusFiles = () => files()?.focus();
   const hasSelection = selected !== undefined;
   useEffect(() => {
-    if (!hasSelection) rescueFocus(screenRef.current?.querySelector<HTMLElement>('[role="listbox"], [role="grid"]'));
+    if (!hasSelection) rescueFocus(files());
   }, [hasSelection]);
 
   let body;
@@ -148,7 +149,7 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
         const target = e.target as HTMLElement;
         const field = target.closest("input, textarea, select, .cm-editor");
         // Not when a player, the text view or a field is using Escape itself.
-        if (e.key === "Escape" && quickLook && !e.defaultPrevented && !field && !target.closest("video, audio")) setQuickLook(false);
+        if (e.key === "Escape" && state.preview && !e.defaultPrevented && !field && !target.closest("video, audio")) update({ preview: false });
         // F2 renames the selected Item in place (K-6.5), wherever the focus is outside a field.
         if (e.key === "F2" && selectedId !== undefined && !field) {
           e.preventDefault();
@@ -186,8 +187,15 @@ export function BrowseScreen({ onRename }: { onRename?: (itemIds: number[]) => v
       )}
       <div className="flex min-h-0 flex-1 gap-3">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">{body}</div>
-        {quickLook && selectedId !== undefined && (
-          <QuickLook itemId={selectedId} onOpenDefault={() => void opener.open(selectedId)} onClose={() => setQuickLook(false)} />
+        {state.preview && selected && (
+          <QuickLook
+            item={selected}
+            onOpenDefault={() => void opener.open(selected.id)}
+            onClose={() => {
+              update({ preview: false });
+              focusFiles();
+            }}
+          />
         )}
       </div>
       {renaming !== undefined && items.find((i) => i.id === renaming) && (

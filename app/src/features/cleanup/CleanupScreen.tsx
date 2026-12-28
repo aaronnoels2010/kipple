@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import * as Dialog from "@radix-ui/react-dialog";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Check, Cloud, ExternalLink, EyeOff, Layers, Pin, RefreshCw, Trash2, X } from "lucide-react";
+import { Check, Cloud, ExternalLink, EyeOff, Layers, Pin, RefreshCw, Trash2 } from "lucide-react";
 import { type KeyboardEvent, type RefObject, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { FormattedMessage, useIntl } from "react-intl";
 
 import { type CandidateView, type Coded, commands, type MarkScope } from "../../bindings";
 import { ConfidenceEggs } from "../../components/ConfidenceEggs";
 import { EmptyState } from "../../components/EmptyState";
-import { IconButton } from "../../components/IconButton";
 import { Kbd } from "../../components/Kbd";
 import { formatBytes, formatFiles, trashName } from "../../i18n/format";
+import { PreviewDrawer } from "../../preview/PreviewDrawer";
 import { currentOs, hasModifier, shortcutLabel } from "../../shell/platform";
 import { isTyping } from "../../shell/useShortcuts";
 import { MetadataPanel } from "../browse/MetadataPanel";
@@ -156,7 +155,7 @@ export function CleanupScreen({ initialDetector = null }: { initialDetector?: st
     if (detector === "duplicate" || e.defaultPrevented || e.repeat || e.altKey || e.ctrlKey || e.metaKey) return;
     const target = e.target as HTMLElement;
     const dialog = target.closest('[role="dialog"], [role="alertdialog"]');
-    if (isTyping(target) || (dialog && !dialog.hasAttribute("data-cleanup-preview"))) return;
+    if (isTyping(target) || (dialog && !dialog.hasAttribute("data-preview-drawer"))) return;
     const key = e.key.toLowerCase();
     if (key === "k" || key === "p") {
       e.preventDefault();
@@ -265,9 +264,9 @@ export function CleanupScreen({ initialDetector = null }: { initialDetector?: st
           )}
         </div>
       )}
-      <PreviewOverlay open={overlayOpen} onClose={() => setOverlay(false)} returnFocus={listRef}>
+      <PreviewDrawer open={overlayOpen} title={<FormattedMessage id="cleanup.preview" />} onClose={() => setOverlay(false)} returnFocus={listRef}>
         {current && <CandidatePreview key={`${current.item.id}:${current.detector}`} candidate={current} onNeverSuggest={() => markTargets("never_suggest", [current])} />}
-      </PreviewOverlay>
+      </PreviewDrawer>
       <PlanDialog
         phase={phase}
         title={<FormattedMessage id="cleanup.dialog.title" values={{ trash }} />}
@@ -303,59 +302,6 @@ function KeyHint({ children }: { children: string }) {
     <span aria-hidden="true" className="ms-0.5">
       <Kbd>{children}</Kbd>
     </span>
-  );
-}
-
-/**
- * The preview below 1100 px (DESIGN.md §7): a drawer over the list. It is a modal dialog, so the
- * focus moves into it and returns to the list when Escape, Space (outside a control) or its close
- * button closes it.
- */
-function PreviewOverlay({
-  open,
-  onClose,
-  returnFocus,
-  children,
-}: {
-  open: boolean;
-  onClose: () => void;
-  /** Where the focus goes back to: Radix only returns it to a `Dialog.Trigger`, and there is none. */
-  returnFocus: RefObject<HTMLElement | null>;
-  children: React.ReactNode;
-}) {
-  const intl = useIntl();
-  return (
-    <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
-      <Dialog.Portal>
-        <Dialog.Overlay className="fixed inset-0 bg-bg/60" />
-        <Dialog.Content
-          aria-modal="true"
-          aria-describedby={undefined}
-          data-cleanup-preview=""
-          onCloseAutoFocus={(e) => {
-            e.preventDefault();
-            returnFocus.current?.focus();
-          }}
-          onKeyDown={(e) => {
-            if (e.key === " " && e.target === e.currentTarget) {
-              e.preventDefault();
-              onClose();
-            }
-          }}
-          className="fixed inset-y-0 end-0 flex w-[min(340px,calc(100vw-32px))] flex-col gap-3 overflow-auto border-s border-border bg-bg p-4 text-text shadow-3"
-        >
-          <div className="flex items-center justify-between gap-3">
-            <Dialog.Title className="font-display text-lg font-semibold font-soft">
-              <FormattedMessage id="cleanup.preview" />
-            </Dialog.Title>
-            <Dialog.Close asChild>
-              <IconButton icon={X} label={intl.formatMessage({ id: "quicklook.close" })} />
-            </Dialog.Close>
-          </div>
-          {children}
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
   );
 }
 

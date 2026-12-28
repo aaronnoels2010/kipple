@@ -23,6 +23,15 @@ test("storage: from all locations into a folder, and a big file to the Trash", a
 
   await path.getByRole("button", { name: "All locations" }).click();
   await page.getByRole("button", { name: /^Pictures 12 MB$/ }).click();
+  // A file opens its preview, and the focus comes back to it.
+  const image = page.getByRole("button", { name: /^IMG_0002\.jpg 3 MB$/ });
+  await image.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "IMG_0002.jpg" })).toBeVisible();
+  await checkA11y(page, "storage: a preview");
+  await page.keyboard.press("Escape");
+  await expect(image).toBeFocused();
+
   await page.getByRole("button", { name: /^Move IMG_0001\.jpg to the/ }).click();
   await page.getByRole("dialog").getByRole("button", { name: /^Move 1 file to the/ }).click();
   await expect.poll(() => files(page)).toContain("trash/IMG_0001.jpg");

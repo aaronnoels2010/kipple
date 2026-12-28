@@ -48,6 +48,7 @@ function renderStorage(answer: (at: StorageAtInput) => StorageLevelView, disksFa
       if (cmd === "locations_list") return [downloads];
       if (cmd === "storage_disks" && disksFail) throw { code: "items_query_failed", params: {} };
       if (cmd === "storage_disks") return [{ location_ids: [1], total: 1000, free: 50 }];
+      if (cmd === "preview_open" || cmd === "items_get") throw { code: "preview_unsupported", params: {} };
       if (cmd === "storage_level") return answer((args as { at: StorageAtInput }).at);
       return null;
     },
@@ -89,9 +90,13 @@ describe("Storage", () => {
     fireEvent.click(films);
     // The button that opened it is gone: the focus is on where you are now.
     expect(screen.getByRole("button", { name: "Films" })).toHaveFocus();
-    // A file has nothing to open.
-    await screen.findByRole("button", { name: "Show trip.mp4 in its folder" });
-    expect(screen.queryByRole("button", { name: /^trip\.mp4/ })).toBeNull();
+    // A file opens its preview, not a level.
+    fireEvent.click(await screen.findByRole("button", { name: /^trip\.mp4/ }));
+    const preview = await screen.findByRole("dialog", { name: "trip.mp4" });
+    expect(calls).toContainEqual(["preview_open", { itemId: 8 }]);
+    fireEvent.click(within(preview).getByRole("button", { name: "Close quick look" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByRole("button", { name: "Films" })).toHaveFocus();
     expect(path()).toEqual(["All locations", "Downloads", "Films"]);
     expect(calls.filter(([cmd]) => cmd === "storage_level").map(([, args]) => args)).toEqual([
       { at: { kind: "all" } },

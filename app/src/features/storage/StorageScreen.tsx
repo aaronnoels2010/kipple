@@ -9,10 +9,13 @@ import { FormattedMessage, useIntl } from "react-intl";
 import type { LocationView, StorageAtInput, StorageDiskView, StorageEntryView, StorageLevelView } from "../../bindings";
 import { EmptyState } from "../../components/EmptyState";
 import { IconButton } from "../../components/IconButton";
+import { PreviewDrawer } from "../../preview/PreviewDrawer";
 import { formatBytes, formatFiles, trashName } from "../../i18n/format";
 import { currentOs } from "../../shell/platform";
+import { ConfirmOpenDialog } from "../browse/ConfirmOpenDialog";
 import { locationName } from "../browse/format";
 import { CATEGORIES, iconFor } from "../browse/model";
+import { ItemPreview } from "../browse/QuickLook";
 import { BackendError } from "../browse/useItems";
 import { useLocations } from "../browse/useLocations";
 import { useOpenItem } from "../browse/useOpenItem";
@@ -38,6 +41,9 @@ interface Block {
   /** The level it opens; `null` for a file. */
   opens: StorageAtInput | null;
 }
+
+/** Whether it has a preview: a file does, a folder or an app doesn't. */
+const previews = ({ entry }: Block) => entry.kind === "file" && entry.item_id !== null;
 
 const COLORS: Record<string, string> = {
   images: "--cat-image",
@@ -80,6 +86,8 @@ export function StorageScreen() {
   useStorageRefresh();
   const opener = useOpenItem();
   const [trashing, setTrashing] = useState<{ ids: number[]; name: string } | null>(null);
+  const [previewing, setPreviewing] = useState<{ id: number; name: string } | null>(null);
+  const previewFrom = useRef<HTMLElement | null>(null);
   const closeTrash = useCallback(() => setTrashing(null), []);
 
   // The folder on screen was moved, trashed or switched off: one level up.
@@ -113,7 +121,17 @@ export function StorageScreen() {
     );
   } else {
     const blocks = blocksOf(level.data, locations.data);
-    const open = (block: Block) => block.opens && setPath([...path, { at: block.opens, name: block.name }]);
+    // A folder opens its level, a file its preview.
+    const open = (block: Block) => {
+      if (block.opens) return setPath([...path, { at: block.opens, name: block.name }]);
+      const id = block.entry.item_id;
+      if (!previews(block) || id === null) return;
+      // The map isn't focusable, and WebKit doesn't focus a clicked button: then it is the path.
+      const from = document.activeElement;
+      previewFrom.current =
+        from instanceof HTMLElement && from !== document.body ? from : document.querySelector<HTMLElement>('main [aria-current="location"]');
+      setPreviewing({ id, name: block.name });
+    };
     body = (
       <>
         <p className="text-muted">
@@ -157,6 +175,10 @@ export function StorageScreen() {
         </p>
       )}
       {body}
+      <PreviewDrawer open={previewing !== null} title={previewing?.name} wide onClose={() => setPreviewing(null)} returnFocus={previewFrom}>
+        {previewing && <ItemPreview itemId={previewing.id} tall onOpenDefault={() => void opener.open(previewing.id)} />}
+      </PreviewDrawer>
+      <ConfirmOpenDialog request={opener.pending} onConfirm={opener.confirm} onCancel={opener.cancel} />
       <TrashDialog itemIds={trashing?.ids ?? null} itemName={() => trashing?.name} onClose={closeTrash} />
     </div>
   );
@@ -239,7 +261,7 @@ function TreeMap({ blocks, onOpen }: { blocks: Block[]; onOpen: (block: Block) =
             title={`${block.name} · ${size}`}
             onClick={() => onOpen(block)}
             className={`absolute overflow-hidden border border-bg p-1.5 text-[12px] leading-tight ${
-              block.opens ? "cursor-pointer hover:brightness-95" : ""
+              block.opens || previews(block) ? "cursor-pointer hover:brightness-95" : ""
             }`}
             style={{
               left: `${rect.x}%`,
@@ -331,7 +353,7 @@ function EntryList({
           const row = "flex min-h-[34px] min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 text-start";
           return (
             <li key={block.key} className="flex items-center gap-1">
-              {block.opens ? (
+              {block.opens || previews(block) ? (
                 <button type="button" onClick={() => onOpen(block)} className={`${row} hover:bg-surface-2`}>
                   {text}
                 </button>

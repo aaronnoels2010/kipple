@@ -82,6 +82,7 @@ function backend(answers: { move?: () => unknown; pick?: () => unknown; apply?: 
     (cmd, args) => {
       calls.push([cmd, args]);
       if (cmd === "get_locale") return "en-US";
+      if (cmd === "preview_open" || cmd === "items_get") throw { code: "preview_unsupported", params: {} };
       if (cmd === "locations_list") return [downloads, desktop];
       if (cmd === "scan_status") return [];
       if (cmd === "items_query") return { items: [invoice, photos], next: null };
