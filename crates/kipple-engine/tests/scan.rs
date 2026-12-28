@@ -588,6 +588,10 @@ fn a_generated_folder_is_one_item_with_its_total_size() {
     assert_eq!(items["shooting/target"].kind, ItemKind::Dir);
     assert!(items.contains_key("shooting/target/score.txt"));
 
+    // NTFS may tell the folders' times late, as in `a_rescan_without_changes_writes_nothing`.
+    if cfg!(windows) {
+        w.scan();
+    }
     // A build deep inside changes the size; nothing changed writes nothing.
     w.file("tool/target/debug/more", "123");
     assert_eq!(w.scan().updated, 1);
